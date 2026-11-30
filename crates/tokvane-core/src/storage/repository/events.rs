@@ -146,6 +146,7 @@ impl Storage {
 
                 for raw in events {
                     let mut ev = raw.clone();
+                    ev.model_id = canonical_model_id(&ev.model_id);
                     if ev.device_id.is_empty() {
                         ev.device_id = local_dev.device_id.clone();
                     }

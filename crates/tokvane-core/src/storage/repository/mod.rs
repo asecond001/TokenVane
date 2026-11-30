@@ -7,7 +7,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::domain::{
-    is_valid_tps_sample, provider_ids, sanitize_session_title, AppPreferences, CollectionMode,
+    canonical_model_id, is_valid_tps_sample, provider_ids, sanitize_session_title, AppPreferences, CollectionMode,
     CurrencyCode, CustomProtocolKind, CustomProviderRule, DeclarativeMappingSpec, DeviceRecord,
     IngestionCursor, ModelPricingEntry, NormalizedUsageEvent, ObservedRateLimitWindow, PaygAccount,
     PaygAccountStatus, ProviderBalanceSnapshot, ProviderConfig, QuotaUnit, RemotePaygSnapshot,

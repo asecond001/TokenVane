@@ -484,6 +484,61 @@ pub const MIN_VALID_TPS_DURATION_MS: i64 = 500;
 /// Upper bound on credible LLM generation throughput (Tokens/s).
 pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 
+/// Canonical, provider-scoped model identifier used for storage and aggregation.
+///
+/// Host tools report the same model in several spellings: Antigravity logs both a
+/// UI display name (`Gemini 4 Neon (XHigh)`) and an API slug (`gemini-4-neon-xhigh`);
+/// Kimi Code prefixes a namespace (`kimi-code/k3.1-pro`) in some records only.
+/// Folding them into one slug keeps per-model statistics and pricing consistent.
+///
+/// Rules (already-canonical slugs pass through unchanged):
+/// 1. A namespace prefix (`vendor/model`) is dropped, keeping the last segment.
+/// 2. Display names (containing whitespace or parentheses) are lowercased, the
+///    parentheses become separators and words are joined with `-`. For Claude
+///    models a dot between digits becomes `-` (`5.5` -> `5-5`) to match the
+///    Anthropic slug convention; other vendors keep their dotted versions.
+pub fn canonical_model_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = match trimmed.rsplit_once('/') {
+        Some((_, last)) if !last.trim().is_empty() => last.trim(),
+        _ => trimmed,
+    };
+    let is_display_name = base.chars().any(|c| c.is_whitespace() || c == '(' || c == ')');
+    if !is_display_name {
+        return base.to_string();
+    }
+
+    let lower = base.to_lowercase();
+    let spaced: String = lower
+        .chars()
+        .map(|c| if c == '(' || c == ')' || c == '_' { ' ' } else { c })
+        .collect();
+    let mut slug = spaced.split_whitespace().collect::<Vec<_>>().join("-");
+    if slug.starts_with("claude") {
+        let chars: Vec<char> = slug.chars().collect();
+        slug = chars
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let between_digits = c == '.'
+                    && i > 0
+                    && chars[i - 1].is_ascii_digit()
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+                if between_digits {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
+    if slug.is_empty() {
+        base.to_string()
+    } else {
+        slug
+    }
+}
+
 /// Returns whether a stored or computed TPS sample represents credible token generation speed.
 pub fn is_valid_tps_sample(
     output_tokens: i64,
@@ -956,8 +1011,26 @@ pub fn sanitize_session_title(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod domain_tps_and_title_tests {
+
+    #[test]
+    fn canonical_model_id_folds_display_names_and_namespaces() {
+        assert_eq!(canonical_model_id("Gemini 4 Neon (XHigh)"), "gemini-4-neon-xhigh");
+        assert_eq!(canonical_model_id("Gemini 4 Carbon (Medium)"), "gemini-4-carbon-medium");
+        assert_eq!(canonical_model_id("Orchestrator (Carbon)"), "orchestrator-carbon");
+        assert_eq!(canonical_model_id("Claude Opus 5.5 (Medium)"), "claude-opus-5-5-medium");
+        assert_eq!(canonical_model_id("Gemini 2.5 Pro"), "gemini-2.5-pro");
+        assert_eq!(canonical_model_id("kimi-code/k3.1-pro"), "k3.1-pro");
+        assert_eq!(canonical_model_id("kimi-code/k3.1-pro-highspeed"), "k3.1-pro-highspeed");
+        // Canonical slugs pass through untouched.
+        assert_eq!(canonical_model_id("gemini-4-neon-xhigh"), "gemini-4-neon-xhigh");
+        assert_eq!(canonical_model_id("gpt-6.1-sol"), "gpt-6.1-sol");
+        assert_eq!(canonical_model_id("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(canonical_model_id("  antigravity-planner "), "antigravity-planner");
+        assert_eq!(canonical_model_id("model/"), "model/");
+    }
+
     use super::{
-        compute_ewma_tps, compute_iqr_upper_fence, compute_tps, is_valid_tps_sample,
+        canonical_model_id, compute_ewma_tps, compute_iqr_upper_fence, compute_tps, is_valid_tps_sample,
         sanitize_session_title, speed_basis_for_provider, SpeedBasis,
     };
 

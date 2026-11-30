@@ -1896,10 +1896,10 @@ fn v12_migration_heals_poisoned_antigravity_gemini_3_1_models_and_resets_cursor(
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(updated_model, "Gemini 4 Carbon (High)");
+            assert_eq!(updated_model, "gemini-4-carbon-high");
 
             let carbon_rollup: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM usage_daily_rollups WHERE provider_id = 'antigravity' AND model_id = 'Gemini 4 Carbon (High)'",
+                "SELECT COUNT(*) FROM usage_daily_rollups WHERE provider_id = 'antigravity' AND model_id = 'gemini-4-carbon-high'",
                 [],
                 |r| r.get(0),
             )?;
@@ -2110,4 +2110,70 @@ fn v14_to_v15_migration_adds_background_cli_quota_poll_and_cli_auth_pause() {
             .expect("cleared auth pause"),
         None
     );
+}
+
+#[test]
+fn v15_to_v16_migration_canonicalizes_model_ids_and_merges_rollups() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v15.db");
+    let ts = 1_790_000_000_000i64;
+    let bucket = ts.div_euclid(HOUR_MS) * HOUR_MS;
+    {
+        let storage = Storage::open_file(&db_path).expect("open current");
+        storage
+            .with_conn(|conn| {
+                let local: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+                for (id, model) in [
+                    ("ev-display", "Gemini 4 Neon (XHigh)"),
+                    ("ev-slug", "gemini-4-neon-xhigh"),
+                    ("ev-kimi", "kimi-code/k3.1-pro"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO usage_events (event_id, device_id, provider_id, session_id, project_label, model_id, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, observable_only, duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd) VALUES (?1, ?2, 'antigravity', 's', 'p', ?3, ?4, 100, 10, 0, 0, 0, 0, NULL, NULL, NULL, 0, 0)",
+                        params![id, local, model, ts],
+                    )?;
+                }
+                conn.execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-1', 'remote', 'remote', 0)",
+                    [],
+                )?;
+                for model in ["Gemini 4 Neon (High)", "gemini-4-neon-high"] {
+                    conn.execute(
+                        "INSERT INTO usage_hourly_rollups (device_id, provider_id, model_id, bucket_start_ms, request_count, observable_step_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms) VALUES ('remote-1', 'antigravity', ?1, ?2, 2, 0, 100, 10, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0)",
+                        params![model, bucket],
+                    )?;
+                }
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 16", [])?;
+                Ok(())
+            })
+            .expect("rewind to v15");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v15 -> v16");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+            let models: Vec<String> = conn
+                .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(models, vec!["gemini-4-neon-xhigh".to_string(), "k3.1-pro".to_string()]);
+            let local_requests: i64 = conn.query_row(
+                "SELECT SUM(request_count) FROM usage_hourly_rollups WHERE device_id != 'remote-1' AND model_id = 'gemini-4-neon-xhigh'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(local_requests, 2);
+            let remote: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_hourly_rollups WHERE device_id = 'remote-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(remote, (1, 4, 200));
+            Ok(())
+        })
+        .expect("verify v16");
 }

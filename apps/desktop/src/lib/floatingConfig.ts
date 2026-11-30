@@ -192,6 +192,85 @@ export function floatingPanelColumns(width: number): number {
   return 1;
 }
 
+/** Metric cells per row in the top stat strip. */
+export function floatingStatsPerRow(width: number, statCount: number): number {
+  const perRow = width >= 470 ? 4 : width >= 300 ? 3 : 2;
+  return Math.max(1, Math.min(Math.max(1, statCount), perRow));
+}
+
+/** Pixel budget of the expanded floating layout (kept in sync with the page markup). */
+export const FLOATING_LAYOUT = {
+  /** Header bar incl. bottom padding + hairline. */
+  header: 28,
+  /** Vertical root padding (top + bottom) for regular / tight windows. */
+  padding: 24,
+  paddingTight: 20,
+  /** Stat strip vertical padding, added once when any stat row shows. */
+  statStripPadding: 12,
+  statRow: 52,
+  /** Panel chrome: top/bottom padding + title + spacing. */
+  panelChrome: 30,
+  listRow: 26,
+} as const;
+
+export interface FloatingLayout {
+  statsPerRow: number;
+  /** Stat modules that fit, in user order. */
+  stats: FloatingModuleId[];
+  columns: number;
+  /** Panel modules that fit, in user order. */
+  panels: FloatingModuleId[];
+  perPanelHeight: number;
+  listRows: number;
+  tight: boolean;
+}
+
+/**
+ * Decides which modules fit the current window size. Modules are kept in the
+ * user's order and dropped from the end once the window runs out of room, so a
+ * small window shows fewer modules at full legibility instead of squashing all
+ * of them into unreadable slivers.
+ */
+export function computeFloatingLayout(
+  modules: ReadonlyArray<FloatingModuleId>,
+  width: number,
+  height: number
+): FloatingLayout {
+  const L = FLOATING_LAYOUT;
+  const statIds = modules.filter((id) => floatingModuleMeta(id).kind === 'stat');
+  const panelIds = modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
+  const tight = width < 255 || height < 185;
+  const available = height - L.header - (tight ? L.paddingTight : L.padding);
+
+  const statsPerRow = floatingStatsPerRow(width, statIds.length);
+  const statRowsNeeded = statIds.length > 0 ? Math.ceil(statIds.length / statsPerRow) : 0;
+  // The first stat row always shows (it is the point of the window); more rows only when they fit.
+  const statRowsFit =
+    statRowsNeeded === 0
+      ? 0
+      : Math.min(
+          statRowsNeeded,
+          Math.max(1, Math.floor((available - L.statStripPadding) / L.statRow))
+        );
+  const stats = statIds.slice(0, statRowsFit * statsPerRow);
+  const statsHeight = statRowsFit > 0 ? L.statStripPadding + statRowsFit * L.statRow : 0;
+
+  const panelArea = Math.max(0, available - statsHeight);
+  const maxColumns = Math.min(Math.max(1, panelIds.length), floatingPanelColumns(width));
+  const panelMin = L.panelChrome + L.listRow;
+  const panelRowsNeeded = panelIds.length > 0 ? Math.ceil(panelIds.length / maxColumns) : 0;
+  const panelRowsFit = Math.min(panelRowsNeeded, Math.floor(panelArea / panelMin));
+  const panels = panelIds.slice(0, panelRowsFit * maxColumns);
+  const columns = Math.max(1, Math.min(maxColumns, panels.length));
+  const perPanelHeight = panelRowsFit > 0 ? panelArea / panelRowsFit : 0;
+  const listRows = Math.max(
+    1,
+    Math.min(10, Math.floor((perPanelHeight - L.panelChrome) / L.listRow))
+  );
+
+  return { statsPerRow, stats, columns, panels, perPanelHeight, listRows, tight };
+}
+
 export function computeFloatingDimensions(
   cfg: FloatingWindowConfig,
   currentWidth = 304
@@ -205,10 +284,11 @@ export function computeFloatingDimensions(
   }
   const stats = cfg.modules.filter((id) => floatingModuleMeta(id).kind === 'stat').length;
   const panels = cfg.modules.filter((id) => floatingModuleMeta(id).kind === 'panel').length;
-  const statsPerRow = width >= 470 ? 4 : 2;
-  const columns = floatingPanelColumns(width);
-  let height = 46; // Header bar + padding
-  if (stats > 0) height += Math.ceil(stats / statsPerRow) * 52;
+  const statsPerRow = floatingStatsPerRow(width, stats);
+  const columns = Math.min(Math.max(1, panels), floatingPanelColumns(width));
+  const L = FLOATING_LAYOUT;
+  let height = L.header + L.padding;
+  if (stats > 0) height += L.statStripPadding + Math.ceil(stats / statsPerRow) * L.statRow;
   if (panels > 0) height += Math.ceil(panels / columns) * 92;
   return { width, height: Math.min(900, Math.max(96, height)) };
 }

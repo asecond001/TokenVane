@@ -6,7 +6,19 @@ use tauri::{
     WindowEvent,
 };
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::webview::PageLoadEvent;
+
 use crate::state::AppState;
+
+/// Whether the floating monitor should currently be shown. A freshly built
+/// floating window stays hidden until its page has loaded (showing a transparent
+/// WebView2 window before first paint flashes black); this flag tells the
+/// page-load hook whether to reveal it.
+static FLOATING_WANT_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// Set once the floating window's page has finished its first load.
+static FLOATING_PAGE_READY: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "tokenvane-tray";
 pub const TRAY_POPUP_LABEL: &str = "tray-popup";
@@ -287,8 +299,20 @@ fn ensure_floating_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .minimizable(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .visible(false);
+    .visible(false)
+    .on_page_load(|webview, payload| {
+        if payload.event() != PageLoadEvent::Finished {
+            return;
+        }
+        FLOATING_PAGE_READY.store(true, Ordering::SeqCst);
+        if FLOATING_WANT_VISIBLE.load(Ordering::SeqCst) {
+            if let Some(win) = webview.app_handle().get_webview_window(FLOATING_MONITOR_LABEL) {
+                let _ = win.show();
+            }
+        }
+    });
 
+    FLOATING_PAGE_READY.store(false, Ordering::SeqCst);
     let win = builder.build().ok()?;
     position_floating_window(&win);
     apply_saved_theme_async(app, win.clone());
@@ -296,8 +320,16 @@ fn ensure_floating_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 pub fn set_floating_window_visible(app: &AppHandle, visible: bool) -> bool {
+    FLOATING_WANT_VISIBLE.store(visible, Ordering::SeqCst);
     if visible {
         if let Some(win) = ensure_floating_window(app) {
+            if !FLOATING_PAGE_READY.load(Ordering::SeqCst) {
+                // Revealed by the page-load hook once the first paint is ready.
+                return true;
+            }
+            if win.is_visible().unwrap_or(false) {
+                return true;
+            }
             let _ = win.unminimize();
             ensure_floating_window_on_screen(&win);
             let _ = win.set_always_on_top(true);

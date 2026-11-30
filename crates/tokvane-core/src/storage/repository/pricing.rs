@@ -249,7 +249,7 @@ pub(super) fn load_distinct_usage_models(conn: &Connection) -> CoreResult<Vec<(S
     Ok(out)
 }
 
-pub(super) fn recompute_all_costs_and_rollups_with_conn(conn: &mut Connection) -> CoreResult<usize> {
+pub(crate) fn recompute_all_costs_and_rollups_with_conn(conn: &mut Connection) -> CoreResult<usize> {
     let now_ms = Utc::now().timestamp_millis();
     let catalog = load_pricing_catalog(conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

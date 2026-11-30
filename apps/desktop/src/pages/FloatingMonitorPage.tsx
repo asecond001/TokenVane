@@ -16,8 +16,8 @@ import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
 import {
   FLOATING_MODULES,
   computeFloatingDimensions,
+  computeFloatingLayout,
   floatingModuleMeta,
-  floatingPanelColumns,
   isModuleEnabled,
   moveFloatingModule,
   toggleFloatingModule,
@@ -48,10 +48,7 @@ function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
 
 /** Today-overview refresh for the heavier modules (pulse / models / cache). */
 const OVERVIEW_REFRESH_MS = 30_000;
-const HEADER_HEIGHT = 34;
-const STAT_ROW_HEIGHT = 52;
 const PANEL_TITLE_HEIGHT = 20;
-const LIST_ROW_HEIGHT = 26;
 
 export interface FloatingMonitorPageProps {
   livePulseSeq?: number;
@@ -337,17 +334,12 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
   }
 
   // ---- Expanded, modular layout ----
-  const statIds = floatingConfig.modules.filter((id) => floatingModuleMeta(id).kind === 'stat');
-  const panelIds = floatingConfig.modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
+  const layout = computeFloatingLayout(floatingConfig.modules, viewport.width, viewport.height);
+  const { statsPerRow, columns, perPanelHeight, listRows } = layout;
+  const statIds = layout.stats;
+  const panelIds = layout.panels;
   const isNarrow = viewport.width < 255;
   const isShort = viewport.height < 185;
-  const statsPerRow = Math.max(1, Math.min(statIds.length, viewport.width >= 470 ? 4 : viewport.width >= 300 ? 3 : 2));
-  const statRows = statIds.length > 0 ? Math.ceil(statIds.length / statsPerRow) : 0;
-  const columns = Math.min(Math.max(1, panelIds.length), floatingPanelColumns(viewport.width));
-  const panelRows = panelIds.length > 0 ? Math.ceil(panelIds.length / columns) : 0;
-  const panelAreaHeight = viewport.height - HEADER_HEIGHT - statRows * STAT_ROW_HEIGHT - 20;
-  const perPanelHeight = panelRows > 0 ? panelAreaHeight / panelRows : 0;
-  const listRows = Math.max(1, Math.min(10, Math.floor((perPanelHeight - PANEL_TITLE_HEIGHT) / LIST_ROW_HEIGHT)));
   const heroFont = viewport.width >= 470 && viewport.height >= 300 ? 'text-[26px]' : isNarrow || isShort ? 'text-[17px]' : 'text-[20px]';
 
   const renderStat = (id: FloatingModuleId): ReactNode => {

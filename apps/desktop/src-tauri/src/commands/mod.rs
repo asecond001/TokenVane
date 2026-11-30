@@ -530,7 +530,12 @@ pub async fn update_preferences(
     prefs: AppPreferences,
 ) -> Result<AppPreferences, IpcError> {
     let to_save = prefs.clone();
-    run_storage(&state, move |s| Ok(s.update_preferences(&to_save)?)).await?;
+    let previous_theme = run_storage(&state, move |s| {
+        let previous = s.get_preferences().ok().map(|p| p.theme);
+        s.update_preferences(&to_save)?;
+        Ok(previous)
+    })
+    .await?;
 
     if let Err(err) = state
         .sync_otlp_listener_async(prefs.otlp_enabled, prefs.otlp_port)
@@ -551,7 +556,11 @@ pub async fn update_preferences(
 
     let updated = run_storage(&state, |s| Ok(s.get_preferences()?)).await?;
     state.sync_client.notify_local_change();
-    apply_theme_to_app(&app, &updated.theme);
+    // Re-applying an unchanged native theme repaints every window on Windows
+    // (a visible black flash), so only push it when the theme actually changed.
+    if previous_theme.as_deref() != Some(updated.theme.as_str()) {
+        apply_theme_to_app(&app, &updated.theme);
+    }
     set_floating_window_visible(&app, updated.floating_window_enabled);
     let _ = app.emit("preferences-updated", &updated);
     Ok(updated)

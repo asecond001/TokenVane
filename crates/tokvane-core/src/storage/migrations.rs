@@ -2,14 +2,14 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 
 use crate::domain::{
-    provider_ids, AppPreferences, CollectionMode, QuotaUnit, SubscriptionPlan,
+    canonical_model_id, provider_ids, AppPreferences, CollectionMode, QuotaUnit, SubscriptionPlan,
     SubscriptionWindowRule,
 };
 use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub const CURRENT_SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -244,6 +244,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 15 {
         migrate_v14_to_v15(conn, now_ms)?;
+    }
+
+    if current_version < 16 {
+        migrate_v15_to_v16(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1084,6 +1088,96 @@ fn migrate_v14_to_v15(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Folds model-id spelling variants (display names, namespace prefixes) into
+/// [`canonical_model_id`] slugs, merging rollup rows that collide, then reprices
+/// events and rebuilds local rollups so merged models share one pricing rule.
+fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let mut changed = false;
+
+    for (provider_id, model_id) in distinct_provider_models(&tx, "usage_events")? {
+        let canonical = canonical_model_id(&model_id);
+        if canonical != model_id {
+            tx.execute(
+                "UPDATE usage_events SET model_id = ?1 WHERE provider_id = ?2 AND model_id = ?3",
+                params![canonical, provider_id, model_id],
+            )?;
+            changed = true;
+        }
+    }
+
+    for table in ["usage_hourly_rollups", "usage_daily_rollups"] {
+        for (provider_id, model_id) in distinct_provider_models(&tx, table)? {
+            let canonical = canonical_model_id(&model_id);
+            if canonical == model_id {
+                continue;
+            }
+            changed = true;
+            tx.execute(
+                &format!(
+                    r#"
+                    INSERT INTO {table} (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    )
+                    SELECT device_id, provider_id, ?1, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, ?4
+                    FROM {table}
+                    WHERE provider_id = ?2 AND model_id = ?3
+                    ON CONFLICT(device_id, provider_id, model_id, bucket_start_ms) DO UPDATE SET
+                        request_count = {table}.request_count + excluded.request_count,
+                        observable_step_count = {table}.observable_step_count + excluded.observable_step_count,
+                        input_tokens = {table}.input_tokens + excluded.input_tokens,
+                        output_tokens = {table}.output_tokens + excluded.output_tokens,
+                        cache_read_tokens = {table}.cache_read_tokens + excluded.cache_read_tokens,
+                        cache_write_tokens = {table}.cache_write_tokens + excluded.cache_write_tokens,
+                        reasoning_tokens = {table}.reasoning_tokens + excluded.reasoning_tokens,
+                        estimated_cost_micro_usd = {table}.estimated_cost_micro_usd + excluded.estimated_cost_micro_usd,
+                        cache_saved_micro_usd = {table}.cache_saved_micro_usd + excluded.cache_saved_micro_usd,
+                        total_duration_ms = {table}.total_duration_ms + excluded.total_duration_ms,
+                        tps_sample_count = {table}.tps_sample_count + excluded.tps_sample_count,
+                        tps_sum = {table}.tps_sum + excluded.tps_sum,
+                        max_output_tps = MAX({table}.max_output_tps, excluded.max_output_tps),
+                        updated_at_ms = excluded.updated_at_ms
+                    "#
+                ),
+                params![canonical, provider_id, model_id, now_ms],
+            )?;
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE provider_id = ?1 AND model_id = ?2"),
+                params![provider_id, model_id],
+            )?;
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![16i64, now_ms],
+    )?;
+    tx.commit()?;
+
+    if changed {
+        crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
+    }
+    Ok(())
+}
+
+fn distinct_provider_models(conn: &Connection, table: &str) -> CoreResult<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(&format!("SELECT DISTINCT provider_id, model_id FROM {table}"))?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 fn seed_defaults(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {

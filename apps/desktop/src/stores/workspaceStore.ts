@@ -45,11 +45,18 @@ export function resolveThemeMode(mode: ThemeMode | string): ResolvedTheme {
   return 'dark';
 }
 
+/**
+ * Last native theme pushed to this window. Re-applying an unchanged native theme
+ * makes Windows repaint the whole window (a visible black flash), so skip it.
+ */
+let lastNativeTheme: ThemeMode | undefined;
+
 function applyDomAndNativeTheme(mode: ThemeMode, resolved: ResolvedTheme): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = resolved;
   }
-  if (isTauriRuntime()) {
+  if (isTauriRuntime() && lastNativeTheme !== mode) {
+    lastNativeTheme = mode;
     try {
       const nativeTheme = mode === 'system' ? null : mode;
       void Promise.resolve(getCurrentWindow().setTheme(nativeTheme)).catch(() => {});
