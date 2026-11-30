@@ -261,6 +261,8 @@ public struct QuotasAndModelsView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\(sub.planName) · \(sub.windowLabel)")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     if sub.monthlyFeeMicroUsd > 0 {
                         Text(
                             L10n.trFormat(
@@ -344,30 +346,114 @@ public struct QuotasAndModelsView: View {
                 .font(.subheadline.weight(.semibold))
 
             ForEach(store.localSubscriptions) { status in
+                let plan = status.plan
+                let tierOptions = store.subscriptionTemplates.filter {
+                    $0.providerId.caseInsensitiveCompare(plan.providerId) == .orderedSame
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                    HStack(alignment: .top, spacing: 8) {
                         Circle()
-                            .fill(TokenVaneFormatters.providerColor(status.plan.providerId))
+                            .fill(TokenVaneFormatters.providerColor(plan.providerId))
                             .frame(width: 7, height: 7)
-                        Text(status.plan.planName)
-                            .font(.subheadline.weight(.medium))
-                        Text(TokenVaneFormatters.formatCurrency(status.plan.monthlyFeeMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                            .padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plan.planName)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 6) {
+                                Text(TokenVaneFormatters.providerDisplayName(plan.providerId))
+                                Text("·")
+                                Text(
+                                    plan.monthlyFeeMicroUsd > 0
+                                        ? L10n.trFormat(
+                                            "quotas.fee_per_month",
+                                            default: "%@/月",
+                                            TokenVaneFormatters.formatCurrency(plan.monthlyFeeMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)
+                                        )
+                                        : L10n.tr("quotas.fee.free", default: "$0/月")
+                                )
+                            }
                             .font(.caption2)
                             .tabularMetrics()
                             .foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button(L10n.tr("models.action.edit", default: "编辑")) {
-                            activeSheet = .editSubscription(status)
+                        HStack(spacing: 8) {
+                            Button {
+                                Task {
+                                    _ = await store.setSubscriptionPlanEnabled(
+                                        planId: plan.planId,
+                                        enabled: !plan.enabled
+                                    )
+                                }
+                            } label: {
+                                Text(
+                                    plan.enabled
+                                        ? L10n.tr("quotas.status.enabled", default: "已启用")
+                                        : L10n.tr("quotas.status.paused", default: "已停用")
+                                )
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(plan.enabled ? SemanticColors.statusLive : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            if !tierOptions.isEmpty {
+                                Menu {
+                                    ForEach(tierOptions) { tpl in
+                                        Button {
+                                            let updated = SubscriptionPlanDTO(
+                                                planId: plan.planId,
+                                                providerId: plan.providerId,
+                                                planName: tpl.planName,
+                                                enabled: plan.enabled,
+                                                monthlyFeeMicroUsd: tpl.monthlyFeeMicroUsd,
+                                                windows: plan.windows.isEmpty ? tpl.windows : plan.windows,
+                                                isUserConfigured: true,
+                                                autoSource: plan.autoSource,
+                                                updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                                            )
+                                            Task { _ = await store.upsertSubscriptionPlan(updated) }
+                                        } label: {
+                                            let feeLabel = tpl.monthlyFeeMicroUsd > 0
+                                                ? TokenVaneFormatters.formatCurrency(tpl.monthlyFeeMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)
+                                                : "$0"
+                                            let isCurrent = tpl.planName == plan.planName && tpl.monthlyFeeMicroUsd == plan.monthlyFeeMicroUsd
+                                            if isCurrent {
+                                                Label("\(tpl.planName) · \(feeLabel)", systemImage: "checkmark")
+                                            } else {
+                                                Text("\(tpl.planName) · \(feeLabel)")
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                    Button(L10n.tr("quotas.tier.custom", default: "自定义档位…")) {
+                                        activeSheet = .editSubscription(status)
+                                    }
+                                } label: {
+                                    Text(L10n.tr("quotas.tier.picker", default: "档位"))
+                                        .font(.caption2.weight(.medium))
+                                }
+                            } else {
+                                Button(L10n.tr("models.action.edit", default: "编辑")) {
+                                    activeSheet = .editSubscription(status)
+                                }
+                                .font(.caption2.weight(.medium))
+                            }
+
+                            Button(role: .destructive) {
+                                Task { _ = await store.deleteSubscriptionPlan(planId: plan.planId) }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                    .foregroundStyle(SemanticColors.statusDanger)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .font(.caption2.weight(.medium))
-                        Button(role: .destructive) {
-                            Task { _ = await store.deleteSubscriptionPlan(planId: status.plan.planId) }
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.caption2)
-                                .foregroundStyle(SemanticColors.statusDanger)
-                        }
-                        .buttonStyle(.plain)
                     }
 
                     Text("本月 \(TokenVaneFormatters.formatCurrency(status.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(TokenVaneFormatters.formatCompactTokens(status.monthTokens))")
@@ -381,6 +467,8 @@ public struct QuotasAndModelsView: View {
                             HStack {
                                 Text(win.label)
                                     .font(.caption.weight(.medium))
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Text(TokenVaneFormatters.formatPercent(win.usedPercent))
                                     .font(.caption.weight(.semibold))
@@ -404,6 +492,7 @@ public struct QuotasAndModelsView: View {
                         }
                     }
                 }
+                .opacity(plan.enabled ? 1.0 : 0.58)
                 .padding(.vertical, 6)
                 HairlineDivider()
             }
@@ -467,6 +556,8 @@ public struct QuotasAndModelsView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(acct.accountName)
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(TokenVaneFormatters.providerDisplayName(acct.providerId))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -545,8 +636,13 @@ public struct QuotasAndModelsView: View {
     }
 
     private func remotePaygRow(_ remote: RemotePaygSnapshotDTO) -> some View {
+        let hasOfficialBalance: Bool = {
+            guard let cur = remote.currency else { return false }
+            return cur.uppercased() == "CREDITS_UNLIMITED" || remote.totalBalanceMicro != nil
+        }()
+
         let balanceText: String = {
-            if let cur = remote.currency {
+            if hasOfficialBalance, let cur = remote.currency {
                 return formatBalanceAmount(micro: remote.totalBalanceMicro, balCurrency: cur)
             }
             if let manual = remote.remainingManualBalanceMicroUsd {
@@ -555,14 +651,48 @@ public struct QuotasAndModelsView: View {
             return "—"
         }()
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
+        let badgeLabel: String = {
+            if hasOfficialBalance {
+                return remote.providerId == "codex"
+                    ? L10n.tr("quotas.payg.badge.credits", default: "本地日志 Credits")
+                    : L10n.tr("quotas.payg.badge.official", default: "官方 API 余额")
+            }
+            return L10n.tr("quotas.payg.badge.budget", default: "按量预算追踪")
+        }()
+
+        let budgetMicro = remote.monthlyBudgetMicroUsd
+        let budgetPct: Double? = {
+            guard let budgetMicro, budgetMicro > 0 else { return nil }
+            return max(0.0, (Double(remote.monthCostMicroUsd) / Double(budgetMicro)) * 100.0)
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
                 Circle()
                     .fill(TokenVaneFormatters.providerColor(remote.providerId))
                     .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(remote.accountName)
-                        .font(.subheadline.weight(.medium))
+                    .padding(.top, 5)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(remote.accountName)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(badgeLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(hasOfficialBalance ? SemanticColors.statusLive : .secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        if !remote.enabled {
+                            Text(L10n.tr("quotas.status.paused", default: "已停用"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                    }
                     Text("\(remote.deviceDisplayName) · \(TokenVaneFormatters.providerDisplayName(remote.providerId))")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -573,38 +703,85 @@ public struct QuotasAndModelsView: View {
                     .tabularMetrics()
             }
 
+            if hasOfficialBalance,
+               let cur = remote.currency,
+               (remote.grantedBalanceMicro != nil || remote.toppedUpBalanceMicro != nil) {
+                HStack(spacing: 10) {
+                    if let granted = remote.grantedBalanceMicro {
+                        Text(
+                            L10n.trFormat(
+                                "quotas.payg.granted",
+                                default: "赠金 %@",
+                                formatBalanceAmount(micro: granted, balCurrency: cur)
+                            )
+                        )
+                    }
+                    if let toppedUp = remote.toppedUpBalanceMicro {
+                        Text(
+                            L10n.trFormat(
+                                "quotas.payg.topped_up",
+                                default: "充值 %@",
+                                formatBalanceAmount(micro: toppedUp, balCurrency: cur)
+                            )
+                        )
+                    }
+                }
+                .font(.caption2)
+                .tabularMetrics()
+                .foregroundStyle(.secondary)
+            }
+
+            if hasOfficialBalance, let manual = remote.remainingManualBalanceMicroUsd {
+                HStack {
+                    Text(L10n.tr("quotas.payg.manual_remaining", default: "预充剩余"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(TokenVaneFormatters.formatCurrency(manual, currency: store.currency, rateString: store.usdToCnyRate))
+                        .fontWeight(.medium)
+                        .foregroundStyle(manual <= 0 ? SemanticColors.statusDanger : .primary)
+                }
+                .font(.caption2)
+                .tabularMetrics()
+            }
+
             HStack(spacing: 10) {
                 Text("今日 \(TokenVaneFormatters.formatCurrency(remote.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
                 Text("本月 \(TokenVaneFormatters.formatCurrency(remote.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
                 Spacer()
                 if let fetched = remote.fetchedAtMs {
                     Text(TokenVaneFormatters.formatRelativeSync(atMs: fetched))
+                } else {
+                    Text(TokenVaneFormatters.formatRelativeSync(atMs: remote.updatedAtMs))
                 }
             }
             .font(.caption2)
             .tabularMetrics()
             .foregroundStyle(.secondary)
+
+            if let budgetMicro, budgetMicro > 0, let budgetPct {
+                HStack(spacing: 8) {
+                    LinearProgressStrip(
+                        progressPercent: budgetPct,
+                        tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: budgetPct)
+                    )
+                    Text("\(TokenVaneFormatters.formatPercent(budgetPct, decimals: 0)) / \(TokenVaneFormatters.formatCurrency(budgetMicro, currency: store.currency, rateString: store.usdToCnyRate))")
+                        .font(.caption2)
+                        .tabularMetrics()
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
+        .opacity(remote.enabled ? 1.0 : 0.58)
         .padding(.vertical, 4)
     }
 
     private func formatBalanceAmount(micro: Int64?, balCurrency: String) -> String {
-        let upper = balCurrency.uppercased()
-        if upper == "CREDITS_UNLIMITED" {
-            return "Unlimited Credits"
-        }
-        guard let micro else { return "—" }
-        let value = Double(micro) / 1_000_000.0
-        if upper == "CREDITS" {
-            return String(format: "%.2f Credits", locale: Locale(identifier: "en_US_POSIX"), value)
-        }
-        if upper == "CNY" {
-            return String(format: "¥%.2f", locale: Locale(identifier: "en_US_POSIX"), value)
-        }
-        if upper == "USD" {
-            return TokenVaneFormatters.formatCurrency(micro, currency: store.currency, rateString: store.usdToCnyRate)
-        }
-        return String(format: "%.2f %@", locale: Locale(identifier: "en_US_POSIX"), value, balCurrency)
+        TokenVaneFormatters.formatBalanceAmount(
+            micro: micro,
+            balCurrency: balCurrency,
+            displayCurrency: store.currency,
+            rateString: store.usdToCnyRate
+        )
     }
 }
 

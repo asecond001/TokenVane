@@ -979,6 +979,12 @@ final class TokenVaneTests: XCTestCase {
         try await actor.upsertSubscriptionPlan(plan)
         let localSubs = try await actor.queryLocalSubscriptions(nowMs: nowMs)
         XCTAssertEqual(localSubs.count, 1)
+        try await actor.setSubscriptionPlanEnabled(planId: "plan-ios-test", enabled: false)
+        let pausedSubs = try await actor.queryLocalSubscriptions(nowMs: nowMs)
+        XCTAssertEqual(pausedSubs.first?.plan.enabled, false)
+        try await actor.setSubscriptionPlanEnabled(planId: "plan-ios-test", enabled: true)
+        let resumedSubs = try await actor.queryLocalSubscriptions(nowMs: nowMs)
+        XCTAssertEqual(resumedSubs.first?.plan.enabled, true)
         try await actor.deleteSubscriptionPlan(planId: "plan-ios-test")
         let afterDeleteSubs = try await actor.queryLocalSubscriptions(nowMs: nowMs)
         XCTAssertTrue(afterDeleteSubs.isEmpty)
@@ -1170,6 +1176,30 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(ModelComparisonBuilder.priceForBasis(row: withPlan, basis: .subscription), BasisPrice(perMMicroUsd: 500_000, basis: .subscription))
         XCTAssertEqual(ModelComparisonBuilder.priceForBasis(row: withoutPlan, basis: .subscription), BasisPrice(perMMicroUsd: 1_000_000, basis: .actual))
 
+        // 2b. applyPriceBasis updates per-1M cost, sets priceFallback on fallback rows, and drives sorting.
+        let subBasisRows = ModelComparisonBuilder.applyPriceBasis(pricedRows, basis: .subscription)
+        let subWithPlan = try XCTUnwrap(subBasisRows.first { $0.providerId == "claude_code" })
+        let subWithoutPlan = try XCTUnwrap(subBasisRows.first { $0.providerId == "kimi_code" })
+        XCTAssertEqual(subWithPlan.costPerMMicroUsd ?? 0, 500_000, accuracy: 0.01)
+        XCTAssertFalse(subWithPlan.priceFallback)
+        XCTAssertEqual(subWithoutPlan.costPerMMicroUsd ?? 0, 1_000_000, accuracy: 0.01)
+        XCTAssertTrue(subWithoutPlan.priceFallback)
+
+        let sortedBySubPrice = ModelComparisonBuilder.sortComparisonRows(
+            subBasisRows,
+            key: .costPerMMicroUsd,
+            descending: false
+        )
+        XCTAssertEqual(sortedBySubPrice.first?.providerId, "claude_code")
+
+        let listBasisRows = ModelComparisonBuilder.applyPriceBasis(pricedRows, basis: .list)
+        let sortedByListPrice = ModelComparisonBuilder.sortComparisonRows(
+            listBasisRows,
+            key: .costPerMMicroUsd,
+            descending: false
+        )
+        XCTAssertEqual(sortedByListPrice.first?.providerId, "kimi_code")
+
         let emptyRow = ModelComparisonRow(
             key: "empty",
             modelId: "empty",
@@ -1190,19 +1220,7 @@ final class TokenVaneTests: XCTestCase {
         )
         XCTAssertNil(ModelComparisonBuilder.priceForBasis(row: emptyRow, basis: .actual))
 
-        // 3. Pareto frontier excludes dominated models and keeps exact ties.
-        let pareto = ModelComparisonBuilder.computeParetoFrontier([
-            FrontierPointInput(key: "cheap-slow", price: 0.2, tps: 20),
-            FrontierPointInput(key: "mid", price: 0.5, tps: 80),
-            FrontierPointInput(key: "pricey-fast", price: 1.2, tps: 150),
-            FrontierPointInput(key: "dominated", price: 0.8, tps: 60),
-            FrontierPointInput(key: "twin", price: 0.5, tps: 80)
-        ])
-        XCTAssertEqual(pareto.frontier, ["cheap-slow", "mid", "twin", "pricey-fast"])
-        XCTAssertEqual(pareto.dominatedBy["dominated"], "mid")
-        XCTAssertEqual(pareto.dominatedBy.count, 1)
-
-        // 4. Carries speed_basis through DTO decoding and excludes end_to_end & <20 samples from frontier eligibility.
+        // 3. Carries speed_basis through DTO decoding.
         let speedJSON = """
         {
           "providers": [
@@ -1271,12 +1289,167 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(basisByModel["gpt-6-astra"] ?? nil, .decode)
         XCTAssertEqual(basisByModel["gemini-pro"] ?? nil, .endToEnd)
         XCTAssertEqual(basisByModel["legacy"] ?? nil, nil)
+    }
 
-        let enough = ModelComparisonBuilder.minFrontierSpeedSamples
-        XCTAssertTrue(ModelComparisonBuilder.isFrontierEligible(samples: enough, speedBasis: .decode))
-        XCTAssertTrue(ModelComparisonBuilder.isFrontierEligible(samples: enough, speedBasis: nil))
-        XCTAssertFalse(ModelComparisonBuilder.isFrontierEligible(samples: enough, speedBasis: .endToEnd))
-        XCTAssertFalse(ModelComparisonBuilder.isFrontierEligible(samples: enough - 1, speedBasis: .decode))
+    @MainActor
+    func testScheduledQuotaResetNotificationsCodexLabelAndWidgetPaygSnapshot() async throws {
+        // 1. Codex is never abbreviated as "CX" in widget/short labels.
+        XCTAssertEqual(TokenVaneFormatters.providerShortCode("codex"), "Codex")
+        XCTAssertEqual(TokenVaneFormatters.providerDisplayName("codex"), "Codex")
+
+        // 2. Proactive planning filters, sorts chronologically, and caps at 48.
+        let nowMs: Int64 = 1_763_265_600_000
+        func makeSub(id: String, used: Double, resetsAt: Int64?, updatedAt: Int64 = nowMs) -> RemoteSubscriptionSnapshotDTO {
+            RemoteSubscriptionSnapshotDTO(
+                deviceId: "dev-\(id)",
+                deviceDisplayName: "Desktop",
+                planId: "plan-\(id)",
+                windowId: "5h",
+                providerId: "codex",
+                planName: "ChatGPT Pro",
+                windowLabel: "5h",
+                usedPercent: used,
+                resetsAtMs: resetsAt,
+                source: "official_header",
+                updatedAtMs: updatedAt
+            )
+        }
+
+        let lowUsage = makeSub(id: "low", used: 2.0, resetsAt: nowMs + 600_000)
+        let pastReset = makeSub(id: "past", used: 50.0, resetsAt: nowMs - 1_000)
+        let nilReset = makeSub(id: "nil", used: 50.0, resetsAt: nil)
+        let laterReset = makeSub(id: "later", used: 75.0, resetsAt: nowMs + 7_200_000)
+        let soonerReset = makeSub(id: "sooner", used: 40.0, resetsAt: nowMs + 1_800_000)
+
+        let planned = QuotaResetDetector.planScheduledNotifications(
+            for: [lowUsage, pastReset, nilReset, laterReset, soonerReset],
+            nowMs: nowMs
+        )
+        XCTAssertEqual(planned.map(\.subscriptionId), [soonerReset.id, laterReset.id])
+
+        // 3. QuotaResetNotifier schedules upcoming resets, avoids duplicate firing after reset time passes,
+        //    and cancels scheduled notifications when disabled.
+        let suiteName = "tokenvane.notify.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class NotifyCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            var delivered: [[QuotaResetEvent]] = []
+            var scheduled: [[PlannedResetNotification]] = []
+
+            func appendDelivered(_ events: [QuotaResetEvent]) {
+                lock.lock()
+                delivered.append(events)
+                lock.unlock()
+            }
+
+            func appendScheduled(_ items: [PlannedResetNotification]) {
+                lock.lock()
+                scheduled.append(items)
+                lock.unlock()
+            }
+        }
+        let capture = NotifyCapture()
+        let notifier = QuotaResetNotifier(
+            userDefaults: defaults,
+            installCenterDelegate: false,
+            customDeliver: { events in
+                capture.appendDelivered(events)
+            },
+            customSchedule: { items in
+                capture.appendScheduled(items)
+                return true
+            }
+        )
+
+        let activeSub = makeSub(id: "active", used: 65.0, resetsAt: nowMs + 3_600_000, updatedAt: nowMs)
+        let firstEvents = await notifier.processSubscriptions([activeSub], nowMs: nowMs)
+        XCTAssertTrue(firstEvents.isEmpty)
+        XCTAssertEqual(capture.scheduled.last?.count, 1)
+        XCTAssertEqual(capture.scheduled.last?.first?.resetsAtMs, nowMs + 3_600_000)
+
+        // When the reset time arrives and the desktop syncs 0%, the scheduled notification already fired -> no duplicate.
+        let afterScheduledReset = makeSub(
+            id: "active",
+            used: 0.0,
+            resetsAt: nowMs + 21_600_000,
+            updatedAt: nowMs + 3_605_000
+        )
+        let dupEvents = await notifier.processSubscriptions([afterScheduledReset], nowMs: nowMs + 3_605_000)
+        XCTAssertTrue(dupEvents.isEmpty)
+        XCTAssertTrue(capture.delivered.isEmpty)
+
+        // Early bonus drop before scheduled reset still delivers an immediate notification.
+        let bonusBase = makeSub(id: "bonus", used: 80.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 4_000_000)
+        _ = await notifier.processSubscriptions([bonusBase], nowMs: nowMs + 4_000_000)
+        let bonusDrop = makeSub(id: "bonus", used: 25.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 4_100_000)
+        let bonusEvents = await notifier.processSubscriptions([bonusDrop], nowMs: nowMs + 4_100_000)
+        XCTAssertEqual(bonusEvents.count, 1)
+        XCTAssertEqual(capture.delivered.count, 1)
+
+        // Disabling notifications clears scheduled notifications.
+        notifier.notificationsEnabled = false
+        await notifier.cancelAllScheduledNotifications()
+        XCTAssertEqual(capture.scheduled.last, [])
+
+        // 4. Backward-compatible WidgetDashboardSnapshot decoding without payg_accounts & preservation across rollover.
+        let legacyJSON = """
+        {
+          "schema_version": 1,
+          "generated_at_ms": \(nowMs),
+          "day_key": "2026-11-16",
+          "currency": "USD",
+          "usd_to_cny_rate": "7.25",
+          "today_tokens": 1000,
+          "today_cost_micro_usd": 5000,
+          "today_requests": 2,
+          "month_tokens": 5000,
+          "month_cost_micro_usd": 25000,
+          "active_device_count": 1,
+          "latest_output_tps": 50.0,
+          "last_sync_at_ms": \(nowMs),
+          "top_providers": [],
+          "primary_quotas": []
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(WidgetDashboardSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decodedLegacy.paygAccounts.isEmpty)
+
+        let snapWithPayg = WidgetDashboardSnapshot(
+            generatedAtMs: nowMs,
+            dayKey: "2026-11-16",
+            currency: "USD",
+            usdToCnyRate: "7.25",
+            todayTokens: 1000,
+            todayCostMicroUsd: 5000,
+            todayRequests: 2,
+            monthTokens: 5000,
+            monthCostMicroUsd: 25000,
+            activeDeviceCount: 1,
+            latestOutputTps: 50.0,
+            lastSyncAtMs: nowMs,
+            topProviders: [],
+            primaryQuotas: [],
+            paygAccounts: [
+                WidgetPaygItem(
+                    deviceId: "ws",
+                    deviceDisplayName: "Workstation",
+                    accountId: "auto_deepseek_harness",
+                    providerId: "deepseek_harness",
+                    accountName: "DeepSeek",
+                    enabled: true,
+                    currency: "CNY",
+                    totalBalanceMicro: 42_000_000,
+                    remainingManualBalanceMicroUsd: nil,
+                    todayCostMicroUsd: 100_000,
+                    monthCostMicroUsd: 800_000
+                )
+            ]
+        )
+        let rolledOver = snapWithPayg.effectiveForDisplay(at: Date(timeIntervalSince1970: Double(nowMs) / 1000.0 + 86_400))
+        XCTAssertEqual(rolledOver.paygAccounts.count, 1)
+        XCTAssertEqual(rolledOver.paygAccounts.first?.totalBalanceMicro, 42_000_000)
     }
 
     private func encryptEnvelopeForTest(

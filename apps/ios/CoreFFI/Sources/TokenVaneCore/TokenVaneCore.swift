@@ -576,6 +576,8 @@ public protocol MobileCoreEngineProtocol : AnyObject {
     
     func resetSyncWatermark(nowMs: Int64) throws  -> String
     
+    func setSubscriptionPlanEnabled(planId: String, enabled: Bool) throws 
+    
     func updateMobilePreferencesJson(patchJson: String, nowMs: Int64) throws  -> String
     
     func updateSyncConfig(enabled: Bool, workerUrl: String?, e2eeEnabled: Bool, nowMs: Int64) throws  -> String
@@ -844,6 +846,14 @@ open func resetSyncWatermark(nowMs: Int64)throws  -> String {
         FfiConverterInt64.lower(nowMs),$0
     )
 })
+}
+    
+open func setSubscriptionPlanEnabled(planId: String, enabled: Bool)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
+    uniffi_tokvane_ffi_fn_method_mobilecoreengine_set_subscription_plan_enabled(self.uniffiClonePointer(),
+        FfiConverterString.lower(planId),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
 }
     
 open func updateMobilePreferencesJson(patchJson: String, nowMs: Int64)throws  -> String {
@@ -1279,6 +1289,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_reset_sync_watermark() != 64765) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_set_subscription_plan_enabled() != 8834) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_update_mobile_preferences_json() != 56290) {

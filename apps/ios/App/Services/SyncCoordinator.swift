@@ -126,6 +126,7 @@ public final class SyncCoordinator {
     private static var didRegisterBackgroundTasks = false
     private var isForeground = false
     private var lastBalanceFetchAtMs: [String: Int64] = [:]
+    private var nextResetHintMs: Int64? = nil
 
     public var onStateChanged: ((SyncConnectionState) -> Void)?
     public var onDataUpdated: (() async -> Void)?
@@ -445,13 +446,16 @@ public final class SyncCoordinator {
         )
     }
 
-    public static func balanceEndpoints(for providerId: String) -> [String] {
+    public static func balanceEndpoints(for providerId: String, apiKey: String = "") -> [String] {
         switch providerId {
         case "kimi_code":
+            if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-kimi-") {
+                return ["https://api.kimi.com/coding/v1/usages"]
+            }
             return [
-                "https://api.kimi.com/coding/v1/usages",
                 "https://api.moonshot.cn/v1/users/me/balance",
-                "https://api.moonshot.ai/v1/users/me/balance"
+                "https://api.moonshot.ai/v1/users/me/balance",
+                "https://api.kimi.com/coding/v1/usages"
             ]
         case "deepseek_harness":
             return ["https://api.deepseek.com/user/balance"]
@@ -488,8 +492,7 @@ public final class SyncCoordinator {
             }
         }
 
-        let candidates = Self.balanceEndpoints(for: account.providerId)
-        guard !candidates.isEmpty else {
+        guard !Self.balanceEndpoints(for: account.providerId).isEmpty else {
             throw NSError(
                 domain: "SyncCoordinator",
                 code: 400,
@@ -518,6 +521,8 @@ public final class SyncCoordinator {
                 ]
             )
         }
+
+        let candidates = Self.balanceEndpoints(for: account.providerId, apiKey: apiKey)
 
         var lastError: Error?
         for endpoint in candidates {
@@ -935,9 +940,25 @@ public final class SyncCoordinator {
         pathMonitor.start(queue: monitorQueue)
     }
 
+    public func updateNextResetHint(earliestResetMs: Int64?) {
+        nextResetHintMs = earliestResetMs
+    }
+
     private func scheduleBackgroundRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: AppGroupPaths.syncRefreshTaskIdentifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        let now = Date()
+        let defaultDate = now.addingTimeInterval(15 * 60)
+        if let hintMs = nextResetHintMs {
+            let resetDate = Date(timeIntervalSince1970: Double(hintMs) / 1000.0).addingTimeInterval(30)
+            let floorDate = now.addingTimeInterval(60)
+            if resetDate > now && resetDate < defaultDate {
+                request.earliestBeginDate = max(floorDate, resetDate)
+            } else {
+                request.earliestBeginDate = defaultDate
+            }
+        } else {
+            request.earliestBeginDate = defaultDate
+        }
         try? BGTaskScheduler.shared.submit(request)
     }
 

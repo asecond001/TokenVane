@@ -465,7 +465,9 @@ pub async fn set_provider_api_key(
                     Some(outcome.snapshot.fetched_at_ms),
                     None,
                 );
-                if outcome.rate_limits_updated > 0 {
+                if outcome.rate_limits_updated > 0
+                    || !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA")
+                {
                     state.sync_client.notify_local_change();
                 }
             }
@@ -871,6 +873,7 @@ pub async fn upsert_payg_account(
 ) -> Result<(), IpcError> {
     let account_id = account.account_id.clone();
     run_storage(&state, move |s| Ok(s.upsert_payg_account(&account)?)).await?;
+    state.sync_client.notify_local_change();
     let _ = app.emit("usage-updated", &account_id);
     Ok(())
 }
@@ -883,6 +886,7 @@ pub async fn delete_payg_account(
 ) -> Result<(), IpcError> {
     let id = account_id.clone();
     run_storage(&state, move |s| Ok(s.delete_payg_account(&id)?)).await?;
+    state.sync_client.notify_local_change();
     let _ = app.emit("usage-updated", &account_id);
     Ok(())
 }
@@ -923,7 +927,9 @@ pub async fn refresh_provider_balance(
             None,
         );
         let _ = app.emit("usage-updated", &outcome);
-        if outcome.rate_limits_updated > 0 {
+        if outcome.rate_limits_updated > 0
+            || !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA")
+        {
             state.sync_client.notify_local_change();
         }
     }

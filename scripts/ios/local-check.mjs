@@ -97,6 +97,7 @@ function verifyGeneratedSwiftBindings(swiftFilePath) {
     'func listSubscriptionTemplatesJson(',
     'func queryLocalSubscriptionsJson(',
     'func upsertSubscriptionPlanJson(',
+    'func setSubscriptionPlanEnabled(',
     'func deleteSubscriptionPlan(',
     'func buildWorkerUploadBundleJson(',
     'paygSnapshotsApplied',

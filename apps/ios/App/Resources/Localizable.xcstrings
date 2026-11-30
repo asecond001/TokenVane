@@ -1762,14 +1762,14 @@
     },
     "models.highlight.top_cost": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Highest Spend" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "消费最高" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Top Model" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主力模型" } }
       }
     },
     "models.highlight.fastest": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Fastest Output" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最快输出" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Fastest Speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "速率最快" } }
       }
     },
     "models.highlight.best_cache": {
@@ -1781,7 +1781,13 @@
     "models.highlight.cheapest": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Lowest Unit Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最省单价" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "单价最低" } }
+      }
+    },
+    "models.highlight.snappiest": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fastest TTFT" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "首字最快" } }
       }
     },
     "models.chart.price_speed": {
@@ -2478,6 +2484,102 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "End-to-End" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "端到端" } }
+      }
+    },
+    "models.price.fallback_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "(Actual)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "(实付)" } }
+      }
+    },
+    "notification.quota_reset.scheduled_body": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · %@ reached reset time (previously %lld%% used)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ · %@ 已到重置时间（此前已用 %lld%%）" } }
+      }
+    },
+    "widget.month_total": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Month" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本月累计" } }
+      }
+    },
+    "widget.payg_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "PAYG Balances" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按量余额" } }
+      }
+    },
+    "widget.devices_count": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld devices" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 台设备" } }
+      }
+    },
+    "quotas.fee.free": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "$0/mo" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "$0/月" } }
+      }
+    },
+    "quotas.status.enabled": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enabled" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已启用" } }
+      }
+    },
+    "quotas.status.paused": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Paused" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已停用" } }
+      }
+    },
+    "quotas.tier.picker": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tier" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "档位" } }
+      }
+    },
+    "quotas.tier.custom": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom Tier…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义档位…" } }
+      }
+    },
+    "quotas.payg.badge.credits": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Log Credits" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地日志 Credits" } }
+      }
+    },
+    "quotas.payg.badge.official": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Official Balance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "官方 API 余额" } }
+      }
+    },
+    "quotas.payg.badge.budget": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Budget Tracking" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按量预算追踪" } }
+      }
+    },
+    "quotas.payg.granted": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Granted %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "赠金 %@" } }
+      }
+    },
+    "quotas.payg.topped_up": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Top-up %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "充值 %@" } }
+      }
+    },
+    "quotas.payg.manual_remaining": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Prepaid Remaining" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预充剩余" } }
       }
     }
   }

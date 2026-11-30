@@ -84,6 +84,62 @@ public struct WidgetQuotaWindowItem: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
+public struct WidgetPaygItem: Codable, Equatable, Identifiable, Sendable {
+    public let deviceId: String
+    public let deviceDisplayName: String
+    public let accountId: String
+    public let providerId: String
+    public let accountName: String
+    public let enabled: Bool
+    public let currency: String?
+    public let totalBalanceMicro: Int64?
+    public let remainingManualBalanceMicroUsd: Int64?
+    public let todayCostMicroUsd: Int64
+    public let monthCostMicroUsd: Int64
+
+    public var id: String { "\(deviceId)::\(accountId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case deviceDisplayName = "device_display_name"
+        case accountId = "account_id"
+        case providerId = "provider_id"
+        case accountName = "account_name"
+        case enabled
+        case currency
+        case totalBalanceMicro = "total_balance_micro"
+        case remainingManualBalanceMicroUsd = "remaining_manual_balance_micro_usd"
+        case todayCostMicroUsd = "today_cost_micro_usd"
+        case monthCostMicroUsd = "month_cost_micro_usd"
+    }
+
+    public init(
+        deviceId: String,
+        deviceDisplayName: String,
+        accountId: String,
+        providerId: String,
+        accountName: String,
+        enabled: Bool = true,
+        currency: String? = nil,
+        totalBalanceMicro: Int64? = nil,
+        remainingManualBalanceMicroUsd: Int64? = nil,
+        todayCostMicroUsd: Int64 = 0,
+        monthCostMicroUsd: Int64 = 0
+    ) {
+        self.deviceId = deviceId
+        self.deviceDisplayName = deviceDisplayName
+        self.accountId = accountId
+        self.providerId = providerId
+        self.accountName = accountName
+        self.enabled = enabled
+        self.currency = currency
+        self.totalBalanceMicro = totalBalanceMicro
+        self.remainingManualBalanceMicroUsd = remainingManualBalanceMicroUsd
+        self.todayCostMicroUsd = todayCostMicroUsd
+        self.monthCostMicroUsd = monthCostMicroUsd
+    }
+}
+
 public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
     public let schemaVersion: UInt32
     public let generatedAtMs: Int64
@@ -100,6 +156,7 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
     public let lastSyncAtMs: Int64?
     public let topProviders: [WidgetProviderShare]
     public let primaryQuotas: [WidgetQuotaWindowItem]
+    public let paygAccounts: [WidgetPaygItem]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -117,6 +174,7 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
         case lastSyncAtMs = "last_sync_at_ms"
         case topProviders = "top_providers"
         case primaryQuotas = "primary_quotas"
+        case paygAccounts = "payg_accounts"
     }
 
     public init(
@@ -134,7 +192,8 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
         latestOutputTps: Double?,
         lastSyncAtMs: Int64?,
         topProviders: [WidgetProviderShare],
-        primaryQuotas: [WidgetQuotaWindowItem]
+        primaryQuotas: [WidgetQuotaWindowItem],
+        paygAccounts: [WidgetPaygItem] = []
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAtMs = generatedAtMs
@@ -151,6 +210,7 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
         self.lastSyncAtMs = lastSyncAtMs
         self.topProviders = topProviders
         self.primaryQuotas = primaryQuotas
+        self.paygAccounts = paygAccounts
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,6 +230,7 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
         self.lastSyncAtMs = try container.decodeIfPresent(Int64.self, forKey: .lastSyncAtMs)
         self.topProviders = try container.decode([WidgetProviderShare].self, forKey: .topProviders)
         self.primaryQuotas = try container.decode([WidgetQuotaWindowItem].self, forKey: .primaryQuotas)
+        self.paygAccounts = try container.decodeIfPresent([WidgetPaygItem].self, forKey: .paygAccounts) ?? []
     }
 
     /// Returns a display-safe snapshot that zeroes daily/monthly counters across midnight or month
@@ -226,7 +287,8 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
             latestOutputTps: sameDay ? latestOutputTps : nil,
             lastSyncAtMs: lastSyncAtMs,
             topProviders: sameDay ? topProviders : [],
-            primaryQuotas: adjustedQuotas
+            primaryQuotas: adjustedQuotas,
+            paygAccounts: paygAccounts
         )
     }
 
@@ -293,6 +355,33 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
                     usedPercent: 41.0,
                     resetsAtMs: nowMs + 86_400_000,
                     updatedAtMs: nowMs
+                ),
+                WidgetQuotaWindowItem(
+                    deviceId: "macbook-pro",
+                    deviceDisplayName: "MacBook-Pro",
+                    planId: "auto_antigravity",
+                    providerId: "antigravity",
+                    planName: "Google AI Ultra",
+                    windowId: "5h",
+                    windowLabel: "Gemini 5h",
+                    usedPercent: 18.0,
+                    resetsAtMs: nowMs + 10_800_000,
+                    updatedAtMs: nowMs
+                )
+            ],
+            paygAccounts: [
+                WidgetPaygItem(
+                    deviceId: "win-workstation",
+                    deviceDisplayName: "Windows-Workstation",
+                    accountId: "auto_deepseek_harness",
+                    providerId: "deepseek_harness",
+                    accountName: "DeepSeek 官方账户余额",
+                    enabled: true,
+                    currency: "CNY",
+                    totalBalanceMicro: 88_500_000,
+                    remainingManualBalanceMicroUsd: nil,
+                    todayCostMicroUsd: 420_000,
+                    monthCostMicroUsd: 6_800_000
                 )
             ]
         )

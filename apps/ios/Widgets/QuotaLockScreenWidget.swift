@@ -32,6 +32,7 @@ private struct QuotaLockScreenEntryView: View {
             let pct = min(100.0, max(0.0, primary?.usedPercent ?? 0.0))
             Gauge(value: pct, in: 0...100) {
                 Text(primary.map { TokenVaneFormatters.providerShortCode($0.providerId) } ?? "TV")
+                    .minimumScaleFactor(0.6)
             } currentValueLabel: {
                 Text("\(Int(pct.rounded()))%")
                     .font(.caption2.weight(.bold))
@@ -49,7 +50,7 @@ private struct QuotaLockScreenEntryView: View {
                     ProgressView(value: min(1.0, max(0.0, primary.usedPercent / 100.0)))
                         .progressViewStyle(.linear)
                     HStack(spacing: 4) {
-                        Text("\(TokenVaneFormatters.providerShortCode(primary.providerId)) \(primary.windowLabel) \(TokenVaneFormatters.formatPercent(primary.usedPercent, decimals: 0)) ·")
+                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(primary.windowLabel) \(TokenVaneFormatters.formatPercent(primary.usedPercent, decimals: 0)) ·")
                         QuotaCountdownText(resetsAtMs: primary.resetsAtMs, referenceDate: entry.date)
                     }
                     .font(.caption2)
@@ -64,7 +65,7 @@ private struct QuotaLockScreenEntryView: View {
 
         default: // .accessoryInline
             if let primary {
-                Text("TV \(cost) · \(TokenVaneFormatters.providerShortCode(primary.providerId)) \(Int(primary.usedPercent.rounded()))%")
+                Text("TV \(cost) · \(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(Int(primary.usedPercent.rounded()))%")
                     .monospacedDigit()
             } else {
                 Text("TV \(cost) · \(tokens)")

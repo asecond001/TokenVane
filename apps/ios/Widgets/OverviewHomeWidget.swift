@@ -80,7 +80,7 @@ public struct OverviewHomeWidget: Widget {
         }
         .configurationDisplayName(LocalizedStringKey("widget.overview.title"))
         .description(LocalizedStringKey("widget.overview.desc"))
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
@@ -92,6 +92,8 @@ private struct OverviewHomeWidgetEntryView: View {
         switch family {
         case .systemSmall:
             smallView
+        case .systemLarge:
+            largeView
         default:
             mediumView
         }
@@ -134,9 +136,10 @@ private struct OverviewHomeWidgetEntryView: View {
             if let quota = snap.primaryQuotas.first {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text("\(TokenVaneFormatters.providerShortCode(quota.providerId)) \(quota.windowLabel)")
+                        Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
                             .font(.caption2.weight(.medium))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Spacer()
                         Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
                             .font(.caption2.weight(.semibold))
@@ -236,9 +239,10 @@ private struct OverviewHomeWidgetEntryView: View {
                     ForEach(snap.primaryQuotas.prefix(3)) { quota in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text("\(TokenVaneFormatters.providerShortCode(quota.providerId))·\(quota.windowLabel)")
+                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
                                     .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 Spacer()
                                 Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
                                     .font(.system(size: 11, weight: .semibold))
@@ -263,6 +267,201 @@ private struct OverviewHomeWidgetEntryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var largeView: some View {
+        let snap = entry.snapshot
+        let todayCost = TokenVaneFormatters.formatCurrency(snap.todayCostMicroUsd, currency: snap.currency, rateString: snap.usdToCnyRate)
+        let monthCost = TokenVaneFormatters.formatCurrency(snap.monthCostMicroUsd, currency: snap.currency, rateString: snap.usdToCnyRate)
+        let quotaLimit = snap.paygAccounts.isEmpty ? 6 : 4
+
+        return VStack(alignment: .leading, spacing: 9) {
+            // Top summary header: Today + Month + Refresh
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr("widget.today_overview", default: "今日总览"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(todayCost)
+                        .font(.title2.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("\(TokenVaneFormatters.formatCompactTokens(snap.todayTokens)) tok · \(snap.todayRequests) req · \(TokenVaneFormatters.formatTps(snap.latestOutputTps))")
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("widget.month_total", default: "本月累计"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Button(intent: RefreshWidgetIntent()) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text(monthCost)
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text("\(TokenVaneFormatters.formatCompactTokens(snap.monthTokens)) tok")
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            // Provider share bar + breakdown
+            VStack(alignment: .leading, spacing: 5) {
+                widgetProviderBar(shares: snap.topProviders)
+                if !snap.topProviders.isEmpty {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                        alignment: .leading,
+                        spacing: 3
+                    ) {
+                        ForEach(snap.topProviders.prefix(4)) { item in
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(TokenVaneFormatters.providerColor(item.providerId))
+                                    .frame(width: 6, height: 6)
+                                Text(item.displayName)
+                                    .font(.system(size: 10.5))
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                Text(TokenVaneFormatters.formatPercent(item.sharePercent, decimals: 0))
+                                    .font(.system(size: 10.5))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 1)
+
+            // Subscription windows
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("widget.quotas", default: "订阅窗口"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if snap.primaryQuotas.isEmpty {
+                    Text(
+                        entry.isPlaceholder
+                            ? L10n.tr("widget.waiting_sync", default: "等待同步")
+                            : L10n.tr("widget.quotas_pending", default: "配额待同步")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                } else {
+                    ForEach(snap.primaryQuotas.prefix(quotaLimit)) { quota in
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(TokenVaneFormatters.providerColor(quota.providerId))
+                                    .frame(width: 6, height: 6)
+                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                if snap.activeDeviceCount > 1 {
+                                    Text(quota.deviceDisplayName)
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                QuotaCountdownText(resetsAtMs: quota.resetsAtMs, referenceDate: entry.date)
+                                    .font(.system(size: 10))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: quota.usedPercent))
+                                    .frame(width: 34, alignment: .trailing)
+                            }
+                            widgetBar(percent: quota.usedPercent)
+                        }
+                    }
+                }
+            }
+
+            // Optional PAYG balances
+            if !snap.paygAccounts.isEmpty {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.tr("widget.payg_title", default: "按量余额"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(snap.paygAccounts.prefix(2)) { payg in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(TokenVaneFormatters.providerColor(payg.providerId))
+                                .frame(width: 6, height: 6)
+                            Text(payg.accountName)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(paygDisplayBalance(payg, snap: snap))
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            // Footer
+            HStack {
+                Text(L10n.trFormat("widget.devices_count", default: "%lld 台设备", snap.activeDeviceCount))
+                    .font(.system(size: 9.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(
+                    L10n.trFormat(
+                        "widget.sync_prefix",
+                        default: "同步 · %@",
+                        TokenVaneFormatters.formatRelativeSync(atMs: snap.lastSyncAtMs, now: entry.date)
+                    )
+                )
+                .font(.system(size: 9.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func paygDisplayBalance(_ item: WidgetPaygItem, snap: WidgetDashboardSnapshot) -> String {
+        if let cur = item.currency,
+           (cur.uppercased() == "CREDITS_UNLIMITED" || item.totalBalanceMicro != nil) {
+            return TokenVaneFormatters.formatBalanceAmount(
+                micro: item.totalBalanceMicro,
+                balCurrency: cur,
+                displayCurrency: snap.currency,
+                rateString: snap.usdToCnyRate
+            )
+        }
+        if let manual = item.remainingManualBalanceMicroUsd {
+            return TokenVaneFormatters.formatCurrency(manual, currency: snap.currency, rateString: snap.usdToCnyRate)
+        }
+        return "—"
     }
 
     private func widgetProviderBar(shares: [WidgetProviderShare]) -> some View {

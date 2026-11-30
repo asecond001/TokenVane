@@ -210,7 +210,8 @@ public struct OverviewView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.modelId)
                                 .font(.caption.weight(.medium))
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(TokenVaneFormatters.providerDisplayName(item.providerId))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -236,7 +237,7 @@ public struct OverviewView: View {
             }
         }
         .padding(14)
-        .frame(minWidth: 240)
+        .frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
         .presentationCompactAdaptation(.popover)
     }
 

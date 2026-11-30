@@ -413,10 +413,12 @@ async fn try_run_sync_cycle_with_transport(
     let envelope = storage.build_sync_envelope_v1(cfg.last_push_watermark_ms, now_ms)?;
     let delta_count = envelope.hourly_deltas.len();
     let sub_count = envelope.subscription_snapshots.len();
+    let payg_count = envelope.payg_snapshots.len();
     let should_push = force_push
         || cfg.last_push_watermark_ms == 0
         || delta_count > 0
-        || sub_count > 0;
+        || sub_count > 0
+        || payg_count > 0;
 
     if should_push {
         let push_body = if let (Some(pass), Some(salt)) =

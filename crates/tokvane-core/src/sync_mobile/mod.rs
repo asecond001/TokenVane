@@ -137,6 +137,27 @@ pub struct WidgetQuotaWindowItem {
     pub updated_at_ms: i64,
 }
 
+/// Compact pay-as-you-go account balance item inside `MobileWidgetSnapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetPaygItem {
+    pub device_id: String,
+    pub device_display_name: String,
+    pub account_id: String,
+    pub provider_id: String,
+    pub account_name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub total_balance_micro: Option<i64>,
+    #[serde(default)]
+    pub remaining_manual_balance_micro_usd: Option<i64>,
+    #[serde(default)]
+    pub today_cost_micro_usd: i64,
+    #[serde(default)]
+    pub month_cost_micro_usd: i64,
+}
+
 /// Sub-8KB atomic dashboard snapshot shared between the iOS app and `TokenVaneWidgets`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MobileWidgetSnapshot {
@@ -155,6 +176,8 @@ pub struct MobileWidgetSnapshot {
     pub last_sync_at_ms: Option<i64>,
     pub top_providers: Vec<WidgetProviderShare>,
     pub primary_quotas: Vec<WidgetQuotaWindowItem>,
+    #[serde(default)]
+    pub payg_accounts: Vec<WidgetPaygItem>,
 }
 
 #[derive(Debug, Default)]
@@ -461,7 +484,7 @@ impl Storage {
         let (today_start_ms, month_start_ms) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let day_key = date_key_from_ms(now_ms, local_offset(tz_offset_minutes));
 
-        self.with_conn(|conn| {
+        let mut snapshot = self.with_conn(|conn| {
             let local_dev = query_local_device(conn)?;
             let today_totals = query_hourly_totals(conn, today_start_ms, now_ms, None)?;
             let month_totals = query_hourly_totals(conn, month_start_ms, now_ms, None)?;
@@ -500,7 +523,7 @@ impl Storage {
                        plan_name, window_id, window_label, used_percent, resets_at_ms, updated_at_ms
                 FROM remote_subscription_snapshots
                 ORDER BY used_percent DESC, updated_at_ms DESC, provider_id ASC
-                LIMIT 4
+                LIMIT 6
                 "#,
             )?;
             let mut primary_quotas = Vec::new();
@@ -522,6 +545,37 @@ impl Storage {
                 primary_quotas.push(row?);
             }
 
+            let mut payg_stmt = conn.prepare(
+                r#"
+                SELECT device_id, device_display_name, account_id, provider_id, account_name,
+                       enabled, currency, total_balance_micro, remaining_manual_balance_micro_usd,
+                       today_cost_micro_usd, month_cost_micro_usd
+                FROM remote_payg_snapshots
+                WHERE enabled = 1
+                ORDER BY updated_at_ms DESC, provider_id ASC, account_name ASC
+                LIMIT 3
+                "#,
+            )?;
+            let mut payg_accounts = Vec::new();
+            let payg_rows = payg_stmt.query_map([], |row| {
+                Ok(WidgetPaygItem {
+                    device_id: row.get(0)?,
+                    device_display_name: row.get(1)?,
+                    account_id: row.get(2)?,
+                    provider_id: row.get(3)?,
+                    account_name: row.get(4)?,
+                    enabled: row.get::<_, i64>(5)? != 0,
+                    currency: row.get(6)?,
+                    total_balance_micro: row.get(7)?,
+                    remaining_manual_balance_micro_usd: row.get(8)?,
+                    today_cost_micro_usd: row.get(9)?,
+                    month_cost_micro_usd: row.get(10)?,
+                })
+            })?;
+            for row in payg_rows {
+                payg_accounts.push(row?);
+            }
+
             Ok(MobileWidgetSnapshot {
                 schema_version: 1,
                 generated_at_ms: now_ms,
@@ -538,8 +592,40 @@ impl Storage {
                 last_sync_at_ms: sync_cfg.last_sync_at_ms,
                 top_providers,
                 primary_quotas,
+                payg_accounts,
             })
-        })
+        })?;
+
+        if snapshot.payg_accounts.len() < 3 {
+            if let Ok(local_payg) = self.query_payg_accounts(now_ms, tz_offset_minutes) {
+                let remaining_slots = 3 - snapshot.payg_accounts.len();
+                for status in local_payg
+                    .into_iter()
+                    .filter(|s| s.account.enabled)
+                    .take(remaining_slots)
+                {
+                    snapshot.payg_accounts.push(WidgetPaygItem {
+                        device_id: "local".to_string(),
+                        device_display_name: prefs.device_display_name.clone(),
+                        account_id: status.account.account_id,
+                        provider_id: status.account.provider_id,
+                        account_name: status.account.account_name,
+                        enabled: status.account.enabled,
+                        currency: status.official_balance.as_ref().map(|b| b.currency.clone()),
+                        total_balance_micro: status
+                            .official_balance
+                            .as_ref()
+                            .and_then(|b| b.total_balance_micro),
+                        remaining_manual_balance_micro_usd: status
+                            .remaining_manual_balance_micro_usd,
+                        today_cost_micro_usd: status.today_cost_micro_usd,
+                        month_cost_micro_usd: status.month_cost_micro_usd,
+                    });
+                }
+            }
+        }
+
+        Ok(snapshot)
     }
 
     /// Patch mobile-specific display and currency preferences.
@@ -859,6 +945,9 @@ mod tests {
         assert_eq!(snapshot.active_device_count, 2);
         assert_eq!(snapshot.top_providers.len(), 1);
         assert_eq!(snapshot.primary_quotas.len(), 2);
+        assert_eq!(snapshot.payg_accounts.len(), 2);
+        assert_eq!(snapshot.payg_accounts[0].currency.as_deref(), Some("CNY"));
+        assert_eq!(snapshot.payg_accounts[0].total_balance_micro, Some(88_000_000));
         assert!(snapshot.latest_output_tps.is_some());
 
         let snapshot_bytes = serde_json::to_vec(&snapshot).expect("snapshot json");

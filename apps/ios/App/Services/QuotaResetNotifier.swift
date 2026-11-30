@@ -6,17 +6,60 @@ public struct QuotaBaseline: Codable, Equatable, Sendable {
     public let resetsAtMs: Int64?
     public let updatedAtMs: Int64
     public let lastNotifiedResetToken: String?
+    public let scheduledResetAtMs: Int64?
 
     public init(
         usedPercent: Double,
         resetsAtMs: Int64?,
         updatedAtMs: Int64,
-        lastNotifiedResetToken: String? = nil
+        lastNotifiedResetToken: String? = nil,
+        scheduledResetAtMs: Int64? = nil
     ) {
         self.usedPercent = usedPercent
         self.resetsAtMs = resetsAtMs
         self.updatedAtMs = updatedAtMs
         self.lastNotifiedResetToken = lastNotifiedResetToken
+        self.scheduledResetAtMs = scheduledResetAtMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.usedPercent = try container.decode(Double.self, forKey: .usedPercent)
+        self.resetsAtMs = try container.decodeIfPresent(Int64.self, forKey: .resetsAtMs)
+        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
+        self.lastNotifiedResetToken = try container.decodeIfPresent(String.self, forKey: .lastNotifiedResetToken)
+        self.scheduledResetAtMs = try container.decodeIfPresent(Int64.self, forKey: .scheduledResetAtMs)
+    }
+}
+
+public struct PlannedResetNotification: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let subscriptionId: String
+    public let deviceDisplayName: String
+    public let providerId: String
+    public let planName: String
+    public let windowLabel: String
+    public let usedPercent: Double
+    public let resetsAtMs: Int64
+
+    public init(
+        id: String,
+        subscriptionId: String,
+        deviceDisplayName: String,
+        providerId: String,
+        planName: String,
+        windowLabel: String,
+        usedPercent: Double,
+        resetsAtMs: Int64
+    ) {
+        self.id = id
+        self.subscriptionId = subscriptionId
+        self.deviceDisplayName = deviceDisplayName
+        self.providerId = providerId
+        self.planName = planName
+        self.windowLabel = windowLabel
+        self.usedPercent = usedPercent
+        self.resetsAtMs = resetsAtMs
     }
 }
 
@@ -49,6 +92,52 @@ public struct QuotaResetEvent: Equatable, Identifiable, Sendable {
 }
 
 public enum QuotaResetDetector {
+    public static let scheduledIdentifierPrefix = "quota-reset-scheduled::"
+
+    public static func scheduledNotificationIdentifier(subscriptionId: String, resetsAtMs: Int64) -> String {
+        "\(scheduledIdentifierPrefix)\(subscriptionId)::\(resetsAtMs)"
+    }
+
+    public static func planScheduledNotifications(
+        for subscriptions: [RemoteSubscriptionSnapshotDTO],
+        nowMs: Int64,
+        maxCount: Int = 48
+    ) -> [PlannedResetNotification] {
+        guard maxCount > 0 else { return [] }
+        let minFireMs = nowMs + 5_000
+        let maxFireMs = nowMs + 30 * 86_400_000
+
+        var seenSubIds = Set<String>()
+        var planned: [PlannedResetNotification] = []
+        for sub in subscriptions {
+            let pct = sub.usedPercent.isFinite ? max(0.0, sub.usedPercent) : 0.0
+            guard pct >= 5.0,
+                  let resetsAtMs = sub.resetsAtMs,
+                  resetsAtMs > minFireMs,
+                  resetsAtMs <= maxFireMs,
+                  seenSubIds.insert(sub.id).inserted else {
+                continue
+            }
+            planned.append(PlannedResetNotification(
+                id: scheduledNotificationIdentifier(subscriptionId: sub.id, resetsAtMs: resetsAtMs),
+                subscriptionId: sub.id,
+                deviceDisplayName: sub.deviceDisplayName,
+                providerId: sub.providerId,
+                planName: sub.planName,
+                windowLabel: sub.windowLabel,
+                usedPercent: pct,
+                resetsAtMs: resetsAtMs
+            ))
+        }
+        planned.sort { lhs, rhs in
+            if lhs.resetsAtMs != rhs.resetsAtMs {
+                return lhs.resetsAtMs < rhs.resetsAtMs
+            }
+            return lhs.subscriptionId < rhs.subscriptionId
+        }
+        return Array(planned.prefix(maxCount))
+    }
+
     public static func detectResets(
         previous: [String: QuotaBaseline],
         current: [RemoteSubscriptionSnapshotDTO],
@@ -56,7 +145,6 @@ public enum QuotaResetDetector {
     ) -> (events: [QuotaResetEvent], baselines: [String: QuotaBaseline]) {
         var nextBaselines = previous
         var events: [QuotaResetEvent] = []
-        let _ = nowMs
 
         for sub in current {
             let currentPct = sub.usedPercent.isFinite ? max(0.0, sub.usedPercent) : 0.0
@@ -65,7 +153,8 @@ public enum QuotaResetDetector {
                     usedPercent: currentPct,
                     resetsAtMs: sub.resetsAtMs,
                     updatedAtMs: sub.updatedAtMs,
-                    lastNotifiedResetToken: nil
+                    lastNotifiedResetToken: nil,
+                    scheduledResetAtMs: nil
                 )
                 continue
             }
@@ -75,30 +164,43 @@ public enum QuotaResetDetector {
             let zeroedAfterUse = (prev.usedPercent >= 5.0 && currentPct < 1.0)
             let isChronological = sub.updatedAtMs >= prev.updatedAtMs
             let resetToken = "\(sub.resetsAtMs ?? 0):\(Int(currentPct.rounded()))"
+            let coveredByScheduled = prev.scheduledResetAtMs.map { nowMs >= $0 && currentPct < 1.0 } ?? false
 
             if isChronological && (significantDrop || zeroedAfterUse) && prev.lastNotifiedResetToken != resetToken {
-                events.append(QuotaResetEvent(
-                    id: sub.id,
-                    deviceDisplayName: sub.deviceDisplayName,
-                    providerId: sub.providerId,
-                    planName: sub.planName,
-                    windowLabel: sub.windowLabel,
-                    previousPercent: prev.usedPercent,
-                    currentPercent: currentPct
-                ))
+                if !coveredByScheduled {
+                    events.append(QuotaResetEvent(
+                        id: sub.id,
+                        deviceDisplayName: sub.deviceDisplayName,
+                        providerId: sub.providerId,
+                        planName: sub.planName,
+                        windowLabel: sub.windowLabel,
+                        previousPercent: prev.usedPercent,
+                        currentPercent: currentPct
+                    ))
+                }
                 nextBaselines[sub.id] = QuotaBaseline(
                     usedPercent: currentPct,
                     resetsAtMs: sub.resetsAtMs,
                     updatedAtMs: max(prev.updatedAtMs, sub.updatedAtMs),
-                    lastNotifiedResetToken: resetToken
+                    lastNotifiedResetToken: resetToken,
+                    scheduledResetAtMs: nil
                 )
             } else {
                 let retainedToken = currentPct >= 10.0 ? nil : prev.lastNotifiedResetToken
+                let retainedScheduled: Int64? = {
+                    guard let scheduled = prev.scheduledResetAtMs,
+                          nowMs < scheduled,
+                          sub.resetsAtMs == scheduled else {
+                        return nil
+                    }
+                    return scheduled
+                }()
                 nextBaselines[sub.id] = QuotaBaseline(
                     usedPercent: isChronological ? currentPct : prev.usedPercent,
                     resetsAtMs: isChronological ? sub.resetsAtMs : prev.resetsAtMs,
                     updatedAtMs: max(prev.updatedAtMs, sub.updatedAtMs),
-                    lastNotifiedResetToken: retainedToken
+                    lastNotifiedResetToken: retainedToken,
+                    scheduledResetAtMs: retainedScheduled
                 )
             }
         }
@@ -116,6 +218,7 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
 
     private let defaults: UserDefaults
     private let customDeliver: (@Sendable ([QuotaResetEvent]) async -> Void)?
+    private let customSchedule: (@Sendable ([PlannedResetNotification]) async -> Bool)?
     private var baselines: [String: QuotaBaseline]
     private var didRequestPermission = false
 
@@ -134,10 +237,12 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
     public init(
         userDefaults: UserDefaults = .standard,
         installCenterDelegate: Bool = true,
-        customDeliver: (@Sendable ([QuotaResetEvent]) async -> Void)? = nil
+        customDeliver: (@Sendable ([QuotaResetEvent]) async -> Void)? = nil,
+        customSchedule: (@Sendable ([PlannedResetNotification]) async -> Bool)? = nil
     ) {
         self.defaults = userDefaults
         self.customDeliver = customDeliver
+        self.customSchedule = customSchedule
         if let data = userDefaults.data(forKey: Self.baselinesKey),
            let decoded = try? JSONDecoder().decode([String: QuotaBaseline].self, from: data) {
             self.baselines = decoded
@@ -169,21 +274,132 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         baselines = outcome.baselines
         persistBaselines()
 
-        guard notificationsEnabled, !outcome.events.isEmpty else {
+        guard notificationsEnabled else {
+            await cancelAllScheduledNotifications()
             return outcome.events
         }
 
-        if let customDeliver {
-            await customDeliver(outcome.events)
-        } else if !Self.isRunningUnderTests {
-            await deliverLocalNotifications(outcome.events)
+        if !outcome.events.isEmpty {
+            if let customDeliver {
+                await customDeliver(outcome.events)
+            } else if !Self.isRunningUnderTests {
+                await deliverLocalNotifications(outcome.events)
+            }
         }
+
+        await reconcileSchedule(for: subscriptions, nowMs: nowMs)
         return outcome.events
+    }
+
+    public func reconcileScheduleNow(
+        for subscriptions: [RemoteSubscriptionSnapshotDTO],
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) async {
+        guard notificationsEnabled else {
+            await cancelAllScheduledNotifications()
+            return
+        }
+        await reconcileSchedule(for: subscriptions, nowMs: nowMs)
+    }
+
+    public func cancelAllScheduledNotifications() async {
+        var changed = false
+        for (key, baseline) in baselines where baseline.scheduledResetAtMs != nil {
+            baselines[key] = QuotaBaseline(
+                usedPercent: baseline.usedPercent,
+                resetsAtMs: baseline.resetsAtMs,
+                updatedAtMs: baseline.updatedAtMs,
+                lastNotifiedResetToken: baseline.lastNotifiedResetToken,
+                scheduledResetAtMs: nil
+            )
+            changed = true
+        }
+        if changed {
+            persistBaselines()
+        }
+        if let customSchedule {
+            _ = await customSchedule([])
+            return
+        }
+        guard !Self.isRunningUnderTests else { return }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        let ids = pending
+            .map(\.identifier)
+            .filter { $0.hasPrefix(QuotaResetDetector.scheduledIdentifierPrefix) }
+        if !ids.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+        }
     }
 
     public func clearBaselines() {
         baselines = [:]
         defaults.removeObject(forKey: Self.baselinesKey)
+    }
+
+    public func requestAuthorizationIfNeeded() async -> Bool {
+        guard !Self.isRunningUnderTests else { return false }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            guard !didRequestPermission else { return false }
+            didRequestPermission = true
+            return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        case .authorized, .provisional, .ephemeral:
+            return true
+        case .denied:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    private func reconcileSchedule(
+        for subscriptions: [RemoteSubscriptionSnapshotDTO],
+        nowMs: Int64
+    ) async {
+        let planned = QuotaResetDetector.planScheduledNotifications(for: subscriptions, nowMs: nowMs)
+        let scheduledOK: Bool
+        if let customSchedule {
+            scheduledOK = await customSchedule(planned)
+        } else if !Self.isRunningUnderTests {
+            scheduledOK = await reconcileScheduledNotifications(planned)
+        } else {
+            scheduledOK = false
+        }
+
+        guard scheduledOK else { return }
+        let plannedBySub = Dictionary(
+            planned.map { ($0.subscriptionId, $0.resetsAtMs) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var changed = false
+        for (subId, baseline) in baselines {
+            let nextScheduled = plannedBySub[subId]
+            if nextScheduled != nil && baseline.scheduledResetAtMs != nextScheduled {
+                baselines[subId] = QuotaBaseline(
+                    usedPercent: baseline.usedPercent,
+                    resetsAtMs: baseline.resetsAtMs,
+                    updatedAtMs: baseline.updatedAtMs,
+                    lastNotifiedResetToken: baseline.lastNotifiedResetToken,
+                    scheduledResetAtMs: nextScheduled
+                )
+                changed = true
+            } else if nextScheduled == nil, let existing = baseline.scheduledResetAtMs, nowMs < existing {
+                baselines[subId] = QuotaBaseline(
+                    usedPercent: baseline.usedPercent,
+                    resetsAtMs: baseline.resetsAtMs,
+                    updatedAtMs: baseline.updatedAtMs,
+                    lastNotifiedResetToken: baseline.lastNotifiedResetToken,
+                    scheduledResetAtMs: nil
+                )
+                changed = true
+            }
+        }
+        if changed {
+            persistBaselines()
+        }
     }
 
     private func persistBaselines() {
@@ -193,24 +409,8 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
     }
 
     private func deliverLocalNotifications(_ events: [QuotaResetEvent]) async {
+        guard await requestAuthorizationIfNeeded() else { return }
         let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .notDetermined:
-            if !didRequestPermission {
-                didRequestPermission = true
-                let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-                guard granted else { return }
-            } else {
-                return
-            }
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .denied:
-            return
-        @unknown default:
-            return
-        }
 
         for event in events {
             let content = UNMutableNotificationContent()
@@ -228,6 +428,47 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             try? await center.add(request)
         }
+    }
+
+    private func reconcileScheduledNotifications(_ planned: [PlannedResetNotification]) async -> Bool {
+        guard await requestAuthorizationIfNeeded() else { return false }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        let desiredIds = Set(planned.map(\.id))
+
+        let obsoleteIds = pending
+            .map(\.identifier)
+            .filter { $0.hasPrefix(QuotaResetDetector.scheduledIdentifierPrefix) && !desiredIds.contains($0) }
+        if !obsoleteIds.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: obsoleteIds)
+        }
+
+        let existingIds = Set(pending.map(\.identifier))
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+
+        for item in planned where !existingIds.contains(item.id) {
+            let fireDate = Date(timeIntervalSince1970: Double(item.resetsAtMs) / 1000.0)
+            var components = utcCalendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+            components.calendar = utcCalendar
+            components.timeZone = utcCalendar.timeZone
+
+            let content = UNMutableNotificationContent()
+            content.title = L10n.trFormat("notification.quota_reset.title", default: "%@ 配额已重置", item.planName)
+            content.body = L10n.trFormat(
+                "notification.quota_reset.scheduled_body",
+                default: "%@ · %@ 已到重置时间（此前已用 %lld%%）",
+                item.deviceDisplayName,
+                item.windowLabel,
+                Int64(item.usedPercent.rounded())
+            )
+            content.sound = .default
+
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
+            try? await center.add(request)
+        }
+        return true
     }
 
     nonisolated public func userNotificationCenter(

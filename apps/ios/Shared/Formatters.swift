@@ -145,6 +145,30 @@ public enum TokenVaneFormatters {
         return "\(sign)\(symbol)\(numberPart)"
     }
 
+    public static func formatBalanceAmount(
+        micro: Int64?,
+        balCurrency: String,
+        displayCurrency: String,
+        rateString: String
+    ) -> String {
+        let upper = balCurrency.uppercased()
+        if upper == "CREDITS_UNLIMITED" {
+            return "Unlimited Credits"
+        }
+        guard let micro else { return "—" }
+        let value = Double(micro) / 1_000_000.0
+        if upper == "CREDITS" {
+            return String(format: "%.2f Credits", locale: posixLocale, value)
+        }
+        if upper == "CNY" {
+            return String(format: "¥%.2f", locale: posixLocale, value)
+        }
+        if upper == "USD" {
+            return formatCurrency(micro, currency: displayCurrency, rateString: rateString)
+        }
+        return String(format: "%.2f %@", locale: posixLocale, value, balCurrency)
+    }
+
     public static func formatCompactTokens(_ tokens: Int64) -> String {
         let absVal = Double(abs(tokens))
         let sign = tokens < 0 ? "-" : ""
@@ -251,7 +275,7 @@ public enum TokenVaneFormatters {
     public static func providerShortCode(_ providerId: String) -> String {
         switch providerId {
         case "claude_code": return "CC"
-        case "codex": return "CX"
+        case "codex": return "Codex"
         case "antigravity": return "AG"
         case "kimi_code": return "KM"
         case "deepseek_harness": return "DS"

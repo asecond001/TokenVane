@@ -20,6 +20,7 @@ public struct ModelComparisonRow: Equatable, Identifiable, Sendable {
     public let avgDurationMs: Double?
     public let speedSamples: Int64
     public let speedBasis: SpeedBasisDTO?
+    public let priceFallback: Bool
 
     public var id: String { key }
 
@@ -42,7 +43,8 @@ public struct ModelComparisonRow: Equatable, Identifiable, Sendable {
         avgTtftMs: Double?,
         avgDurationMs: Double?,
         speedSamples: Int64,
-        speedBasis: SpeedBasisDTO? = nil
+        speedBasis: SpeedBasisDTO? = nil,
+        priceFallback: Bool = false
     ) {
         self.key = key
         self.modelId = modelId
@@ -63,6 +65,7 @@ public struct ModelComparisonRow: Equatable, Identifiable, Sendable {
         self.avgDurationMs = avgDurationMs
         self.speedSamples = speedSamples
         self.speedBasis = speedBasis
+        self.priceFallback = priceFallback
     }
 }
 
@@ -107,28 +110,6 @@ public struct BasisPrice: Equatable, Sendable {
     public init(perMMicroUsd: Double, basis: PriceBasis) {
         self.perMMicroUsd = perMMicroUsd
         self.basis = basis
-    }
-}
-
-public struct FrontierPointInput: Equatable, Sendable {
-    public let key: String
-    public let price: Double
-    public let tps: Double
-
-    public init(key: String, price: Double, tps: Double) {
-        self.key = key
-        self.price = price
-        self.tps = tps
-    }
-}
-
-public struct ParetoFrontierResult: Equatable, Sendable {
-    public let frontier: [String]
-    public let dominatedBy: [String: String]
-
-    public init(frontier: [String], dominatedBy: [String: String]) {
-        self.frontier = frontier
-        self.dominatedBy = dominatedBy
     }
 }
 
@@ -185,8 +166,6 @@ extension ProviderComparisonRow: ComparisonSortableRow {
 }
 
 public enum ModelComparisonBuilder {
-    public static let minFrontierSpeedSamples: Int64 = 20
-
     private static func costPerMillion(costMicro: Int64, tokens: Int64) -> Double? {
         tokens > 0 ? (Double(costMicro) / Double(tokens)) * 1_000_000.0 : nil
     }
@@ -203,10 +182,6 @@ public enum ModelComparisonBuilder {
     private static func positiveOrNull(_ value: Double?) -> Double? {
         guard let value, value.isFinite, value > 0 else { return nil }
         return value
-    }
-
-    public static func isFrontierEligible(samples: Int64, speedBasis: SpeedBasisDTO?) -> Bool {
-        samples >= minFrontierSpeedSamples && speedBasis != .endToEnd
     }
 
     public static func priceForBasis(row: ModelComparisonRow, basis: PriceBasis) -> BasisPrice? {
@@ -230,40 +205,36 @@ public enum ModelComparisonBuilder {
         )
     }
 
-    /// Pareto frontier for "cheaper is better, faster is better": a point is
-    /// dominated when another is no more expensive and no slower, and strictly
-    /// better on at least one axis.
-    public static func computeParetoFrontier(_ points: [FrontierPointInput]) -> ParetoFrontierResult {
-        let validPoints = points.filter {
-            $0.price.isFinite && $0.price > 0 && $0.tps.isFinite && $0.tps > 0
+    /// Recomputes `costPerMMicroUsd` under `basis` and flags rows that fell back to `.actual`.
+    public static func applyPriceBasis(
+        _ rows: [ModelComparisonRow],
+        basis: PriceBasis
+    ) -> [ModelComparisonRow] {
+        rows.map { row in
+            let basisPrice = priceForBasis(row: row, basis: basis)
+            return ModelComparisonRow(
+                key: row.key,
+                modelId: row.modelId,
+                providerId: row.providerId,
+                requests: row.requests,
+                totalTokens: row.totalTokens,
+                outputTokens: row.outputTokens,
+                costMicroUsd: row.costMicroUsd,
+                cacheSavedMicroUsd: row.cacheSavedMicroUsd,
+                costPerMMicroUsd: basisPrice?.perMMicroUsd,
+                listCostMicroUsd: row.listCostMicroUsd,
+                subscriptionCostMicroUsd: row.subscriptionCostMicroUsd,
+                outputPricePerMMicroUsd: row.outputPricePerMMicroUsd,
+                cacheHitRatio: row.cacheHitRatio,
+                meanTps: row.meanTps,
+                p95Tps: row.p95Tps,
+                avgTtftMs: row.avgTtftMs,
+                avgDurationMs: row.avgDurationMs,
+                speedSamples: row.speedSamples,
+                speedBasis: row.speedBasis,
+                priceFallback: basisPrice != nil && basisPrice?.basis != basis
+            )
         }
-        let sorted = validPoints.sorted { lhs, rhs in
-            if lhs.price != rhs.price {
-                return lhs.price < rhs.price
-            }
-            return lhs.tps > rhs.tps
-        }
-        var frontier: [FrontierPointInput] = []
-        var bestTps = -Double.infinity
-        for point in sorted {
-            let last = frontier.last
-            let tiesLast = last.map { $0.price == point.price && $0.tps == point.tps } ?? false
-            if point.tps > bestTps || tiesLast {
-                frontier.append(point)
-                bestTps = point.tps
-            }
-        }
-        let frontierKeys = Set(frontier.map(\.key))
-        var dominatedBy: [String: String] = [:]
-        for point in validPoints where !frontierKeys.contains(point.key) {
-            if let dominator = frontier.first(where: { $0.price <= point.price && $0.tps >= point.tps }) {
-                dominatedBy[point.key] = dominator.key
-            }
-        }
-        return ParetoFrontierResult(
-            frontier: frontier.map(\.key),
-            dominatedBy: dominatedBy
-        )
     }
 
     public static func buildModelComparison(

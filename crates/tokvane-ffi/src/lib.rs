@@ -360,6 +360,16 @@ impl MobileCoreEngine {
             .map_err(FfiError::from)
     }
 
+    pub fn set_subscription_plan_enabled(
+        &self,
+        plan_id: String,
+        enabled: bool,
+    ) -> Result<(), FfiError> {
+        self.storage
+            .set_subscription_plan_enabled(&plan_id, enabled)
+            .map_err(FfiError::from)
+    }
+
     pub fn delete_subscription_plan(&self, plan_id: String) -> Result<(), FfiError> {
         self.storage
             .delete_subscription_plan(&plan_id)
@@ -648,6 +658,16 @@ mod tests {
             .query_local_subscriptions_json(base_ms + 6_000, 480)
             .expect("local subs");
         assert!(local_subs_json.contains("ios_custom_plan"));
+        engine
+            .set_subscription_plan_enabled("ios_custom_plan".to_string(), false)
+            .expect("pause sub");
+        let paused_subs_json = engine
+            .query_local_subscriptions_json(base_ms + 6_000, 480)
+            .expect("paused subs");
+        assert!(paused_subs_json.contains("\"enabled\":false"));
+        engine
+            .set_subscription_plan_enabled("ios_custom_plan".to_string(), true)
+            .expect("resume sub");
         engine
             .delete_subscription_plan("ios_custom_plan".to_string())
             .expect("delete sub");

@@ -367,7 +367,10 @@ async fn poll_configured_provider_apis(
                         None,
                     );
                 }
-                if outcome.rate_limits_updated > 0 {
+                if outcome.rate_limits_updated > 0
+                    || (!outcome.from_cache
+                        && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
+                {
                     any_rate_limits = true;
                 }
             }
@@ -520,7 +523,10 @@ async fn run_activity_quota_refresher(
                         None,
                     );
                     let _ = app.emit("usage-updated", "activity_quota_refresh");
-                    if outcome.rate_limits_updated > 0 {
+                    if outcome.rate_limits_updated > 0
+                        || (!outcome.from_cache
+                            && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
+                    {
                         sync_client.notify_local_change();
                     }
                 }

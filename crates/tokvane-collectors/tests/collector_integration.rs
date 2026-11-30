@@ -1579,6 +1579,72 @@ async fn cloud_sync_client_supports_plaintext_e2ee_and_realtime_sse() {
     sse_handle.shutdown();
 }
 
+#[tokio::test]
+async fn cloud_sync_pushes_payg_only_updates_when_watermark_nonzero() {
+    use tokvane_collectors::{
+        run_sync_cycle_with_transport, set_sync_credentials, SyncHttpTransport,
+    };
+    use tokvane_core::domain::PaygAccount;
+
+    let worker_url = "https://sync.example.workers.dev";
+    let hub_state = Arc::new(MockWorkerTransportState {
+        expected_token: "sync-payg-secret".to_string(),
+        ..Default::default()
+    });
+    let transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+        state: Arc::clone(&hub_state),
+    });
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let storage_a = Storage::open_in_memory().expect("db a");
+    let creds_a = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_a, Some("sync-payg-secret"), None).expect("creds a");
+    storage_a
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("sync cfg a");
+    // Simulate an already-synced device whose watermark is non-zero.
+    storage_a
+        .record_sync_push_success(now_ms - 60_000, now_ms - 60_000)
+        .expect("advance push watermark");
+
+    // Add only a PAYG account (no new hourly deltas or subscription snapshots).
+    storage_a
+        .upsert_payg_account(&PaygAccount {
+            account_id: "payg_ds_only".to_string(),
+            provider_id: provider_ids::DEEPSEEK_HARNESS.to_string(),
+            account_name: "DeepSeek PAYG".to_string(),
+            enabled: true,
+            manual_balance_micro_usd: Some(25_000_000),
+            balance_anchor_ms: Some(now_ms),
+            monthly_budget_micro_usd: Some(50_000_000),
+            is_auto: false,
+            updated_at_ms: now_ms,
+        })
+        .expect("upsert payg");
+
+    let push_report = run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("payg-only push");
+    assert!(push_report.server_seq_ms.is_some());
+
+    let storage_b = Storage::open_in_memory().expect("db b");
+    let creds_b = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_b, Some("sync-payg-secret"), None).expect("creds b");
+    storage_b
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("sync cfg b");
+
+    let _pull = run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("device b pull");
+    let remote_payg = storage_b
+        .list_remote_payg_snapshots()
+        .expect("remote payg");
+    assert_eq!(remote_payg.len(), 1);
+    assert_eq!(remote_payg[0].account_id, "payg_ds_only");
+    assert_eq!(remote_payg[0].remaining_manual_balance_micro_usd, Some(25_000_000));
+}
+
 #[test]
 fn kimi_code_wire_and_context_logs_parse_without_double_counting() {
     use tokvane_collectors::providers::kimi_code::KimiCodeParser;

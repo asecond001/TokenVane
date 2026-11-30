@@ -255,6 +255,10 @@ public actor CoreClientActor {
         try engine.upsertSubscriptionPlanJson(planJson: json)
     }
 
+    public func setSubscriptionPlanEnabled(planId: String, enabled: Bool) throws {
+        try engine.setSubscriptionPlanEnabled(planId: planId, enabled: enabled)
+    }
+
     public func deleteSubscriptionPlan(planId: String) throws {
         try engine.deleteSubscriptionPlan(planId: planId)
     }

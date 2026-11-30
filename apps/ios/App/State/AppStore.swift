@@ -255,7 +255,17 @@ public final class AppStore {
 
     public var resetNotificationsEnabled: Bool {
         get { resetNotifier.notificationsEnabled }
-        set { resetNotifier.notificationsEnabled = newValue }
+        set {
+            resetNotifier.notificationsEnabled = newValue
+            let subs = bootstrap?.remoteSubscriptions ?? []
+            Task { [resetNotifier] in
+                if newValue {
+                    await resetNotifier.reconcileScheduleNow(for: subs)
+                } else {
+                    await resetNotifier.cancelAllScheduledNotifications()
+                }
+            }
+        }
     }
 
     /// Monotonic tokens: newer loads drop stale results; targeted reloads avoid full queries.
@@ -674,7 +684,15 @@ public final class AppStore {
     }
 
     private func processResetNotifications(for subscriptions: [RemoteSubscriptionSnapshotDTO]) async {
-        let events = await resetNotifier.processSubscriptions(subscriptions)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let earliestFutureResetMs = subscriptions
+            .filter { $0.usedPercent >= 5.0 }
+            .compactMap(\.resetsAtMs)
+            .filter { $0 > nowMs }
+            .min()
+        syncCoordinator?.updateNextResetHint(earliestResetMs: earliestFutureResetMs)
+
+        let events = await resetNotifier.processSubscriptions(subscriptions, nowMs: nowMs)
         if let first = events.first {
             latestResetBanner = L10n.trFormat(
                 "notification.quota_reset.banner",
@@ -939,6 +957,7 @@ public final class AppStore {
     public func resetSyncCache() async {
         guard let core else { return }
         do {
+            await resetNotifier.cancelAllScheduledNotifications()
             resetNotifier.clearBaselines()
             _ = try await core.resetSyncWatermark()
             await reloadAllData()
@@ -1102,6 +1121,19 @@ public final class AppStore {
         guard let core else { return false }
         do {
             try await core.upsertSubscriptionPlan(plan)
+            await reloadAllData()
+            return true
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func setSubscriptionPlanEnabled(planId: String, enabled: Bool) async -> Bool {
+        guard let core else { return false }
+        do {
+            try await core.setSubscriptionPlanEnabled(planId: planId, enabled: enabled)
             await reloadAllData()
             return true
         } catch {
