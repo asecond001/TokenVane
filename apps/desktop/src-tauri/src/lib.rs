@@ -125,12 +125,17 @@ pub fn run() {
             let state = app.state::<AppState>();
             if let Ok(prefs) = state.storage.get_preferences() {
                 commands::apply_theme_to_app(app.handle(), &prefs.theme);
-                if prefs.floating_window_enabled {
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
+                // Always build the floating window now (hidden unless enabled): creating
+                // it later, while the workspace is on screen, flashes the main window black.
+                let show_floating = prefs.floating_window_enabled;
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if show_floating {
                         let _ = tray::set_floating_window_visible(&handle, true);
-                    });
-                }
+                    } else {
+                        tray::prewarm_floating_window(&handle);
+                    }
+                });
                 if prefs.launch_at_startup {
                     if let Err(err) = app.autolaunch().enable() {
                         tracing::warn!("Failed to re-sync autostart on startup: {err}");

@@ -1470,11 +1470,10 @@ pub async fn get_floating_window_visible(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, IpcError> {
-    if let Some(visible) = app
-        .get_webview_window(FLOATING_MONITOR_LABEL)
-        .and_then(|w| w.is_visible().ok())
-    {
-        return Ok(visible);
+    if app.get_webview_window(FLOATING_MONITOR_LABEL).is_some() {
+        // The window may exist hidden (pre-created at startup) or be waiting for
+        // its first page load before showing, so report the intended state.
+        return Ok(crate::tray::floating_window_wanted());
     }
     run_storage(&state, |s| {
         Ok(s.get_preferences()

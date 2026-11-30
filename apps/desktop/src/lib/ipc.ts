@@ -806,6 +806,18 @@ async function callIpc<T>(command: string, args?: Record<string, unknown>): Prom
   }
 }
 
+/** Subscribe to the floating monitor being shown / hidden (no-op outside Tauri). */
+export async function onFloatingVisibilityChanged(
+  handler: (visible: boolean) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<boolean>('floating-visibility-changed', (event) => {
+    handler(event.payload === true);
+  });
+}
+
 /** Subscribe to one-click Worker provisioning progress (no-op outside Tauri). */
 export async function onCloudSyncProvisionProgress(
   handler: (step: CloudSyncProvisionStep) => void

@@ -36,7 +36,7 @@ import {
   providerAccentColor,
   providerDisplayName,
 } from '../lib/format';
-import { ipc, isTauriRuntime } from '../lib/ipc';
+import { ipc, isTauriRuntime, onFloatingVisibilityChanged } from '../lib/ipc';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { syncDocumentAndNativeTheme, useWorkspaceStore } from '../stores/workspaceStore';
 import type { AnalyticsFilter, ThemeMode, TraySummary } from '../types/ipc';
@@ -141,6 +141,31 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     };
   }, []);
 
+  // The window is pre-created hidden at startup; only poll while it is on screen.
+  // Outside Tauri (browser preview / tests) it is always considered visible.
+  const [onScreen, setOnScreen] = useState(() => !isTauriRuntime());
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onFloatingVisibilityChanged((visible) => setOnScreen(visible)).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    void ipc
+      .getFloatingWindowVisible()
+      .then((visible) => {
+        if (!disposed) setOnScreen(visible);
+      })
+      .catch(() => {
+        if (!disposed) setOnScreen(true);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const { data: prefs } = useQuery({
     queryKey: ['preferences'],
     queryFn: () => ipc.getPreferences(),
@@ -158,6 +183,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
   const { data: summary } = useQuery({
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
     queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
+    enabled: onScreen,
     refetchInterval: LIVE_CLOCK_REFRESH_MS,
   });
 
@@ -167,7 +193,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
   const { data: overview } = useQuery({
     queryKey: ['floating-overview', tzOffsetMinutes],
     queryFn: () => ipc.getOverview(todayFilter(tzOffsetMinutes)),
-    enabled: needsOverview,
+    enabled: needsOverview && onScreen,
     refetchInterval: OVERVIEW_REFRESH_MS,
   });
 

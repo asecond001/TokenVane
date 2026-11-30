@@ -319,8 +319,27 @@ fn ensure_floating_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     Some(win)
 }
 
+/// Event telling the floating page whether it is on screen, so a hidden
+/// (pre-created) window pauses its polling.
+pub const FLOATING_VISIBILITY_EVENT: &str = "floating-visibility-changed";
+
+/// Whether the floating monitor is meant to be on screen (also true while a
+/// freshly built window waits for its first page load).
+pub fn floating_window_wanted() -> bool {
+    FLOATING_WANT_VISIBLE.load(Ordering::SeqCst)
+}
+
+/// Builds the floating window hidden, ahead of the first toggle. Creating a new
+/// transparent WebView2 window makes Windows briefly repaint the already-visible
+/// main window black; doing it during startup, before the workspace has painted,
+/// keeps that flash out of sight and turns the first toggle into a plain `show()`.
+pub fn prewarm_floating_window(app: &AppHandle) {
+    let _ = ensure_floating_window(app);
+}
+
 pub fn set_floating_window_visible(app: &AppHandle, visible: bool) -> bool {
     FLOATING_WANT_VISIBLE.store(visible, Ordering::SeqCst);
+    let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, visible);
     if visible {
         if let Some(win) = ensure_floating_window(app) {
             if !FLOATING_PAGE_READY.load(Ordering::SeqCst) {
@@ -386,8 +405,8 @@ pub fn toggle_floating_window_with(app: &AppHandle, visible: Option<bool>) -> bo
         None => {
             let currently_visible = app
                 .get_webview_window(FLOATING_MONITOR_LABEL)
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
+                .is_some()
+                && floating_window_wanted();
             !currently_visible
         }
     };
