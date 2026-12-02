@@ -2107,5 +2107,71 @@ async fn antigravity_cli_quota_refresh_persists_pools_and_honors_cooldown() {
             .expect("cleared after success"),
         None
     );
+
+    // Transient timeout must NOT persist cli_auth_paused_reason in SQLite
+    let timeout_err =
+        refresh_antigravity_cli_quota_with_runner(&storage, now_ms + 270_000, true, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                Err(tokvane_collectors::CollectorError::Compliance(
+                    "调用官方 agy CLI /usage 超时（>40s），请确认网络连通及 CLI 登录状态"
+                        .to_string(),
+                ))
+            }
+        })
+        .await
+        .expect_err("timeout fails");
+    assert!(timeout_err.to_string().contains("超时"));
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+            .expect("timeout does not persist auth pause"),
+        None
+    );
+
+    // Same for Claude Code: transient timeout does not persist pause, while explicit auth error does
+    let claude_timeout = tokvane_collectors::refresh_cli_quota_with_runner(
+        &storage,
+        provider_ids::CLAUDE_CODE,
+        tokvane_collectors::providers::claude_cli::CLAUDE_CLI_ENDPOINT,
+        now_ms + 280_000,
+        true,
+        || async {
+            Err(tokvane_collectors::CollectorError::Compliance(
+                "调用 Claude Code CLI 超时（>40s）".to_string(),
+            ))
+        },
+    )
+    .await
+    .expect_err("claude timeout");
+    assert!(claude_timeout.to_string().contains("超时"));
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::CLAUDE_CODE)
+            .expect("claude timeout does not persist auth pause"),
+        None
+    );
+
+    let _ = tokvane_collectors::refresh_cli_quota_with_runner(
+        &storage,
+        provider_ids::CLAUDE_CODE,
+        tokvane_collectors::providers::claude_cli::CLAUDE_CLI_ENDPOINT,
+        now_ms + 350_000,
+        true,
+        || async {
+            Err(tokvane_collectors::CollectorError::Compliance(
+                "Claude Code 待登录".to_string(),
+            ))
+        },
+    )
+    .await
+    .expect_err("claude auth error");
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::CLAUDE_CODE)
+            .expect("claude auth error persists pause")
+            .as_deref(),
+        Some("Compliance or configuration error: Claude Code 待登录")
+    );
 }
 

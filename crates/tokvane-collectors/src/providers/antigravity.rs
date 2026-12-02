@@ -328,12 +328,16 @@ fn parse_cli_reset_time_ms(bucket: &Value) -> Option<i64> {
         .or_else(|| bucket.get("resetTime"))
         .or_else(|| bucket.get("resets_at"))
         .or_else(|| bucket.get("resetsAt"))?;
-    if let Some(s) = raw.as_str() {
+    let parsed = if let Some(s) = raw.as_str() {
         if let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) {
-            return Some(dt.timestamp_millis());
+            Some(dt.timestamp_millis())
+        } else {
+            parse_timestamp_ms(Some(raw))
         }
-    }
-    parse_timestamp_ms(Some(raw))
+    } else {
+        parse_timestamp_ms(Some(raw))
+    };
+    parsed.filter(|&ms| ms > 0)
 }
 
 fn push_cli_bucket_window(
@@ -425,9 +429,7 @@ pub fn parse_antigravity_cli_usage_output(
     fallback_plan_hint: Option<String>,
 ) -> CollectorResult<(ProviderBalanceSnapshot, Vec<ObservedRateLimitWindow>)> {
     let start = raw.find('{').ok_or_else(|| {
-        CollectorError::Compliance(
-            "agy CLI /usage 待返回有效 JSON（请确认已在本机登录 Antigravity CLI）".to_string(),
-        )
+        CollectorError::Compliance("agy CLI /usage 待返回有效 JSON".to_string())
     })?;
     let end = raw.rfind('}').ok_or_else(|| {
         CollectorError::Compliance("agy CLI /usage JSON 输出不完整".to_string())
@@ -575,7 +577,7 @@ fn agy_probe_dir() -> CollectorResult<PathBuf> {
     Ok(dir)
 }
 
-/// Detect auth, interactive login, OAuth, or timeout errors that require manual sign-in rather
+/// Detect explicit auth or interactive login errors that require manual sign-in rather
 /// than automated background retries.
 pub(crate) fn is_agy_auth_or_interactive_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
@@ -588,8 +590,7 @@ pub(crate) fn is_agy_auth_or_interactive_error(msg: &str) -> bool {
         || lower.contains("accounts.google.com")
         || msg.contains("完成账号登录")
         || msg.contains("请先在终端运行 agy")
-        || msg.contains("登录")
-        || msg.contains("超时")
+        || msg.contains("待登录")
 }
 
 /// Backoff applied after `failures` consecutive failed `agy` probes (30 min doubling, 6 h cap).
@@ -739,10 +740,16 @@ struct CliProcessOutput {
     stderr: String,
 }
 
-fn build_agy_cli_command(bin_path: &Path, cwd: &Path) -> std::process::Command {
+const AGY_CLI_TIMEOUT: Duration = Duration::from_secs(40);
+
+fn build_agy_cli_command_with_args(
+    bin_path: &Path,
+    cwd: &Path,
+    args: &[&str],
+) -> std::process::Command {
     // Rust std >= 1.77 executes `.cmd` / `.bat` wrappers via `cmd.exe` with safe quoting.
     let mut cmd = std::process::Command::new(bin_path);
-    cmd.args(["-p", "/usage", "--output-format", "json"])
+    cmd.args(args)
         .current_dir(cwd)
         // Strictly `"true"` (lowercase): `agy.exe`'s updater compares `os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") == "true"`.
         // Without this, `agy.exe` spawns `agy.exe --bg-updater` with `DETACHED_PROCESS` every 15 minutes,
@@ -757,9 +764,25 @@ fn build_agy_cli_command(bin_path: &Path, cwd: &Path) -> std::process::Command {
     cmd
 }
 
-fn run_agy_cli_blocking(bin_path: &Path) -> CollectorResult<CliProcessOutput> {
-    let cwd = agy_probe_dir()?;
-    let mut cmd = build_agy_cli_command(bin_path, &cwd);
+#[cfg_attr(not(test), allow(dead_code))]
+fn build_agy_cli_command(bin_path: &Path, cwd: &Path) -> std::process::Command {
+    build_agy_cli_command_with_args(bin_path, cwd, &["-p", "/usage", "--output-format", "json"])
+}
+
+fn should_try_agy_usage_subcommand(out: &CliProcessOutput) -> bool {
+    if out.success || out.stdout.contains('{') {
+        return false;
+    }
+    let lower = out.stderr.to_ascii_lowercase();
+    lower.contains("unknown flag") || lower.contains("unexpected") || lower.contains("agy usage")
+}
+
+fn spawn_agy_cli_once(
+    bin_path: &Path,
+    cwd: &Path,
+    args: &[&str],
+) -> CollectorResult<CliProcessOutput> {
+    let mut cmd = build_agy_cli_command_with_args(bin_path, cwd, args);
 
     let mut child = cmd
         .spawn()
@@ -785,7 +808,7 @@ fn run_agy_cli_blocking(bin_path: &Path) -> CollectorResult<CliProcessOutput> {
             buf
         });
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(25);
+        let deadline = std::time::Instant::now() + AGY_CLI_TIMEOUT;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
@@ -795,7 +818,7 @@ fn run_agy_cli_blocking(bin_path: &Path) -> CollectorResult<CliProcessOutput> {
                         let _ = child.kill();
                         let _ = child.wait();
                         break Err(CollectorError::Compliance(
-                            "调用官方 agy CLI /usage 超时（>25s），请确认网络连通及 CLI 登录状态"
+                            "调用官方 agy CLI /usage 超时（>40s），请确认网络连通及 CLI 登录状态"
                                 .to_string(),
                         ));
                     }
@@ -827,6 +850,19 @@ fn run_agy_cli_blocking(bin_path: &Path) -> CollectorResult<CliProcessOutput> {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
         stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
     })
+}
+
+fn run_agy_cli_blocking(bin_path: &Path) -> CollectorResult<CliProcessOutput> {
+    let cwd = agy_probe_dir()?;
+    let primary = spawn_agy_cli_once(bin_path, &cwd, &["-p", "/usage", "--output-format", "json"])?;
+    if should_try_agy_usage_subcommand(&primary) {
+        if let Ok(fallback) = spawn_agy_cli_once(bin_path, &cwd, &["usage", "--output-format", "json"]) {
+            if fallback.success || fallback.stdout.contains('{') {
+                return Ok(fallback);
+            }
+        }
+    }
+    Ok(primary)
 }
 
 fn extract_antigravity_rate_limits(
@@ -1659,23 +1695,24 @@ mod tests {
     }
 
     #[test]
-    fn agy_auth_pause_detects_auth_or_timeout_errors_and_resets_on_explicit_sync() {
+    fn agy_auth_pause_detects_explicit_auth_errors_only_and_backs_off_timeouts() {
         assert!(is_agy_auth_or_interactive_error("agy CLI 返回状态 ERROR: Not signed in"));
         assert!(is_agy_auth_or_interactive_error("oauth invalid_grant from accounts.google.com"));
-        assert!(is_agy_auth_or_interactive_error("调用官方 agy CLI /usage 超时（>25s）"));
         assert!(is_agy_auth_or_interactive_error("请先在终端运行 agy 完成账号登录以获取配额读数"));
+        assert!(!is_agy_auth_or_interactive_error("调用官方 agy CLI /usage 超时（>40s），请确认网络连通及 CLI 登录状态"));
+        assert!(!is_agy_auth_or_interactive_error("agy CLI /usage 待返回有效 JSON"));
         assert!(!is_agy_auth_or_interactive_error("temporary dns lookup failure"));
 
         reset_agy_probe_backoff();
         assert!(!agy_auth_paused());
         assert!(agy_backoff_remaining().is_none());
 
-        // Transient non-auth error sets exponential backoff without permanent auth pause
-        record_agy_probe_result(Some("temporary 503 service unavailable"));
+        // Transient timeout or missing JSON sets exponential backoff without permanent auth pause
+        record_agy_probe_result(Some("调用官方 agy CLI /usage 超时（>40s），请确认网络连通及 CLI 登录状态"));
         assert!(!agy_auth_paused());
         assert!(agy_backoff_remaining().is_some());
 
-        // Auth / timeout error immediately sets auth_paused
+        // Explicit auth error immediately sets auth_paused
         record_agy_probe_result(Some("agy CLI 返回状态 ERROR: Not signed in"));
         assert!(agy_auth_paused());
         assert!(agy_backoff_remaining().is_none());
@@ -1684,6 +1721,48 @@ mod tests {
         reset_agy_probe_backoff();
         assert!(!agy_auth_paused());
         assert!(agy_backoff_remaining().is_none());
+    }
+
+    #[test]
+    fn parses_epoch_zero_reset_time_as_none_and_top_level_groups_json() {
+        let now_ms = 1_796_234_500_000i64;
+        let sample = r#"{
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "buckets": [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.78, "reset_time": "2026-12-08T06:22:46Z"}
+              ]
+            },
+            {
+              "name": "Claude and GPT models",
+              "buckets": [
+                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}
+              ]
+            }
+          ]
+        }"#;
+        let (_snap, windows) =
+            parse_antigravity_cli_usage_output(sample, now_ms, None).expect("parse top-level groups");
+        assert_eq!(windows.len(), 3);
+        assert!(windows[0].resets_at_ms.is_some());
+        assert_eq!(windows[1].window_name, "3p-weekly");
+        assert_eq!(windows[1].resets_at_ms, None);
+        assert_eq!(windows[2].window_name, "3p-5h");
+        assert_eq!(windows[2].resets_at_ms, None);
+        assert!(should_try_agy_usage_subcommand(&CliProcessOutput {
+            success: false,
+            status_desc: "exit code: 1".to_string(),
+            stdout: String::new(),
+            stderr: "Error: unknown flag: -p".to_string(),
+        }));
+        assert!(!should_try_agy_usage_subcommand(&CliProcessOutput {
+            success: false,
+            status_desc: "exit code: 1".to_string(),
+            stdout: String::new(),
+            stderr: "Error: Not signed in".to_string(),
+        }));
     }
 
     #[test]

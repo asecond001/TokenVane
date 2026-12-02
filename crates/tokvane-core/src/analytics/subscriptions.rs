@@ -39,8 +39,8 @@ impl Storage {
 
 pub(super) fn is_observed_window_fresh(obs: &ObservedRateLimitWindow, is_secondary: bool, now_ms: i64) -> bool {
     match obs.resets_at_ms {
-        Some(reset_ms) => reset_ms > now_ms,
-        None => {
+        Some(reset_ms) if reset_ms > 0 => reset_ms > now_ms,
+        _ => {
             let fallback_ms = obs
                 .window_minutes
                 .map(|m| m.max(1) * 60_000)

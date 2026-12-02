@@ -479,19 +479,23 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
         return (
           <Panel key={id} title="配额窗口">
             {rows.length > 0 ? (
-              rows.map(({ key, providerId, win }) => (
-                <div key={key} className="space-y-0.5">
-                  <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                    <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                      {providerDisplayName(providerId)} · {win.label}
-                    </span>
-                    <span className="shrink-0" style={{ color: 'var(--text-primary)' }}>
-                      已用 {win.used_percent.toFixed(0)}% · {formatCountdown(win.resets_in_seconds)}
-                    </span>
+              rows.map(({ key, providerId, win }) => {
+                const hasReset = win.resets_at_ms !== null || win.resets_in_seconds > 0;
+                return (
+                  <div key={key} className="space-y-0.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
+                      <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {providerDisplayName(providerId)} · {win.label}
+                      </span>
+                      <span className="shrink-0" style={{ color: 'var(--text-primary)' }}>
+                        已用 {win.used_percent.toFixed(0)}%
+                        {hasReset ? ` · ${formatCountdown(win.resets_in_seconds)}` : ''}
+                      </span>
+                    </div>
+                    <InlineProgressBar percent={win.used_percent} alertLevel={win.alert_level} heightPx={3} />
                   </div>
-                  <InlineProgressBar percent={win.used_percent} alertLevel={win.alert_level} heightPx={3} />
-                </div>
-              ))
+                );
+              })
             ) : (
               <PanelHint>等待官方配额同步</PanelHint>
             )}

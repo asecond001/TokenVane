@@ -871,4 +871,116 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
       expect(refreshSpy).toHaveBeenCalledWith('antigravity');
     });
   });
+
+  it('shows affirmative 新周期 label when quota window has no active reset time and renders Claude Code CLI quota controls in DataSourcesPage', async () => {
+    const now = Date.now();
+    vi.spyOn(ipc, 'getSubscriptions').mockResolvedValue([
+      {
+        plan: {
+          plan_id: 'auto_claude_code',
+          provider_id: 'claude_code',
+          plan_name: 'Claude Pro',
+          enabled: true,
+          monthly_fee_micro_usd: 20_000_000,
+          windows: [],
+          is_user_configured: true,
+          auto_source: 'official_cli',
+          updated_at_ms: now,
+        },
+        windows: [
+          {
+            window_id: '5h',
+            label: '5h 限额',
+            duration_hours: 5,
+            rolling: true,
+            unit: 'tokens',
+            used_value: 0,
+            limit_value: 100,
+            used_percent: 0,
+            warning_percent: 80,
+            critical_percent: 95,
+            burn_rate_per_hour: 0,
+            projected_exhaustion_hours: null,
+            resets_at_ms: null,
+            resets_in_seconds: 0,
+            source: 'official_cli',
+            alert_level: 'normal',
+          },
+          {
+            window_id: '7d',
+            label: '7d 周限额',
+            duration_hours: 168,
+            rolling: true,
+            unit: 'tokens',
+            used_value: 14,
+            limit_value: 100,
+            used_percent: 14,
+            warning_percent: 80,
+            critical_percent: 95,
+            burn_rate_per_hour: 0,
+            projected_exhaustion_hours: null,
+            resets_at_ms: now + 86_400_000,
+            resets_in_seconds: 86_400,
+            source: 'official_cli',
+            alert_level: 'normal',
+          },
+        ],
+        today_cost_micro_usd: 0,
+        week_cost_micro_usd: 0,
+        month_cost_micro_usd: 0,
+        month_tokens: 0,
+      },
+    ]);
+    vi.spyOn(ipc, 'getObservedRateLimits').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getSubscriptionTemplates').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getRemoteSubscriptionSnapshots').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getPaygAccounts').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([]);
+
+    renderWithQuery(<SubscriptionsPage />);
+
+    expect(await screen.findByText('Claude Pro')).toBeInTheDocument();
+    const lines = screen.getAllByTestId('quota-reset-line');
+    expect(lines[0].textContent).toBe('5h · 新周期');
+    expect(lines[1].textContent).toMatch(/7d · .* 后重置$/);
+
+    cleanup();
+
+    const configs: ProviderConfig[] = [
+      {
+        provider_id: 'claude_code',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 2_000,
+        last_error: null,
+        updated_at_ms: now,
+      },
+    ];
+    vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue(configs);
+    vi.spyOn(ipc, 'getIngestionCursors').mockResolvedValue([]);
+    vi.spyOn(ipc, 'listCustomProviderRules').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
+    vi.spyOn(ipc, 'getProviderBalances').mockResolvedValue([
+      {
+        provider_id: 'claude_code',
+        currency: 'QUOTA',
+        total_balance_micro: null,
+        granted_balance_micro: null,
+        topped_up_balance_micro: null,
+        daily_quota_used_micro: null,
+        daily_quota_limit_micro: null,
+        fetched_at_ms: now,
+      },
+    ]);
+
+    renderWithQuery(<DataSourcesPage />);
+
+    expect(
+      await screen.findByText('Claude Code 官方 CLI 配额已同步至「用量」')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Kimi Code 实时配额已同步至「用量」')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新 CLI 配额' })).toBeInTheDocument();
+  });
 });

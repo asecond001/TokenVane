@@ -774,7 +774,7 @@ export function DataSourcesPage() {
                       </div>
                     )}
 
-                    {balanceSnap && (
+                    {balanceSnap && cfg.provider_id !== 'claude_code' && (
                       <div
                         className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
                         style={{
@@ -856,7 +856,7 @@ export function DataSourcesPage() {
                   </div>
                 )}
 
-                {cfg.provider_id === 'antigravity' && (
+                {(cfg.provider_id === 'antigravity' || cfg.provider_id === 'claude_code') && (
                   <div
                     className="pl-4.5 pt-2 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
                     style={{ borderTop: '1px dashed var(--border-subtle)' }}
@@ -864,7 +864,9 @@ export function DataSourcesPage() {
                     <div className="flex items-center gap-2">
                       <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
                       <span style={{ color: 'var(--text-secondary)' }}>
-                        Antigravity 官方 CLI 配额
+                        {cfg.provider_id === 'antigravity'
+                          ? 'Antigravity 官方 CLI 配额'
+                          : 'Claude Code 官方 CLI 配额'}
                       </span>
                       <span
                         className="px-1.5 py-0.5 rounded-md text-[10.5px]"
@@ -874,7 +876,7 @@ export function DataSourcesPage() {
                           color: 'var(--accent-emerald)',
                         }}
                       >
-                        agy CLI 授权
+                        {cfg.provider_id === 'antigravity' ? 'agy CLI 授权' : 'claude CLI 授权'}
                       </span>
                       <span
                         className="px-1.5 py-0.5 rounded-md text-[10.5px]"
@@ -917,7 +919,9 @@ export function DataSourcesPage() {
                         <span>
                           官方 CLI:{' '}
                           <strong style={{ color: 'var(--text-primary)' }}>
-                            Antigravity 官方 CLI 配额已同步至「用量」
+                            {cfg.provider_id === 'antigravity'
+                              ? 'Antigravity 官方 CLI 配额已同步至「用量」'
+                              : 'Claude Code 官方 CLI 配额已同步至「用量」'}
                           </strong>
                         </span>
                         <span style={{ color: 'var(--text-muted)' }}>

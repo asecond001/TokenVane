@@ -2177,3 +2177,77 @@ fn v15_to_v16_migration_canonicalizes_model_ids_and_merges_rollups() {
         })
         .expect("verify v16");
 }
+
+#[test]
+fn schema_v16_migrates_to_v17_clearing_stale_cli_pauses_and_zero_resets() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v16.db");
+    let now_ms = 1_796_000_000_000i64;
+    {
+        let storage = Storage::open_file(&db_path).expect("open current");
+        storage
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE provider_configs SET cli_auth_paused_reason = 'Compliance or configuration error: agy CLI /usage 待返回有效 JSON（请确认已在本机登录 Antigravity CLI）' WHERE provider_id = 'antigravity'",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE provider_configs SET cli_auth_paused_reason = '调用 Claude Code CLI 超时（>40s）' WHERE provider_id = 'claude_code'",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE provider_configs SET cli_auth_paused_reason = 'Not signed in' WHERE provider_id = 'codex'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO observed_rate_limits (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint) VALUES ('antigravity', '3p-5h', 0.0, 300, 0, ?1, 'official_cli', NULL), ('antigravity', 'gemini-5h', 12.0, 300, ?2, ?1, 'official_cli', NULL)",
+                    params![now_ms, now_ms + 3_600_000],
+                )?;
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 17", [])?;
+                Ok(())
+            })
+            .expect("rewind to v16");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v16 -> v17");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+            Ok(())
+        })
+        .expect("verify v17 version");
+
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+            .expect("agy pause"),
+        None
+    );
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::CLAUDE_CODE)
+            .expect("claude pause"),
+        None
+    );
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::CODEX)
+            .expect("genuine auth pause preserved")
+            .as_deref(),
+        Some("Not signed in")
+    );
+
+    let limits = storage.list_observed_rate_limits().expect("limits");
+    let three_p = limits
+        .iter()
+        .find(|w| w.provider_id == provider_ids::ANTIGRAVITY && w.window_name == "3p-5h")
+        .expect("3p-5h exists");
+    assert_eq!(three_p.resets_at_ms, None);
+    let gemini = limits
+        .iter()
+        .find(|w| w.provider_id == provider_ids::ANTIGRAVITY && w.window_name == "gemini-5h")
+        .expect("gemini-5h exists");
+    assert_eq!(gemini.resets_at_ms, Some(now_ms + 3_600_000));
+}

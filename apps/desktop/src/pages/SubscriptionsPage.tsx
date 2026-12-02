@@ -1117,20 +1117,31 @@ export function SubscriptionsPage() {
                       {/* Right Column: Reset Countdown & Actions */}
                       <div className="col-span-12 lg:col-span-3 flex items-center justify-between gap-3">
                         <div className="space-y-1 text-[11.5px] tabular-nums">
-                          {windows.map((w) => (
-                            <div
-                              key={w.window_id}
-                              data-testid="quota-reset-line"
-                              className="whitespace-nowrap"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              {windows.length > 1 ? `${w.window_id} · ` : ''}
-                              <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                                {formatCountdown(computeLiveResetSeconds(w, plansUpdatedAt, nowMs))}
-                              </strong>{' '}
-                              后重置
-                            </div>
-                          ))}
+                          {windows.map((w) => {
+                            const hasReset = w.resets_at_ms !== null || w.resets_in_seconds > 0;
+                            return (
+                              <div
+                                key={w.window_id}
+                                data-testid="quota-reset-line"
+                                className="whitespace-nowrap"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {windows.length > 1 ? `${w.window_id} · ` : ''}
+                                {hasReset ? (
+                                  <>
+                                    <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                                      {formatCountdown(
+                                        computeLiveResetSeconds(w, plansUpdatedAt, nowMs)
+                                      )}
+                                    </strong>{' '}
+                                    后重置
+                                  </>
+                                ) : (
+                                  <span>新周期</span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
 
                         {renderQuotaRowActions({

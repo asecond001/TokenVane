@@ -26,27 +26,80 @@ const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Subscription tier rarely changes; reuse a successful `auth status` probe for this long.
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(6 * 3_600);
+const CLAUDE_BACKOFF_BASE: Duration = Duration::from_secs(5 * 60);
+const CLAUDE_BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Default)]
+struct ClaudeProbeBackoff {
+    auth_paused: Option<String>,
+    consecutive_failures: u32,
+    retry_after: Option<Instant>,
+}
 
 static AUTH_CACHE: Mutex<Option<(ClaudeAuthStatus, Instant)>> = Mutex::new(None);
-static CLAUDE_AUTH_PAUSED: Mutex<Option<String>> = Mutex::new(None);
+static CLAUDE_BACKOFF: Mutex<ClaudeProbeBackoff> = Mutex::new(ClaudeProbeBackoff {
+    auth_paused: None,
+    consecutive_failures: 0,
+    retry_after: None,
+});
 
 /// Drop the cached `claude auth status` result and resume probing (e.g. after manual sync or login).
 pub fn invalidate_claude_auth_cache() {
     if let Ok(mut guard) = AUTH_CACHE.lock() {
         *guard = None;
     }
-    if let Ok(mut guard) = CLAUDE_AUTH_PAUSED.lock() {
-        *guard = None;
+    if let Ok(mut guard) = CLAUDE_BACKOFF.lock() {
+        *guard = ClaudeProbeBackoff::default();
     }
 }
 
+pub(crate) fn claude_backoff_delay(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let factor = 1u32
+        .checked_shl(failures.saturating_sub(1).min(16))
+        .unwrap_or(u32::MAX);
+    CLAUDE_BACKOFF_BASE
+        .checked_mul(factor)
+        .map_or(CLAUDE_BACKOFF_MAX, |d| d.min(CLAUDE_BACKOFF_MAX))
+}
+
 fn paused_claude_auth_error() -> Option<String> {
-    CLAUDE_AUTH_PAUSED.lock().ok()?.clone()
+    CLAUDE_BACKOFF.lock().ok()?.auth_paused.clone()
+}
+
+fn claude_backoff_remaining() -> Option<Duration> {
+    let guard = CLAUDE_BACKOFF.lock().ok()?;
+    let until = guard.retry_after?;
+    until.checked_duration_since(Instant::now())
 }
 
 fn pause_claude_probes(reason: &str) {
-    if let Ok(mut guard) = CLAUDE_AUTH_PAUSED.lock() {
-        *guard = Some(reason.to_string());
+    if let Ok(mut guard) = CLAUDE_BACKOFF.lock() {
+        guard.auth_paused = Some(reason.to_string());
+        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+        guard.retry_after = None;
+    }
+}
+
+fn record_claude_probe_result(err_msg: Option<&str>) {
+    if let Ok(mut guard) = CLAUDE_BACKOFF.lock() {
+        match err_msg {
+            None => {
+                *guard = ClaudeProbeBackoff::default();
+            }
+            Some(msg) if is_claude_auth_error(msg) => {
+                guard.auth_paused = Some(msg.to_string());
+                guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+                guard.retry_after = None;
+            }
+            Some(_) => {
+                guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+                guard.retry_after =
+                    Some(Instant::now() + claude_backoff_delay(guard.consecutive_failures));
+            }
+        }
     }
 }
 
@@ -136,6 +189,17 @@ fn resolve_windows_claude_candidates(
         let npm_dir = app_data.join("npm");
         candidates.push(npm_native_claude_exe(&npm_dir));
         candidates.push(npm_dir.join("claude.cmd"));
+    }
+    if let Some(home) = home {
+        candidates.push(home.join(".claude").join("local").join("claude.exe"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("claude")
+                .join("claude.exe"),
+        );
     }
     candidates
 }
@@ -432,9 +496,118 @@ fn parse_clock(token: &str, meridiem: Option<&str>) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(hour24, minute, 0)
 }
 
-/// Parse a reset phrase such as `Nov 18, 6:20am (Asia/Shanghai)` or `6:20am (UTC)`.
+fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(n) = chars.next() {
+                        if n == '\x07' {
+                            break;
+                        }
+                        if n == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_relative_reset_ms(phrase: &str, now_ms: i64) -> Option<i64> {
+    let cleaned = phrase
+        .split('(')
+        .next()
+        .unwrap_or(phrase)
+        .replace(',', " ");
+    let mut tokens = cleaned.split_whitespace().peekable();
+    if matches!(tokens.peek(), Some(&tok) if tok.eq_ignore_ascii_case("in")) {
+        tokens.next();
+    } else if !cleaned.to_ascii_lowercase().contains("in ") {
+        // Still allow bare relative tokens like "4h 30m" when no clock/date is present,
+        // checked safely below by requiring explicit unit suffixes.
+    }
+
+    let mut total_secs: i64 = 0;
+    let mut matched = false;
+    let token_vec: Vec<&str> = tokens.collect();
+    let mut idx = 0;
+    while idx < token_vec.len() {
+        let tok = token_vec[idx].to_ascii_lowercase();
+        let mut consumed_unit = false;
+        let split_pos = tok.find(|c: char| !c.is_ascii_digit());
+        if let Some(pos) = split_pos {
+            if pos > 0 {
+                if let Ok(val) = tok[..pos].parse::<i64>() {
+                    let unit = tok[pos..].trim_end_matches('.');
+                    let mult = match unit {
+                        "d" | "day" | "days" => Some(86_400),
+                        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3_600),
+                        "m" | "min" | "mins" | "minute" | "minutes" => Some(60),
+                        "s" | "sec" | "secs" | "second" | "seconds" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(m) = mult {
+                        total_secs = total_secs.saturating_add(val.saturating_mul(m));
+                        matched = true;
+                        consumed_unit = true;
+                    }
+                }
+            }
+        } else if let Ok(val) = tok.parse::<i64>() {
+            if let Some(next_tok) = token_vec.get(idx + 1) {
+                let unit = next_tok.to_ascii_lowercase();
+                let unit = unit.trim_end_matches('.');
+                let mult = match unit {
+                    "d" | "day" | "days" => Some(86_400),
+                    "h" | "hr" | "hrs" | "hour" | "hours" => Some(3_600),
+                    "m" | "min" | "mins" | "minute" | "minutes" => Some(60),
+                    "s" | "sec" | "secs" | "second" | "seconds" => Some(1),
+                    _ => None,
+                };
+                if let Some(m) = mult {
+                    total_secs = total_secs.saturating_add(val.saturating_mul(m));
+                    matched = true;
+                    consumed_unit = true;
+                    idx += 1;
+                }
+            }
+        }
+        if !consumed_unit && tok.contains(':') {
+            return None;
+        }
+        idx += 1;
+    }
+
+    (matched && total_secs > 0).then(|| now_ms.saturating_add(total_secs.saturating_mul(1_000)))
+}
+
+/// Parse a reset phrase such as `Nov 18, 6:20am (Asia/Shanghai)`, `6:20am (UTC)`, or `in 4h 30m`.
 /// The CLI renders times in the machine's local zone; `(UTC)` is honored explicitly.
 fn parse_reset_ms(phrase: &str, now_ms: i64) -> Option<i64> {
+    if let Some(rel_ms) = parse_relative_reset_ms(phrase, now_ms) {
+        return Some(rel_ms);
+    }
     let (body, zone) = match phrase.find('(') {
         Some(idx) => (
             &phrase[..idx],
@@ -520,13 +693,53 @@ fn parse_reset_ms(phrase: &str, now_ms: i64) -> Option<i64> {
     }
 }
 
+fn split_usage_label_and_rest(trimmed: &str) -> Option<(&str, &str)> {
+    if let Some(colon) = trimmed.find(':') {
+        let (label, rest) = trimmed.split_at(colon);
+        return Some((label, &rest[1..]));
+    }
+    if let Some(dot_idx) = trimmed.find('·') {
+        let (label, rest) = trimmed.split_at(dot_idx);
+        return Some((label, &rest['·'.len_utf8()..]));
+    }
+    None
+}
+
+fn push_parsed_usage_window(
+    windows: &mut Vec<ObservedRateLimitWindow>,
+    window_name: String,
+    window_minutes: i64,
+    used_percent: f64,
+    rest: &str,
+    now_ms: i64,
+    plan_hint: &Option<String>,
+) {
+    if windows.iter().any(|w| w.window_name == window_name) {
+        return;
+    }
+    let resets_at_ms = rest
+        .to_ascii_lowercase()
+        .find("resets")
+        .and_then(|idx| parse_reset_ms(rest[idx + "resets".len()..].trim(), now_ms));
+    windows.push(ObservedRateLimitWindow {
+        provider_id: provider_ids::CLAUDE_CODE.to_string(),
+        window_name,
+        used_percent,
+        window_minutes: Some(window_minutes),
+        resets_at_ms,
+        observed_at_ms: now_ms,
+        source: Some("official_cli".to_string()),
+        plan_hint: plan_hint.clone(),
+    });
+}
+
 /// Parse the `/usage` output (plain text or `--output-format json` envelope) into quota windows.
 pub fn parse_claude_usage_output(
     raw: &str,
     now_ms: i64,
     plan_hint: Option<String>,
 ) -> CollectorResult<Vec<ObservedRateLimitWindow>> {
-    let text = match extract_json_object(raw) {
+    let raw_text = match extract_json_object(raw) {
         Some(root) => {
             if root.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
                 let detail = non_empty_str(root.get("result"))
@@ -540,38 +753,67 @@ pub fn parse_claude_usage_output(
         }
         None => raw.to_string(),
     };
+    let text = strip_ansi_codes(&raw_text);
 
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut windows: Vec<ObservedRateLimitWindow> = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(colon) = trimmed.find(':') else {
-            continue;
-        };
-        let (label, rest) = trimmed.split_at(colon);
-        let Some((window_name, window_minutes)) = classify_usage_line(label) else {
-            continue;
-        };
-        let rest = &rest[1..];
-        let Some(used_percent) = parse_used_percent(rest) else {
-            continue;
-        };
-        let resets_at_ms = rest
-            .to_ascii_lowercase()
-            .find("resets")
-            .and_then(|idx| parse_reset_ms(rest[idx + "resets".len()..].trim(), now_ms));
-        if windows.iter().any(|w| w.window_name == window_name) {
-            continue;
+    let mut idx = 0;
+    while idx < lines.len() {
+        let trimmed = lines[idx];
+        if let Some((label, rest)) = split_usage_label_and_rest(trimmed) {
+            if let Some((window_name, window_minutes)) = classify_usage_line(label) {
+                if let Some(used_percent) = parse_used_percent(rest) {
+                    push_parsed_usage_window(
+                        &mut windows,
+                        window_name,
+                        window_minutes,
+                        used_percent,
+                        rest,
+                        now_ms,
+                        &plan_hint,
+                    );
+                    idx += 1;
+                    continue;
+                }
+            }
         }
-        windows.push(ObservedRateLimitWindow {
-            provider_id: provider_ids::CLAUDE_CODE.to_string(),
-            window_name,
-            used_percent,
-            window_minutes: Some(window_minutes),
-            resets_at_ms,
-            observed_at_ms: now_ms,
-            source: Some("official_cli".to_string()),
-            plan_hint: plan_hint.clone(),
-        });
+
+        // Fallback for multi-line wrapped TUI / terminal layout: label on one line,
+        // `% used` and optional `resets ...` on the next 1-2 non-empty lines.
+        let label_only = trimmed.trim_end_matches(':').trim();
+        if let Some((window_name, window_minutes)) = classify_usage_line(label_only) {
+            let mut lookahead: Vec<&str> = Vec::new();
+            let mut j = idx + 1;
+            while j < lines.len() && lookahead.len() < 2 {
+                if !lines[j].is_empty() {
+                    if classify_usage_line(lines[j].trim_end_matches(':').trim()).is_some()
+                        || split_usage_label_and_rest(lines[j])
+                            .and_then(|(l, _)| classify_usage_line(l))
+                            .is_some()
+                    {
+                        break;
+                    }
+                    lookahead.push(lines[j]);
+                }
+                j += 1;
+            }
+            let combined = lookahead.join(" · ");
+            if let Some(used_percent) = parse_used_percent(&combined) {
+                push_parsed_usage_window(
+                    &mut windows,
+                    window_name,
+                    window_minutes,
+                    used_percent,
+                    &combined,
+                    now_ms,
+                    &plan_hint,
+                );
+                idx = j;
+                continue;
+            }
+        }
+
+        idx += 1;
     }
 
     if windows.is_empty() {
@@ -615,7 +857,7 @@ fn probe_auth_status(bin_path: &Path, cwd: &Path) -> CollectorResult<ClaudeAuthS
     })
 }
 
-pub(crate) fn is_claude_auth_or_timeout_error(msg: &str) -> bool {
+pub(crate) fn is_claude_auth_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("not logged in")
         || lower.contains("not signed in")
@@ -623,7 +865,7 @@ pub(crate) fn is_claude_auth_or_timeout_error(msg: &str) -> bool {
         || lower.contains("unauthorized")
         || lower.contains("authentication")
         || msg.contains("待登录")
-        || msg.contains("超时")
+        || msg.contains("API 计费登录")
 }
 
 fn collect_claude_cli_usage_blocking(
@@ -632,6 +874,12 @@ fn collect_claude_cli_usage_blocking(
 ) -> CollectorResult<(ProviderBalanceSnapshot, Vec<ObservedRateLimitWindow>)> {
     if let Some(reason) = paused_claude_auth_error() {
         return Err(CollectorError::Compliance(reason));
+    }
+    if let Some(remaining) = claude_backoff_remaining() {
+        let minutes = remaining.as_secs().div_ceil(60).max(1);
+        return Err(CollectorError::Compliance(format!(
+            "Claude Code 配额同步退避中，约 {minutes} 分钟后自动重试，可点击同步立即重试"
+        )));
     }
 
     let cwd = claude_probe_dir()?;
@@ -643,9 +891,7 @@ fn collect_claude_cli_usage_blocking(
                 Ok(st) => st,
                 Err(err) => {
                     let msg = err.to_string();
-                    if is_claude_auth_or_timeout_error(&msg) {
-                        pause_claude_probes(&msg);
-                    }
+                    record_claude_probe_result(Some(&msg));
                     return Err(err);
                 }
             };
@@ -673,17 +919,16 @@ fn collect_claude_cli_usage_blocking(
         Ok(out) => out,
         Err(err) => {
             let msg = err.to_string();
-            if is_claude_auth_or_timeout_error(&msg) {
-                pause_claude_probes(&msg);
-            }
+            record_claude_probe_result(Some(&msg));
             return Err(err);
         }
     };
     let windows = match parse_claude_usage_output(&usage_out.stdout, now_ms, plan_hint) {
-        Ok(w) => w,
+        Ok(w) => {
+            record_claude_probe_result(None);
+            w
+        }
         Err(err) => {
-            // Login state may have changed; re-probe `auth status` on the next attempt.
-            invalidate_claude_auth_cache();
             let err_to_return = if usage_out.success {
                 err
             } else {
@@ -698,8 +943,15 @@ fn collect_claude_cli_usage_blocking(
                 }
             };
             let msg = err_to_return.to_string();
-            if is_claude_auth_or_timeout_error(&msg) {
+            if is_claude_auth_error(&msg) {
+                // Login state may have changed; re-probe `auth status` on the next attempt.
+                invalidate_claude_auth_cache();
                 pause_claude_probes(&msg);
+            } else {
+                if let Ok(mut guard) = AUTH_CACHE.lock() {
+                    *guard = None;
+                }
+                record_claude_probe_result(Some(&msg));
             }
             return Err(err_to_return);
         }
@@ -812,13 +1064,23 @@ mod tests {
     }
 
     #[test]
-    fn claude_auth_pause_stops_probes_until_cache_invalidated() {
-        assert!(is_claude_auth_or_timeout_error("Not logged in"));
-        assert!(is_claude_auth_or_timeout_error("调用 Claude Code CLI 超时（>20s）"));
-        assert!(!is_claude_auth_or_timeout_error("temporary parse glitch"));
+    fn claude_auth_pause_stops_probes_until_cache_invalidated_and_backs_off_timeouts() {
+        assert!(is_claude_auth_error("Not logged in"));
+        assert!(is_claude_auth_error("Claude Code 当前为 API 计费登录"));
+        assert!(!is_claude_auth_error("调用 Claude Code CLI 超时（>40s）"));
+        assert!(!is_claude_auth_error("temporary parse glitch"));
 
         invalidate_claude_auth_cache();
         assert!(paused_claude_auth_error().is_none());
+        assert!(claude_backoff_remaining().is_none());
+
+        // Timeout enters in-memory exponential backoff without permanent auth pause
+        record_claude_probe_result(Some("调用 Claude Code CLI 超时（>40s）"));
+        assert!(paused_claude_auth_error().is_none());
+        assert!(claude_backoff_remaining().is_some());
+        let backoff_err = collect_claude_cli_usage_blocking(Path::new("nonexistent-claude"), 0)
+            .expect_err("backed-off probe must short-circuit without spawning");
+        assert!(backoff_err.to_string().contains("退避中"));
 
         pause_claude_probes("Claude Code 待登录");
         assert_eq!(
@@ -832,6 +1094,50 @@ mod tests {
 
         invalidate_claude_auth_cache();
         assert!(paused_claude_auth_error().is_none());
+        assert!(claude_backoff_remaining().is_none());
+    }
+
+    #[test]
+    fn parses_idle_zero_session_relative_resets_ansi_and_multiline_usage() {
+        let now = local_ms(2026, 12, 3, 2, 0);
+        // 1. Live Claude CLI 2.1.x idle 0% session without reset time
+        let idle_raw = r#"{"is_error":false,"num_turns":0,"result":"You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 0% used\nCurrent week (all models): 14% used · resets Dec 8, 2am (Asia/Shanghai)"}"#;
+        let idle_windows = parse_claude_usage_output(idle_raw, now, Some("pro".to_string()))
+            .expect("idle windows");
+        assert_eq!(idle_windows.len(), 2);
+        assert_eq!(idle_windows[0].window_name, "5h");
+        assert_eq!(idle_windows[0].used_percent, 0.0);
+        assert_eq!(idle_windows[0].resets_at_ms, None);
+        assert_eq!(idle_windows[1].window_name, "7d");
+        assert_eq!(idle_windows[1].used_percent, 14.0);
+        assert_eq!(idle_windows[1].resets_at_ms, Some(local_ms(2026, 12, 8, 2, 0)));
+
+        // 2. Relative reset durations (`in 4h 30m`, `in 2d 5h`) + ANSI escape sequences
+        let ansi_raw = "\x1b[1mCurrent session\x1b[0m: \x1b[32m25% used\x1b[0m · resets in 4h 30m\nCurrent week (all models): 10% used · resets in 2d 5h";
+        let rel_windows = parse_claude_usage_output(ansi_raw, now, None).expect("relative windows");
+        assert_eq!(rel_windows.len(), 2);
+        assert_eq!(rel_windows[0].used_percent, 25.0);
+        assert_eq!(
+            rel_windows[0].resets_at_ms,
+            Some(now + (4 * 3600 + 30 * 60) * 1000)
+        );
+        assert_eq!(rel_windows[1].used_percent, 10.0);
+        assert_eq!(
+            rel_windows[1].resets_at_ms,
+            Some(now + (2 * 86_400 + 5 * 3600) * 1000)
+        );
+
+        // 3. Multi-line TUI-wrapped usage block
+        let multiline_raw = "Current session\n12% used\nResets in 1 hour 15 minutes\n\nCurrent week (all models)\n40% left\nResets in 3 days";
+        let ml_windows = parse_claude_usage_output(multiline_raw, now, None).expect("multiline");
+        assert_eq!(ml_windows.len(), 2);
+        assert_eq!(ml_windows[0].used_percent, 12.0);
+        assert_eq!(
+            ml_windows[0].resets_at_ms,
+            Some(now + (3600 + 15 * 60) * 1000)
+        );
+        assert_eq!(ml_windows[1].used_percent, 60.0);
+        assert_eq!(ml_windows[1].resets_at_ms, Some(now + 3 * 86_400 * 1000));
     }
 
     #[test]

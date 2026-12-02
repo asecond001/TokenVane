@@ -522,8 +522,8 @@ fn observed_snapshot_is_fresh(
     now_ms: i64,
 ) -> bool {
     match obs.resets_at_ms {
-        Some(reset_ms) => reset_ms > now_ms,
-        None => now_ms.saturating_sub(obs.observed_at_ms) < fallback_hours.max(1) * HOUR_MS,
+        Some(reset_ms) if reset_ms > 0 => reset_ms > now_ms,
+        _ => now_ms.saturating_sub(obs.observed_at_ms) < fallback_hours.max(1) * HOUR_MS,
     }
 }
 
@@ -948,15 +948,21 @@ pub fn evaluate_window(
 
     if let Some(obs) = match_observed_snapshot(provider_id, rule, observed_snapshots, now_ms) {
         used_percent = obs.used_percent.max(0.0);
-        if let Some(obs_reset) = obs.resets_at_ms {
-            resets_at_ms = Some(obs_reset);
-        }
-        used_value = ((used_percent / 100.0) * safe_limit as f64).round() as i64;
         source = match obs.source.as_deref() {
             Some("official_api") => "official_api".to_string(),
             Some("official_cli") => "official_cli".to_string(),
             _ => "official_log_snapshot".to_string(),
         };
+        let obs_reset = obs.resets_at_ms.filter(|&ts| ts > 0);
+        if matches!(source.as_str(), "official_cli" | "official_api") {
+            // Authoritative CLI / API snapshots represent the whole window state; when idle (e.g.
+            // Claude 0% or Antigravity 100% remaining with epoch-0 reset), never leak local sample
+            // timestamps into `resets_at_ms`.
+            resets_at_ms = obs_reset;
+        } else if let Some(ts) = obs_reset {
+            resets_at_ms = Some(ts);
+        }
+        used_value = ((used_percent / 100.0) * safe_limit as f64).round() as i64;
     }
 
     let resets_in_seconds = resets_at_ms
@@ -1298,5 +1304,78 @@ mod tests {
             now_ms,
         );
         assert_eq!(evaluated_templates[0].live_windows.len(), 4);
+    }
+
+    #[test]
+    fn official_cli_windows_without_active_reset_stay_fresh_and_do_not_leak_sample_reset() {
+        let now_ms = 1_760_000_000_000i64;
+        let samples = vec![WindowUsageSample {
+            timestamp_ms: now_ms - 600_000,
+            cost_micro_usd: 2_000_000,
+            total_tokens: 100_000,
+        }];
+
+        let claude_pro = plan_from_template("claude_pro");
+        let claude_obs = vec![
+            ObservedRateLimitWindow {
+                provider_id: provider_ids::CLAUDE_CODE.to_string(),
+                window_name: "5h".to_string(),
+                used_percent: 0.0,
+                window_minutes: Some(300),
+                resets_at_ms: None,
+                observed_at_ms: now_ms - 5_000,
+                source: Some("official_cli".to_string()),
+                plan_hint: Some("pro".to_string()),
+            },
+            ObservedRateLimitWindow {
+                provider_id: provider_ids::CLAUDE_CODE.to_string(),
+                window_name: "7d".to_string(),
+                used_percent: 14.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: Some(now_ms + 3 * 86_400_000),
+                observed_at_ms: now_ms - 5_000,
+                source: Some("official_cli".to_string()),
+                plan_hint: Some("pro".to_string()),
+            },
+        ];
+        let claude_status = evaluate_subscription_plan(&claude_pro, &samples, &claude_obs, now_ms);
+        assert_eq!(claude_status.windows.len(), 2);
+        assert_eq!(claude_status.windows[0].window_id, "5h");
+        assert_eq!(claude_status.windows[0].resets_at_ms, None);
+        assert_eq!(claude_status.windows[0].resets_in_seconds, 0);
+        assert_eq!(
+            claude_status.windows[1].resets_at_ms,
+            Some(now_ms + 3 * 86_400_000)
+        );
+
+        let ag_ultra = plan_from_template("google_ai_ultra");
+        let ag_obs = vec![
+            ObservedRateLimitWindow {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                window_name: "3p-5h".to_string(),
+                used_percent: 0.0,
+                window_minutes: Some(300),
+                resets_at_ms: Some(0),
+                observed_at_ms: now_ms - 5_000,
+                source: Some("official_cli".to_string()),
+                plan_hint: None,
+            },
+            ObservedRateLimitWindow {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                window_name: "3p-weekly".to_string(),
+                used_percent: 0.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: None,
+                observed_at_ms: now_ms - 5_000,
+                source: Some("official_cli".to_string()),
+                plan_hint: None,
+            },
+        ];
+        let ag_status = evaluate_subscription_plan(&ag_ultra, &samples, &ag_obs, now_ms);
+        assert_eq!(ag_status.windows.len(), 2);
+        assert_eq!(ag_status.windows[0].window_id, "3p-5h");
+        assert_eq!(ag_status.windows[0].resets_at_ms, None);
+        assert_eq!(ag_status.windows[1].window_id, "3p-weekly");
+        assert_eq!(ag_status.windows[1].resets_at_ms, None);
     }
 }

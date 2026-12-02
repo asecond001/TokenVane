@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 16;
+pub const CURRENT_SCHEMA_VERSION: i64 = 17;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -248,6 +248,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 16 {
         migrate_v15_to_v16(conn, now_ms)?;
+    }
+
+    if current_version < 17 {
+        migrate_v16_to_v17(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1167,6 +1171,34 @@ fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     if changed {
         crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
     }
+    Ok(())
+}
+
+/// Clears stale non-auth CLI pause reasons (transient timeouts / generic missing-JSON responses)
+/// and normalizes epoch-0 `resets_at_ms` placeholders stored by earlier releases.
+fn migrate_v16_to_v17(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+
+    tx.execute(
+        r#"
+        UPDATE provider_configs
+        SET cli_auth_paused_reason = NULL, updated_at_ms = ?1
+        WHERE cli_auth_paused_reason IS NOT NULL
+          AND (cli_auth_paused_reason LIKE '%待返回有效 JSON%' OR cli_auth_paused_reason LIKE '%超时%')
+        "#,
+        params![now_ms],
+    )?;
+
+    tx.execute(
+        "UPDATE observed_rate_limits SET resets_at_ms = NULL WHERE resets_at_ms IS NOT NULL AND resets_at_ms <= 0",
+        [],
+    )?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![17i64, now_ms],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
