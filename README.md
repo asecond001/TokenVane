@@ -6,184 +6,62 @@
 
 ## 简体中文
 
-TokenVane 是一款桌面端与 iOS 监测工具，用于统计 AI 编程工具的 Token 消耗、折算费用与订阅配额余量。
-
-它以高密度界面汇总多款编码工具的实时账单与速率窗口，全部数据均通过合规渠道采集。
+TokenVane 是一款面向开发者的桌面端与原生 iOS/iPadOS AI Token 用量监测软件，在一个简洁、高信息密度的工作台内统一追踪多款 AI 编程工具的 Token 消耗、折算费用、模型效率与订阅配额窗口。
 
 ### 核心特性
 
 - **高密度桌面工作台（Windows）**
-  - 提供概览、趋势、月度账单（含 365 天热力图）、模型单价、订阅配额与生成速度拆解。
-  - 常驻系统托盘，实时展示今日花费、工具占比、近期活跃会话与订阅窗口余量。
-  - 支持深浅色主题跟随系统、`USD` / `CNY` 实时换算、多机汇总与单机筛选。
+  - 提供概览、趋势分析、统计（含 365 天热力图与账单小票分享）、模型对比（API 标价 / API 实付 / 订阅摊销三口径单价与生成速率拆解）以及用量与订阅配额视图。
+  - 常驻系统托盘，并提供可自定义展示模块与透明度的置顶桌面实时悬浮窗，随时掌握今日花费、活跃会话与订阅窗口余量。
+  - 支持跟随系统深浅色主题、自定义背景壁纸、`USD` / `CNY` 实时换算、多设备汇总与单机筛选，以及应用内版本更新提示。
 
-- **主流工具与自定义日志接入**
+- **主流 AI 编程工具开箱即用**
   - 内置支持 **Claude Code**、**Codex**、**Antigravity**、**Kimi Code**、**Workbuddy**、**DeepSeek Harness (`dsh`)**、**QCode** 与 **MiniMax Code**。
-  - 支持在界面中配置兼容 OpenAI / Anthropic 格式或 JSON 指针的本地日志规则，并提供单行样本实时验证。
+  - 支持在应用内配置自定义本地日志接入规则（兼容 OpenAI / Anthropic 格式或 JSON 指针），并提供单行样本实时验证。
 
-- **合规数据采集**
-  - **本地日志读取**：通过共享读锁增量尾随各工具落盘的 JSONL 日志，全程保持只读访问。
-  - **本地 OTLP 接收**：可选监听 `127.0.0.1` 回环端口，接收按官方规范导出的 OpenTelemetry 遥测数据。
-  - **官方公开接口**：配置保存在系统凭据库中的官方 API Key 后，可定期查询余额与官方配额窗口，并自动将套餐加入订阅监控。
+- **安全合规与隐私优先**
+  - **只读本地日志**：通过共享读锁增量读取各工具落盘日志，全程保持只读访问。
+  - **本地 OTLP 遥测**：可选监听本机 `127.0.0.1` 回环端口，接收按官方规范导出的 OpenTelemetry 数据。
+  - **官方公开接口与 CLI**：官方 API Key 由系统凭据库安全保管，用于轮询公开余额与配额接口；同时支持通过官方公开 CLI 只读探测配额窗口。
+  - **脱敏同步与端到端加密**：云端同步仅包含脱敏后的聚合指标与订阅余量，可开启 `AES-256-GCM` 端到端加密（E2EE），使云端仅保存密文。
 
-- **自托管多端同步与原生 iOS 客户端**
-  - 基于 Cloudflare Worker 与 Durable Objects 实现多台电脑的用量汇总同步。
-  - 仅同步聚合后的用量统计指标，支持开启 `AES-256-GCM` 端到端加密（E2EE），使服务端仅保存密文。
-  - **iOS / iPadOS 原生客户端（`apps/ios`）**：采用 `SwiftUI` 与 `Swift Charts` 构建，通过 `UniFFI` 复用 Rust 核心计费与解密逻辑，支持桌面/锁屏小组件（`WidgetKit`）与灵动岛实时动态（`Live Activities`）展示 5h / 7d 配额窗口倒计时。
+- **多端协同与原生 iOS 客户端**
+  - 应用内支持一键部署自托管 Cloudflare Worker 云端同步服务，多台电脑与 iOS / iPadOS 设备扫码即可完成配对。
+  - 原生 iOS / iPadOS 客户端提供主屏与锁屏小组件、灵动岛实时配额倒计时以及配额重置本地提醒。
 
-### 快速开始
+### 获取与使用
 
-#### 环境要求
-
-- Rust (`stable-x86_64-pc-windows-msvc`) 与 MSVC Build Tools
-- Node.js 20+ 与 `pnpm`
-- Windows WebView2 Runtime
-
-#### 常用命令
-
-```powershell
-# 安装依赖
-pnpm install
-
-# Rust 静态检查与测试
-cargo clippy --workspace --all-targets --offline -- -D warnings
-cargo test --workspace --offline
-
-# 前端与 Worker 类型检查及单元测试
-pnpm typecheck
-pnpm test
-
-# 构建前端与桌面端安装包 (.msi / NSIS .exe)
-pnpm build
-pnpm desktop:build
-
-# 运行 iOS 工程与跨语言绑定本地校验
-pnpm run ios:check:local
-
-# 运行 100 万行 JSONL 冷启动与增量续读压测
-cargo run --release --offline -p tokvane-collectors --example bench_million_lines
-```
-
-打包产物路径：
-- 可执行文件：`target/release/tokvane-desktop.exe`
-- MSI 安装包：`target/release/bundle/msi/TokenVane_<版本号>_x64_en-US.msi`
-- NSIS 安装包：`target/release/bundle/nsis/TokenVane_<版本号>_x64-setup.exe`
-
-### 自托管云端同步（Cloudflare Worker）
-
-部署 `services/sync-worker` 即可在多台电脑与手机间同步实时配额：
-
-1. 登录 Cloudflare 并设置同步口令 `SYNC_TOKEN`：
-   ```powershell
-   cd services/sync-worker
-   npx wrangler login
-   npx wrangler secret put SYNC_TOKEN
-   ```
-2. 部署 Worker：
-   ```powershell
-   npx wrangler deploy
-   curl https://<你的-worker-子域名>.workers.dev/healthz
-   ```
-3. 在桌面端 **偏好设置 -> 云端多端同步** 中填入 Worker 地址与 `SYNC_TOKEN`，可按需启用 **端到端加密（E2EE）** 并设置加密口令。iOS 端可通过扫码或粘贴配对信息接入。
-
-### 自动更新与发布签名
-
-- **持续集成与发布**：推送到 `main` 或提交 PR 时，`.github/workflows/ci.yml` 会执行前端、Sync Worker 与 Rust 检查；推送 `v*` 标签时，`.github/workflows/release-desktop.yml` 会构建签名安装包并生成 `latest.json` 更新清单。
-- **版本同步**：运行 `pnpm version:bump 0.x.y` 同步工作区各模块版本号，提交后推送 `v0.x.y` 标签触发发版。
-- **自定义发布签名**：
-  1. 运行 `pnpm tauri signer generate` 生成 Minisign 密钥对。
-  2. 将私钥存入 GitHub Secrets 的 `TAURI_SIGNING_PRIVATE_KEY`（及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。
-  3. 将公钥填入 `apps/desktop/src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
+1. 前往 [GitHub Releases](https://github.com/asecond001/TokenVane/releases) 下载 Windows 安装包（`.msi` 或 `.exe`）。安装并启动后，TokenVane 会自动识别本机已安装的受支持 AI 编程工具并开始统计。
+2. 如需在多台电脑与手机间同步用量，可在桌面端打开 **偏好设置 -> 云端同步**，按引导一键部署个人 Cloudflare Worker，随后在 iOS 端扫码完成配对。
 
 ---
 
 ## English
 
-TokenVane is a desktop and iOS monitor for tracking token consumption, cost estimates, and subscription quota windows across AI coding tools.
-
-It consolidates real-time billing and rate-limit metrics into a clean, high-density workspace using compliant data collection channels.
+TokenVane is a desktop and native iOS/iPadOS AI token usage monitor for developers, bringing token consumption, cost estimates, model efficiency, and subscription quota windows across AI coding tools into a clean, high-density workspace.
 
 ### Key Features
 
 - **High-Density Desktop Workspace (Windows)**
-  - Displays overview metrics, trends, monthly bills with a 365-day heatmap, model pricing, subscription quotas, and generation speed breakdowns.
-  - Lives in the system tray for quick access to daily spend, tool distribution, active sessions, and remaining quota windows.
-  - Supports system theme sync, real-time `USD` / `CNY` conversion, multi-device aggregation, and single-device filtering.
+  - Includes Overview, Trends, Statistics (with a 365-day heatmap and shareable usage receipts), Model Comparison (API list price / effective API cost / amortized subscription unit cost and generation speed breakdown), and Quota & Usage views.
+  - Lives in the system tray alongside an always-on-top translucent floating monitor with customizable modules and opacity for instant visibility into daily spend, active sessions, and quota windows.
+  - Supports system light/dark theme sync, custom workspace wallpapers, real-time `USD` / `CNY` conversion, multi-device aggregation and per-device filtering, plus in-app update notifications.
 
-- **Built-in Tool Integrations & Custom Log Rules**
+- **Built-in Support for Popular AI Coding Tools**
   - Out-of-the-box support for **Claude Code**, **Codex**, **Antigravity**, **Kimi Code**, **Workbuddy**, **DeepSeek Harness (`dsh`)**, **QCode**, and **MiniMax Code**.
-  - Custom local log rules compatible with OpenAI / Anthropic schemas or JSON Pointers, complete with single-line live testing in the UI.
+  - Supports configuring custom local log rules directly in the UI (compatible with OpenAI / Anthropic schemas or JSON Pointers) with live single-line sample validation.
 
-- **Compliant Telemetry Collection**
-  - **Read-Only Local Logs**: Incrementally tails standard JSONL logs using shared read locks.
-  - **Local OTLP Receiver**: Optionally listens on `127.0.0.1` to receive standard OpenTelemetry exports.
-  - **Official Public APIs**: Queries account balances and quota windows using official API keys stored in the OS credential store, automatically adding detected plans to subscription monitoring.
+- **Compliant Collection & Privacy First**
+  - **Read-Only Local Logs**: Incrementally tails local tool logs via shared read locks with strictly read-only access.
+  - **Local OTLP Telemetry**: Optionally listens on `127.0.0.1` loopback to receive standard OpenTelemetry exports.
+  - **Official Public APIs & CLI**: Stores official API keys securely in the OS credential manager to poll public balance and quota endpoints, and probes quota windows via official public CLIs in read-only mode.
+  - **Anonymized Sync & End-to-End Encryption**: Transmits anonymized aggregate metrics and subscription snapshots exclusively, with optional `AES-256-GCM` E2EE so the sync service stores ciphertext only.
 
-- **Self-Hosted Sync & Native iOS App**
-  - Aggregates usage across multiple machines through Cloudflare Worker and Durable Objects.
-  - Transmits aggregated usage metrics exclusively, with optional `AES-256-GCM` end-to-end encryption (E2EE) so the server stores ciphertext only.
-  - **Native iOS / iPadOS App (`apps/ios`)**: Built with `SwiftUI` and `Swift Charts`, sharing core Rust billing and decryption logic via `UniFFI`. Includes Home/Lock Screen widgets (`WidgetKit`) and Dynamic Island `Live Activities` for 5h / 7d window countdowns.
+- **Multi-Device Sync & Native iOS App**
+  - Features guided one-click setup for a self-hosted Cloudflare Worker sync service inside the desktop app, pairing multiple desktops and iOS / iPadOS devices via QR code.
+  - The native iOS / iPadOS app delivers Home and Lock Screen widgets, Dynamic Island Live Activities for quota countdowns, and local quota-reset notifications.
 
-### Quick Start
+### Download & Get Started
 
-#### Prerequisites
-
-- Rust (`stable-x86_64-pc-windows-msvc`) and MSVC Build Tools
-- Node.js 20+ and `pnpm`
-- Windows WebView2 Runtime
-
-#### Common Commands
-
-```powershell
-# Install dependencies
-pnpm install
-
-# Rust lints and tests
-cargo clippy --workspace --all-targets --offline -- -D warnings
-cargo test --workspace --offline
-
-# Frontend and Worker typecheck and unit tests
-pnpm typecheck
-pnpm test
-
-# Build frontend and desktop installers (.msi / NSIS .exe)
-pnpm build
-pnpm desktop:build
-
-# Verify iOS project and UniFFI bindings locally
-pnpm run ios:check:local
-
-# Run 1M-line JSONL cold-start and incremental tail benchmark
-cargo run --release --offline -p tokvane-collectors --example bench_million_lines
-```
-
-Build artifacts:
-- Executable: `target/release/tokvane-desktop.exe`
-- MSI installer: `target/release/bundle/msi/TokenVane_<version>_x64_en-US.msi`
-- NSIS installer: `target/release/bundle/nsis/TokenVane_<version>_x64-setup.exe`
-
-### Self-Hosted Cloud Sync (Cloudflare Worker)
-
-Deploy `services/sync-worker` to sync usage summaries across desktops and iOS:
-
-1. Log in to Cloudflare and configure your `SYNC_TOKEN` secret:
-   ```powershell
-   cd services/sync-worker
-   npx wrangler login
-   npx wrangler secret put SYNC_TOKEN
-   ```
-2. Deploy the Worker:
-   ```powershell
-   npx wrangler deploy
-   curl https://<your-worker-subdomain>.workers.dev/healthz
-   ```
-3. Open **Preferences -> Cloud Multi-Device Sync** on desktop, enter the Worker URL and `SYNC_TOKEN`, and optionally enable **End-to-End Encryption (E2EE)** with a passphrase. Pair the iOS app via QR code or pairing string.
-
-### Auto-Update & Release Signing
-
-- **CI & Release Workflows**: Pushing to `main` or opening a PR runs frontend, Sync Worker, and Rust checks via `.github/workflows/ci.yml`. Pushing a `v*` tag triggers `.github/workflows/release-desktop.yml` to build signed installers and generate the `latest.json` update manifest.
-- **Version Management**: Run `pnpm version:bump 0.x.y` to synchronize versions across all packages, then commit and push the `v0.x.y` tag.
-- **Custom Signing Keys**:
-  1. Generate a Minisign keypair with `pnpm tauri signer generate`.
-  2. Save the private key to GitHub Secrets as `TAURI_SIGNING_PRIVATE_KEY` (and optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`).
-  3. Set the public key in `apps/desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
+1. Download the Windows installer (`.msi` or `.exe`) from [GitHub Releases](https://github.com/asecond001/TokenVane/releases). Launch TokenVane to automatically detect supported local AI coding tools and start tracking.
+2. To sync usage across your desktops and phone, open **Preferences -> Cloud Sync** in the desktop app to set up your own Cloudflare Worker, then scan the QR code from the iOS app to pair.
