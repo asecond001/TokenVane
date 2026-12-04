@@ -4,33 +4,32 @@ use super::*;
 
 impl Storage {
     pub fn get_cursor(&self, source_path: &str) -> CoreResult<Option<IngestionCursor>> {
-        self.with_conn(|conn| {
-            conn.query_row(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT source_path, provider_id, file_identity, byte_offset, last_line_hash, updated_at_ms
                 FROM ingestion_cursors
                 WHERE source_path = ?1
                 "#,
-                params![source_path],
-                |row| {
-                    Ok(IngestionCursor {
-                        source_path: row.get(0)?,
-                        provider_id: row.get(1)?,
-                        file_identity: row.get(2)?,
-                        byte_offset: row.get::<_, i64>(3)?.max(0) as u64,
-                        last_line_hash: row.get(4)?,
-                        updated_at_ms: row.get(5)?,
-                    })
-                },
-            )
+            )?;
+            stmt.query_row(params![source_path], |row| {
+                Ok(IngestionCursor {
+                    source_path: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    file_identity: row.get(2)?,
+                    byte_offset: row.get::<_, i64>(3)?.max(0) as u64,
+                    last_line_hash: row.get(4)?,
+                    updated_at_ms: row.get(5)?,
+                })
+            })
             .optional()
             .map_err(CoreError::from)
         })
     }
 
     pub fn list_cursors(&self) -> CoreResult<Vec<IngestionCursor>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT source_path, provider_id, file_identity, byte_offset, last_line_hash, updated_at_ms
                 FROM ingestion_cursors
@@ -82,8 +81,16 @@ impl Storage {
     ) -> CoreResult<IngestOutcome> {
         self.with_conn_mut(|conn| {
             let now_ms = Utc::now().timestamp_millis();
-            let catalog = load_pricing_catalog(conn)?;
-            let local_dev = query_local_device(conn)?;
+            let catalog = if events.is_empty() {
+                Vec::new()
+            } else {
+                self.cached_pricing_catalog(conn)?
+            };
+            let local_dev_id = if events.iter().any(|e| e.device_id.is_empty()) {
+                Some(self.cached_local_device(conn)?.device_id)
+            } else {
+                None
+            };
 
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut inserted = 0usize;
@@ -148,7 +155,9 @@ impl Storage {
                     let mut ev = raw.clone();
                     ev.model_id = canonical_model_id(&ev.model_id);
                     if ev.device_id.is_empty() {
-                        ev.device_id = local_dev.device_id.clone();
+                        if let Some(ref dev_id) = local_dev_id {
+                            ev.device_id = dev_id.clone();
+                        }
                     }
                     if !is_valid_tps_sample(
                         ev.output_tokens + ev.reasoning_tokens,
@@ -346,9 +355,8 @@ impl Storage {
             }
 
             let mut rate_limit_providers: BTreeSet<String> = BTreeSet::new();
-            for obs in rate_limits {
-                rate_limit_providers.insert(obs.provider_id.clone());
-                tx.execute(
+            if !rate_limits.is_empty() {
+                let mut rl_stmt = tx.prepare_cached(
                     r#"
                     INSERT INTO observed_rate_limits
                         (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint)
@@ -362,7 +370,10 @@ impl Storage {
                         plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint)
                     WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
                     "#,
-                    params![
+                )?;
+                for obs in rate_limits {
+                    rate_limit_providers.insert(obs.provider_id.clone());
+                    rl_stmt.execute(params![
                         obs.provider_id,
                         obs.window_name,
                         obs.used_percent,
@@ -371,8 +382,8 @@ impl Storage {
                         obs.observed_at_ms,
                         obs.source,
                         obs.plan_hint,
-                    ],
-                )?;
+                    ])?;
+                }
             }
 
             if touched_providers.contains_key(provider_ids::ANTIGRAVITY) {
@@ -383,15 +394,17 @@ impl Storage {
                 sync_auto_subscription_for_provider_conn(&tx, &pid, now_ms)?;
             }
 
-            for provider_id in touched_providers.keys() {
-                tx.execute(
+            if !touched_providers.is_empty() {
+                let mut sync_stmt = tx.prepare_cached(
                     r#"
                     UPDATE provider_configs
                     SET last_sync_at_ms = ?2, last_error = NULL, updated_at_ms = ?2
                     WHERE provider_id = ?1
                     "#,
-                    params![provider_id, now_ms],
                 )?;
+                for provider_id in touched_providers.keys() {
+                    sync_stmt.execute(params![provider_id, now_ms])?;
+                }
             }
 
             tx.commit()?;
@@ -456,7 +469,7 @@ impl Storage {
 }
 
 pub(super) fn upsert_cursor_conn(conn: &Connection, cursor: &IngestionCursor) -> CoreResult<()> {
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         r#"
         INSERT INTO ingestion_cursors
             (source_path, provider_id, file_identity, byte_offset, last_line_hash, updated_at_ms)
@@ -468,15 +481,15 @@ pub(super) fn upsert_cursor_conn(conn: &Connection, cursor: &IngestionCursor) ->
             last_line_hash = excluded.last_line_hash,
             updated_at_ms = excluded.updated_at_ms
         "#,
-        params![
-            cursor.source_path,
-            cursor.provider_id,
-            cursor.file_identity,
-            cursor.byte_offset as i64,
-            cursor.last_line_hash,
-            cursor.updated_at_ms,
-        ],
     )?;
+    stmt.execute(params![
+        cursor.source_path,
+        cursor.provider_id,
+        cursor.file_identity,
+        cursor.byte_offset as i64,
+        cursor.last_line_hash,
+        cursor.updated_at_ms,
+    ])?;
     Ok(())
 }
 

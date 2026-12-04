@@ -248,6 +248,10 @@ pub trait ProviderLogParser: Send + Sync {
     fn provider_id(&self) -> &str;
     fn default_roots(&self) -> Vec<PathBuf>;
     fn matches_file(&self, path: &Path) -> bool;
+    /// Return `false` to skip descending into known non-log subdirectories during discovery.
+    fn should_descend_dir(&self, _dir: &Path) -> bool {
+        true
+    }
     fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext;
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult>;
     /// Optional post-batch deduplication (e.g. collapsing multiple streaming chunks for the same message ID).

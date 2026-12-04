@@ -1723,3 +1723,93 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
         .sum();
     assert_eq!(sum_allocated, alloc.period_fee_micro_usd);
 }
+
+#[test]
+fn query_active_sessions_idle_fast_path_and_active_accuracy() {
+    let storage = Storage::open_in_memory().expect("in-memory");
+    let dev_id = storage.local_device().expect("device").device_id;
+    let now_ms = 1_800_000_000_000i64;
+
+    // Historical event > 15m ago: active_sessions fast probe returns empty cleanly.
+    let stale_ev = NormalizedUsageEvent {
+        event_id: compute_event_id("claude_code", "sess-stale", "m1", now_ms - 3_600_000),
+        device_id: dev_id.clone(),
+        provider_id: "claude_code".to_string(),
+        session_id: "sess-stale".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "claude-sonnet-4-5".to_string(),
+        timestamp_ms: now_ms - 3_600_000,
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_500),
+        ttft_ms: None,
+        output_tps: Some(80.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(&[stale_ev], None, &[])
+        .expect("ingest stale");
+    let idle_tray = storage.query_tray_summary(now_ms, 480).expect("idle tray");
+    assert!(idle_tray.active_sessions.is_empty());
+    assert_eq!(idle_tray.latest_output_tps, Some(80.0));
+    assert!(idle_tray.live_model_speeds.is_empty());
+
+    // Add a live session with an earlier turn 2 hours ago + fresh turn 10s ago.
+    let active_early = NormalizedUsageEvent {
+        event_id: compute_event_id("codex", "sess-live", "m1", now_ms - 7_200_000),
+        device_id: dev_id.clone(),
+        provider_id: "codex".to_string(),
+        session_id: "sess-live".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "gpt-5.4".to_string(),
+        timestamp_ms: now_ms - 7_200_000,
+        input_tokens: 500,
+        output_tokens: 100,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(50.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    let active_recent = NormalizedUsageEvent {
+        event_id: compute_event_id("codex", "sess-live", "m2", now_ms - 10_000),
+        device_id: dev_id,
+        provider_id: "codex".to_string(),
+        session_id: "sess-live".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "gpt-5.4".to_string(),
+        timestamp_ms: now_ms - 10_000,
+        input_tokens: 1_500,
+        output_tokens: 300,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(2_000),
+        ttft_ms: None,
+        output_tps: Some(120.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(&[active_early, active_recent], None, &[])
+        .expect("ingest active");
+
+    let live_tray = storage.query_tray_summary(now_ms, 480).expect("live tray");
+    assert_eq!(live_tray.active_sessions.len(), 1);
+    let sess = &live_tray.active_sessions[0];
+    assert_eq!(sess.activity_state, "active");
+    assert_eq!(sess.request_count, 2);
+    assert_eq!(sess.total_tokens, 2_400);
+    assert_eq!(sess.started_at_ms, now_ms - 7_200_000);
+    assert_eq!(live_tray.live_model_speeds.len(), 1);
+}

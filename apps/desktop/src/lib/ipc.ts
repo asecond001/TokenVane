@@ -818,6 +818,30 @@ export async function onFloatingVisibilityChanged(
   });
 }
 
+/** Subscribe to the main window being shown / hidden / minimized (no-op outside Tauri). */
+export async function onMainVisibilityChanged(
+  handler: (visible: boolean) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<boolean>('main-visibility-changed', (event) => {
+    handler(event.payload === true);
+  });
+}
+
+/** Subscribe to the tray popup being shown / hidden (no-op outside Tauri). */
+export async function onTrayVisibilityChanged(
+  handler: (visible: boolean) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<boolean>('tray-visibility-changed', (event) => {
+    handler(event.payload === true);
+  });
+}
+
 /** Subscribe to one-click Worker provisioning progress (no-op outside Tauri). */
 export async function onCloudSyncProvisionProgress(
   handler: (step: CloudSyncProvisionStep) => void

@@ -2251,3 +2251,134 @@ fn schema_v16_migrates_to_v17_clearing_stale_cli_pauses_and_zero_resets() {
         .expect("gemini-5h exists");
     assert_eq!(gemini.resets_at_ms, Some(now_ms + 3_600_000));
 }
+
+#[test]
+fn schema_v18_creates_composite_session_index_and_skips_unneeded_window_sample_scans() {
+    use crate::domain::QuotaUnit;
+
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v18_perf.db");
+    let storage = Storage::open_file(&db_path).expect("open db");
+
+    storage
+        .with_read_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+            let idx_exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_provider_session_ts')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(idx_exists, "v18 composite session index must exist");
+            Ok(())
+        })
+        .expect("index verified");
+
+    let now_ms = 1_800_000_000_000i64;
+    let dev = storage.local_device().expect("device").device_id;
+    let ev = NormalizedUsageEvent {
+        event_id: compute_event_id("claude_code", "s-1", "m-1", now_ms - 10 * DAY_MS),
+        device_id: dev.clone(),
+        provider_id: "claude_code".to_string(),
+        session_id: "s-1".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "claude-sonnet-4-5".to_string(),
+        timestamp_ms: now_ms - 10 * DAY_MS,
+        input_tokens: 1_000,
+        output_tokens: 500,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(50.0),
+        estimated_cost_micro_usd: 100_000,
+        cache_saved_micro_usd: 0,
+    };
+    let ev_codex = NormalizedUsageEvent {
+        event_id: compute_event_id("codex", "s-2", "m-2", now_ms - 3 * DAY_MS),
+        device_id: dev,
+        provider_id: "codex".to_string(),
+        session_id: "s-2".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "gpt-5.4".to_string(),
+        timestamp_ms: now_ms - 3 * DAY_MS,
+        input_tokens: 1_000,
+        output_tokens: 500,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(50.0),
+        estimated_cost_micro_usd: 100_000,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(&[ev, ev_codex], None, &[])
+        .expect("ingest");
+
+    // Empty plans -> empty samples map without scanning usage_events.
+    storage
+        .with_read_conn(|conn| {
+            let empty = load_window_samples_map_for_plans(conn, &[], &[], now_ms)?;
+            assert!(empty.is_empty());
+
+            // Authoritative CLI observed snapshot -> 10-day-old sample is outside 1h burn window and skipped.
+            let plan = SubscriptionPlan {
+                plan_id: "claude_pro".to_string(),
+                provider_id: "claude_code".to_string(),
+                plan_name: "Claude Pro".to_string(),
+                enabled: true,
+                monthly_fee_micro_usd: 20_000_000,
+                windows: vec![SubscriptionWindowRule {
+                    window_id: "7d".to_string(),
+                    label: "7d 周额度".to_string(),
+                    duration_hours: 168,
+                    rolling: true,
+                    unit: QuotaUnit::MicroUsd,
+                    limit_value: 75_000_000,
+                    warning_percent: 80,
+                    critical_percent: 95,
+                }],
+                is_user_configured: true,
+                auto_source: None,
+                updated_at_ms: now_ms,
+            };
+            let obs = vec![ObservedRateLimitWindow {
+                provider_id: "claude_code".to_string(),
+                window_name: "7d".to_string(),
+                used_percent: 22.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: Some(now_ms + 3 * DAY_MS),
+                observed_at_ms: now_ms - 1_000,
+                source: Some("official_cli".to_string()),
+                plan_hint: None,
+            }];
+            let auth_samples = load_window_samples_map_for_plans(
+                conn,
+                std::slice::from_ref(&plan),
+                &obs,
+                now_ms,
+            )?;
+            assert!(!auth_samples.contains_key("claude_code"));
+            assert!(!auth_samples.contains_key("codex"));
+
+            // Without authoritative snapshot -> local estimation window loads codex 7d sample only.
+            let local_plan = SubscriptionPlan {
+                plan_id: "codex_plus".to_string(),
+                provider_id: "codex".to_string(),
+                plan_name: "Codex Plus".to_string(),
+                ..plan
+            };
+            let local_samples =
+                load_window_samples_map_for_plans(conn, &[local_plan], &[], now_ms)?;
+            assert_eq!(local_samples.get("codex").map(Vec::len), Some(1));
+            assert!(!local_samples.contains_key("claude_code"));
+            Ok(())
+        })
+        .expect("selective sample scan verified");
+}

@@ -223,7 +223,8 @@ pub(super) fn query_period_totals(
     // Align lower bound down to hour bucket boundary so exact hour-bucketed rollups match event windows.
     let aligned_start = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
     let bound = bound_range_params(aligned_start, end_ms, &scope.params);
-    conn.query_row(&sql, params_from_iter(bound), |row| {
+    let mut stmt = conn.prepare_cached(&sql)?;
+    stmt.query_row(params_from_iter(bound), |row| {
         Ok(PeriodTotals {
             requests: row.get(0)?,
             observable_steps: row.get(1)?,
@@ -240,6 +241,66 @@ pub(super) fn query_period_totals(
         })
     })
     .map_err(CoreError::from)
+}
+
+pub(super) fn query_period_totals_by_provider(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    provider: Option<&str>,
+    device_id: Option<&str>,
+) -> CoreResult<HashMap<String, PeriodTotals>> {
+    let scope = build_scope_clause(2, provider, device_id);
+    let sql = format!(
+        r#"
+        SELECT
+            LOWER(provider_id),
+            COALESCE(SUM(request_count), 0),
+            COALESCE(SUM(observable_step_count), 0),
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(estimated_cost_micro_usd), 0),
+            COALESCE(SUM(cache_saved_micro_usd), 0),
+            COALESCE(SUM(tps_sample_count), 0),
+            COALESCE(SUM(tps_sum), 0.0),
+            COALESCE(MAX(max_output_tps), 0.0)
+        FROM usage_hourly_rollups
+        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
+        GROUP BY LOWER(provider_id)
+        "#,
+        where_and = scope.sql_and
+    );
+    let aligned_start = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let bound = bound_range_params(aligned_start, end_ms, &scope.params);
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(params_from_iter(bound), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            PeriodTotals {
+                requests: row.get(1)?,
+                observable_steps: row.get(2)?,
+                input: row.get(3)?,
+                output: row.get(4)?,
+                cache_read: row.get(5)?,
+                cache_write: row.get(6)?,
+                reasoning: row.get(7)?,
+                cost_micro_usd: row.get(8)?,
+                cache_saved_micro_usd: row.get(9)?,
+                tps_count: row.get(10)?,
+                tps_sum: row.get(11)?,
+                max_tps: row.get(12)?,
+            },
+        ))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (pid_lower, totals) = row?;
+        out.insert(pid_lower, totals);
+    }
+    Ok(out)
 }
 
 pub(super) fn resolve_effective_window(

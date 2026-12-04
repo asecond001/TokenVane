@@ -104,7 +104,7 @@ impl RollupDelta {
 ///
 /// WAL mode lets these readers run concurrently with the single writer, so heavy
 /// analytics queries never queue behind ingestion batches.
-const READ_POOL_SIZE: usize = 3;
+const READ_POOL_SIZE: usize = 2;
 
 /// Thread-safe SQLite repository backing all core domain operations.
 ///
@@ -119,6 +119,8 @@ pub struct Storage {
     readers: Arc<Vec<Mutex<Connection>>>,
     next_reader: Arc<AtomicUsize>,
     event_count: Arc<Mutex<EventCountCache>>,
+    pricing_cache: Arc<Mutex<Option<Vec<ModelPricingEntry>>>>,
+    local_device_cache: Arc<Mutex<Option<DeviceRecord>>>,
 }
 
 /// Cached `usage_events` row count; `epoch` bumps on every committed insert batch.
@@ -155,6 +157,8 @@ impl Storage {
                     | OpenFlags::SQLITE_OPEN_URI,
             )?;
             reader.pragma_update(None, "busy_timeout", 5000i64)?;
+            reader.pragma_update(None, "temp_store", "MEMORY")?;
+            reader.pragma_update(None, "cache_size", -2000i64)?;
             readers.push(Mutex::new(reader));
         }
 
@@ -163,6 +167,8 @@ impl Storage {
             readers: Arc::new(readers),
             next_reader: Arc::new(AtomicUsize::new(0)),
             event_count: Arc::new(Mutex::new(EventCountCache::default())),
+            pricing_cache: Arc::new(Mutex::new(None)),
+            local_device_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -176,6 +182,8 @@ impl Storage {
             readers: Arc::new(Vec::new()),
             next_reader: Arc::new(AtomicUsize::new(0)),
             event_count: Arc::new(Mutex::new(EventCountCache::default())),
+            pricing_cache: Arc::new(Mutex::new(None)),
+            local_device_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -227,7 +235,57 @@ impl Storage {
     }
 
     pub fn local_device(&self) -> CoreResult<DeviceRecord> {
-        self.with_conn(query_local_device)
+        if let Ok(guard) = self.local_device_cache.lock() {
+            if let Some(dev) = guard.as_ref() {
+                return Ok(dev.clone());
+            }
+        }
+        let dev = self.with_read_conn(query_local_device)?;
+        if let Ok(mut guard) = self.local_device_cache.lock() {
+            *guard = Some(dev.clone());
+        }
+        Ok(dev)
+    }
+
+    pub(crate) fn cached_local_device(&self, conn: &Connection) -> CoreResult<DeviceRecord> {
+        if let Ok(guard) = self.local_device_cache.lock() {
+            if let Some(dev) = guard.as_ref() {
+                return Ok(dev.clone());
+            }
+        }
+        let dev = query_local_device(conn)?;
+        if let Ok(mut guard) = self.local_device_cache.lock() {
+            *guard = Some(dev.clone());
+        }
+        Ok(dev)
+    }
+
+    pub(crate) fn invalidate_local_device_cache(&self) {
+        if let Ok(mut guard) = self.local_device_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    pub(crate) fn cached_pricing_catalog(
+        &self,
+        conn: &Connection,
+    ) -> CoreResult<Vec<ModelPricingEntry>> {
+        if let Ok(guard) = self.pricing_cache.lock() {
+            if let Some(cat) = guard.as_ref() {
+                return Ok(cat.clone());
+            }
+        }
+        let catalog = load_pricing_catalog(conn)?;
+        if let Ok(mut guard) = self.pricing_cache.lock() {
+            *guard = Some(catalog.clone());
+        }
+        Ok(catalog)
+    }
+
+    pub(crate) fn invalidate_pricing_cache(&self) {
+        if let Ok(mut guard) = self.pricing_cache.lock() {
+            *guard = None;
+        }
     }
 }
 
@@ -238,6 +296,8 @@ pub(crate) fn configure_connection(conn: &Connection, enable_wal: bool) -> CoreR
     }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "cache_size", -2000i64)?;
     Ok(())
 }
 

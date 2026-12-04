@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokvane_collectors::quota_refresh::{
     activity_refresh_kind, ActivityRefreshThrottle, QuotaRefreshKind,
 };
@@ -97,6 +98,7 @@ impl AppState {
         let activity_shutdown_rx = tx.subscribe();
         let (activity_tx, activity_rx) = mpsc::unbounded_channel::<Vec<String>>();
         let quota_throttle = Arc::new(Mutex::new(ActivityRefreshThrottle::new()));
+        let quota_finish_notify = Arc::new(Notify::new());
         let watcher_app = app_handle.clone();
         let coord = self.coordinator.clone();
         let sync_for_watcher = self.sync_client.clone();
@@ -120,6 +122,7 @@ impl AppState {
             app_handle.clone(),
             self.sync_client.clone(),
             Arc::clone(&quota_throttle),
+            Arc::clone(&quota_finish_notify),
             activity_rx,
             activity_shutdown_rx,
         ));
@@ -137,6 +140,7 @@ impl AppState {
         let quota_app = app_handle.clone();
         let quota_sync = self.sync_client.clone();
         let periodic_throttle = Arc::clone(&quota_throttle);
+        let periodic_finish_notify = Arc::clone(&quota_finish_notify);
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(4)) => {}
@@ -151,6 +155,7 @@ impl AppState {
                 &quota_app,
                 &quota_sync,
                 &periodic_throttle,
+                &periodic_finish_notify,
             )
             .await;
 
@@ -167,6 +172,7 @@ impl AppState {
                             &quota_app,
                             &quota_sync,
                             &periodic_throttle,
+                            &periodic_finish_notify,
                         )
                         .await;
                     }
@@ -331,6 +337,7 @@ async fn poll_configured_provider_apis(
     app: &AppHandle,
     sync_client: &SyncClientHandle,
     throttle: &Arc<Mutex<ActivityRefreshThrottle>>,
+    finish_notify: &Arc<Notify>,
 ) {
     let allow_background_cli = storage
         .get_preferences()
@@ -381,6 +388,7 @@ async fn poll_configured_provider_apis(
         if let Ok(mut guard) = throttle.lock() {
             guard.finish(&cfg.provider_id);
         }
+        finish_notify.notify_one();
     }
 
     if any_updated {
@@ -392,8 +400,20 @@ async fn poll_configured_provider_apis(
 }
 
 /// Whether the provider's official quota CLI (`agy`, `claude`) is installed locally.
+/// Cached for 5 minutes to avoid scanning `PATH` on every activity burst.
 fn official_cli_installed(provider_id: &str) -> bool {
-    match provider_id {
+    const CLI_PROBE_TTL: Duration = Duration::from_secs(300);
+    static CLI_CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+    let cache = CLI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((checked_at, installed)) = guard.get(provider_id) {
+            if checked_at.elapsed() < CLI_PROBE_TTL {
+                return *installed;
+            }
+        }
+    }
+
+    let installed = match provider_id {
         provider_ids::ANTIGRAVITY => {
             tokvane_collectors::providers::antigravity::resolve_agy_cli_binary().is_some()
         }
@@ -401,7 +421,12 @@ fn official_cli_installed(provider_id: &str) -> bool {
             tokvane_collectors::providers::claude_cli::resolve_claude_cli_binary().is_some()
         }
         _ => false,
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(provider_id.to_string(), (Instant::now(), installed));
     }
+    installed
 }
 
 fn background_cli_quota_eligible(
@@ -478,24 +503,25 @@ fn activity_refresh_eligible(storage: &Storage, provider_id: &str) -> bool {
 /// Refresh official quota shortly after a provider shows new local activity (at most once per
 /// 60s for API-key providers or 5 minutes for opt-in CLI probes, with one trailing refresh after
 /// a burst), so quota bars track live usage instead of waiting for the 5-minute poll.
+/// Uses dynamic wait calculation (`next_due_wait_ms`) so idle periods trigger zero wakeups.
+#[allow(clippy::too_many_arguments)]
 async fn run_activity_quota_refresher(
     storage: Storage,
     credentials: Arc<dyn CredentialManager>,
     app: AppHandle,
     sync_client: SyncClientHandle,
     throttle: Arc<Mutex<ActivityRefreshThrottle>>,
+    finish_notify: Arc<Notify>,
     mut activity_rx: mpsc::UnboundedReceiver<Vec<String>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut tick = tokio::time::interval(Duration::from_secs(5));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     let start_refresh = |provider_id: String| {
         let storage = storage.clone();
         let credentials = Arc::clone(&credentials);
         let app = app.clone();
         let sync_client = sync_client.clone();
         let throttle = Arc::clone(&throttle);
+        let finish_notify = Arc::clone(&finish_notify);
         tauri::async_runtime::spawn(async move {
             let outcome_res = match activity_refresh_kind(&provider_id) {
                 Some(QuotaRefreshKind::OfficialCli) => {
@@ -537,10 +563,27 @@ async fn run_activity_quota_refresher(
             if let Ok(mut guard) = throttle.lock() {
                 guard.finish(&provider_id);
             }
+            finish_notify.notify_one();
         });
     };
 
     loop {
+        let next_wait_ms = {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            throttle
+                .lock()
+                .ok()
+                .and_then(|guard| guard.next_due_wait_ms(now_ms))
+        };
+
+        let due_sleep = async {
+            if let Some(ms) = next_wait_ms {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
         tokio::select! {
             msg = activity_rx.recv() => {
                 let Some(provider_ids) = msg else {
@@ -560,7 +603,7 @@ async fn run_activity_quota_refresher(
                     }
                 }
             }
-            _ = tick.tick() => {
+            _ = due_sleep => {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let due = throttle
                     .lock()
@@ -573,6 +616,9 @@ async fn run_activity_quota_refresher(
                         guard.finish(&provider_id);
                     }
                 }
+            }
+            _ = finish_notify.notified() => {
+                // Re-evaluate `next_due_wait_ms` immediately when an in-flight refresh completes.
             }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {

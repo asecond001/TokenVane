@@ -12,8 +12,8 @@ import type { Query, QueryClient } from '@tanstack/react-query';
 /** Slow clock tick for time-dependent aggregates on the main workspace. */
 export const CLOCK_REFRESH_MS = 60_000;
 
-/** Faster clock tick for the always-on floating monitor's live speed readout. */
-export const LIVE_CLOCK_REFRESH_MS = 5_000;
+/** Fallback clock tick for the always-on floating monitor (live changes arrive via events). */
+export const LIVE_CLOCK_REFRESH_MS = 30_000;
 
 /** Minimum spacing between two event-driven refetch waves. */
 export const USAGE_REFRESH_THROTTLE_MS = 1_500;
@@ -34,12 +34,15 @@ export function isUsageDerivedQuery(query: Pick<Query, 'queryKey'>): boolean {
 export interface UsageRefresher {
   /** Request a refetch of usage-derived queries (throttled, deferred while hidden). */
   schedule: () => void;
+  /** Flush any deferred refetch once the hosting native window becomes visible again. */
+  notifyVisible: () => void;
   dispose: () => void;
 }
 
 interface RefresherOptions {
   throttleMs?: number;
   now?: () => number;
+  isHidden?: () => boolean;
 }
 
 /**
@@ -49,14 +52,21 @@ interface RefresherOptions {
  */
 export function createUsageRefresher(
   queryClient: QueryClient,
-  { throttleMs = USAGE_REFRESH_THROTTLE_MS, now = () => Date.now() }: RefresherOptions = {}
+  {
+    throttleMs = USAGE_REFRESH_THROTTLE_MS,
+    now = () => Date.now(),
+    isHidden: customIsHidden,
+  }: RefresherOptions = {}
 ): UsageRefresher {
   let lastRunAt = Number.NEGATIVE_INFINITY;
   let trailingTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingWhileHidden = false;
   let disposed = false;
 
-  const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  const isHidden = () =>
+    customIsHidden
+      ? customIsHidden()
+      : typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
   const run = () => {
     if (disposed) return;
@@ -80,11 +90,16 @@ export function createUsageRefresher(
     }
   };
 
-  const onVisibilityChange = () => {
+  const notifyVisible = () => {
+    if (disposed) return;
     if (!isHidden() && pendingWhileHidden) {
       pendingWhileHidden = false;
       schedule();
     }
+  };
+
+  const onVisibilityChange = () => {
+    notifyVisible();
   };
 
   if (typeof document !== 'undefined') {
@@ -93,6 +108,7 @@ export function createUsageRefresher(
 
   return {
     schedule,
+    notifyVisible,
     dispose: () => {
       disposed = true;
       if (trailingTimer !== null) clearTimeout(trailingTimer);

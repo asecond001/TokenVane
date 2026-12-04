@@ -4,8 +4,8 @@ use super::*;
 
 impl Storage {
     pub fn list_provider_configs(&self) -> CoreResult<Vec<ProviderConfig>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT provider_id, enabled, collection_mode, custom_log_paths_json,
                        has_credential, last_sync_at_ms, last_error, updated_at_ms
@@ -92,7 +92,7 @@ impl Storage {
     }
 
     pub fn get_cli_auth_paused_reason(&self, provider_id: &str) -> CoreResult<Option<String>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let raw: Option<Option<String>> = conn
                 .query_row(
                     "SELECT cli_auth_paused_reason FROM provider_configs WHERE provider_id = ?1",
@@ -172,8 +172,8 @@ impl Storage {
     }
 
     pub fn list_provider_balances(&self) -> CoreResult<Vec<ProviderBalanceSnapshot>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT provider_id, currency, total_balance_micro, granted_balance_micro,
                        topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
@@ -206,7 +206,7 @@ impl Storage {
         &self,
         provider_id: &str,
     ) -> CoreResult<Option<ProviderBalanceSnapshot>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row(
                 r#"
                 SELECT provider_id, currency, total_balance_micro, granted_balance_micro,
@@ -336,8 +336,8 @@ impl Storage {
     }
 
     pub fn list_custom_provider_rules(&self) -> CoreResult<Vec<CustomProviderRule>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT rule_id, display_name, enabled, protocol_kind, log_roots_json, mapping_spec_json, updated_at_ms
                 FROM custom_provider_rules

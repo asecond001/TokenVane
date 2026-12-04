@@ -490,7 +490,7 @@ pub(super) fn run_trend_query(
     end_ms: i64,
     extra_params: &[Value],
 ) -> CoreResult<Vec<RawTrendRow>> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare_cached(sql)?;
     let bound = bound_range_params(start_ms, end_ms, extra_params);
     let rows = stmt.query_map(params_from_iter(bound), |row| {
         Ok(RawTrendRow {

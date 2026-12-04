@@ -67,4 +67,21 @@ describe('liveRefresh', () => {
     vi.advanceTimersByTime(5_000);
     expect(invalidate).toHaveBeenCalledTimes(1);
   });
+
+  it('respects custom isHidden predicate and flushes on notifyVisible', () => {
+    let hidden = true;
+    const refresher = createUsageRefresher(queryClient, {
+      throttleMs: 1_000,
+      isHidden: () => hidden,
+    });
+    refresher.schedule();
+    refresher.schedule();
+    vi.advanceTimersByTime(10_000);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    hidden = false;
+    refresher.notifyVisible();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    refresher.dispose();
+  });
 });

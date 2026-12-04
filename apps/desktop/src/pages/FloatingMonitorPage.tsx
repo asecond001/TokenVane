@@ -121,26 +121,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     };
   }, []);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const syncSize = () => {
-      const w = rootRef.current?.clientWidth || window.innerWidth || 304;
-      const h = rootRef.current?.clientHeight || window.innerHeight || 248;
-      setViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
-    };
-    syncSize();
-    window.addEventListener('resize', syncSize);
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && rootRef.current) {
-      observer = new ResizeObserver(() => syncSize());
-      observer.observe(rootRef.current);
-    }
-    return () => {
-      window.removeEventListener('resize', syncSize);
-      observer?.disconnect();
-    };
-  }, []);
-
   // The window is pre-created hidden at startup; only poll while it is on screen.
   // Outside Tauri (browser preview / tests) it is always considered visible.
   const [onScreen, setOnScreen] = useState(() => !isTauriRuntime());
@@ -165,6 +145,26 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
       unlisten?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !onScreen) return;
+    const syncSize = () => {
+      const w = rootRef.current?.clientWidth || window.innerWidth || 304;
+      const h = rootRef.current?.clientHeight || window.innerHeight || 248;
+      setViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    syncSize();
+    window.addEventListener('resize', syncSize);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && rootRef.current) {
+      observer = new ResizeObserver(() => syncSize());
+      observer.observe(rootRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', syncSize);
+      observer?.disconnect();
+    };
+  }, [onScreen]);
 
   const { data: prefs } = useQuery({
     queryKey: ['preferences'],
@@ -271,6 +271,10 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
 
   const subWindows = useMemo(() => flattenSubscriptionWindows(summary), [summary]);
 
+  if (!onScreen) {
+    return null;
+  }
+
   const isLight = resolvedTheme === 'light';
   const alpha = floatingConfig.opacity;
   const lowAlpha = Math.max(0.5, alpha - 0.1);
@@ -301,8 +305,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
         className="h-screen w-screen flex items-center justify-between gap-2 px-3.5 select-none overflow-visible rounded-full"
         style={{
           backgroundImage: surfaceGradient,
-          backdropFilter: 'blur(24px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(24px) saturate(180%)',
           color: 'var(--text-primary)',
           border: `1px solid ${borderColor}`,
           boxShadow: specularRim,
@@ -589,8 +591,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
       className={`relative h-screen w-screen flex flex-col ${isShort || isNarrow ? 'p-2.5' : 'p-3'} select-none overflow-hidden rounded-2xl`}
       style={{
         backgroundImage: surfaceGradient,
-        backdropFilter: 'blur(24px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
         color: 'var(--text-primary)',
         border: `1px solid ${borderColor}`,
         boxShadow: specularRim,

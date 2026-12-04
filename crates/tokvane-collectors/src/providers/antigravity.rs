@@ -1,8 +1,8 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use serde_json::Value;
@@ -186,19 +186,39 @@ fn parse_settings_json_for_plan_hint(path: &Path) -> Option<String> {
 }
 
 /// Read-only inspection of documented public Antigravity `settings.json` files in `~/.gemini/`.
+/// Cached for 60s to avoid re-reading `settings.json` on every conversation init.
 pub fn detect_explicit_tier_from_local_settings() -> Option<String> {
-    let home = user_home_dir()?;
-    let gemini_dir = home.join(".gemini");
-    for candidate in [
-        gemini_dir.join("antigravity-cli").join("settings.json"),
-        gemini_dir.join("antigravity").join("settings.json"),
-        gemini_dir.join("settings.json"),
-    ] {
-        if let Some(hint) = parse_settings_json_for_plan_hint(&candidate) {
-            return Some(hint);
+    type CachedTierEntry = Option<(Instant, Option<String>)>;
+    const TTL: Duration = Duration::from_secs(60);
+    static CACHE: OnceLock<Mutex<CachedTierEntry>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((cached_at, ref val)) = *guard {
+            if cached_at.elapsed() < TTL {
+                return val.clone();
+            }
         }
     }
-    None
+
+    let detected = (|| {
+        let home = user_home_dir()?;
+        let gemini_dir = home.join(".gemini");
+        for candidate in [
+            gemini_dir.join("antigravity-cli").join("settings.json"),
+            gemini_dir.join("antigravity").join("settings.json"),
+            gemini_dir.join("settings.json"),
+        ] {
+            if let Some(hint) = parse_settings_json_for_plan_hint(&candidate) {
+                return Some(hint);
+            }
+        }
+        None
+    })();
+
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), detected.clone()));
+    }
+    detected
 }
 
 /// Inspect documented public Antigravity `settings.json` locations read-only for subscription tier hints.
@@ -989,57 +1009,69 @@ fn scan_initial_antigravity_metadata(path: &Path) -> InitialAntigravityMetadata 
     let mut meta = InitialAntigravityMetadata::default();
 
     while reader.read_line(&mut line).ok().is_some_and(|n| n > 0) {
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-            let ts_ms = parse_timestamp_ms(val.get("created_at").or_else(|| val.get("timestamp")))
-                .unwrap_or(0);
-            let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let step_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let trimmed = line.trim();
+        let may_carry_meta = !trimmed.is_empty()
+            && (trimmed.contains("\"title\"")
+                || trimmed.contains("\"conversation_title\"")
+                || trimmed.contains("USER_INPUT")
+                || trimmed.contains("USER_EXPLICIT")
+                || trimmed.contains("Model Selection")
+                || trimmed.contains("\"model\"")
+                || trimmed.contains("\"model_id\""));
+        if may_carry_meta {
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                let ts_ms = parse_timestamp_ms(val.get("created_at").or_else(|| val.get("timestamp")))
+                    .unwrap_or(0);
+                let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                let step_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-            if let Some(title) = val
-                .get("title")
-                .or_else(|| val.get("conversation_title"))
-                .and_then(|v| v.as_str())
-                .and_then(sanitize_session_title)
-            {
-                meta.initial_title = Some((title, "explicit".to_string(), ts_ms));
-            } else if meta.initial_title.is_none()
-                && !source.eq_ignore_ascii_case("SYSTEM")
-                && (step_type.eq_ignore_ascii_case("USER_INPUT")
-                    || source.eq_ignore_ascii_case("USER_EXPLICIT"))
-            {
-                if let Some(user_req) = val
-                    .get("content")
+                if let Some(title) = val
+                    .get("title")
+                    .or_else(|| val.get("conversation_title"))
                     .and_then(|v| v.as_str())
-                    .and_then(extract_antigravity_user_request)
                     .and_then(sanitize_session_title)
                 {
-                    meta.initial_title = Some((user_req, "user_prompt".to_string(), ts_ms));
-                }
-            }
-
-            if !source.eq_ignore_ascii_case("SYSTEM")
-                && step_type.eq_ignore_ascii_case("USER_INPUT")
-            {
-                if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
-                    if content.contains(SETTINGS_CHANGE_OPEN) && content.contains("Model Selection")
+                    meta.initial_title = Some((title, "explicit".to_string(), ts_ms));
+                } else if meta.initial_title.is_none()
+                    && !source.eq_ignore_ascii_case("SYSTEM")
+                    && (step_type.eq_ignore_ascii_case("USER_INPUT")
+                        || source.eq_ignore_ascii_case("USER_EXPLICIT"))
+                {
+                    if let Some(user_req) = val
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .and_then(extract_antigravity_user_request)
+                        .and_then(sanitize_session_title)
                     {
-                        if let Some(model) = extract_model_selection_from_content(content) {
-                            if let Some(h) = infer_antigravity_tier_from_model_name(&model) {
-                                meta.model_tier_hint = Some(h);
+                        meta.initial_title = Some((user_req, "user_prompt".to_string(), ts_ms));
+                    }
+                }
+
+                if !source.eq_ignore_ascii_case("SYSTEM")
+                    && step_type.eq_ignore_ascii_case("USER_INPUT")
+                {
+                    if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
+                        if content.contains(SETTINGS_CHANGE_OPEN)
+                            && content.contains("Model Selection")
+                        {
+                            if let Some(model) = extract_model_selection_from_content(content) {
+                                if let Some(h) = infer_antigravity_tier_from_model_name(&model) {
+                                    meta.model_tier_hint = Some(h);
+                                }
+                                meta.active_model = Some(model);
                             }
-                            meta.active_model = Some(model);
                         }
                     }
                 }
-            }
 
-            if meta.model_tier_hint.is_none() {
-                if let Some(explicit_m) = val
-                    .get("model")
-                    .or_else(|| val.get("model_id"))
-                    .and_then(|v| v.as_str())
-                {
-                    meta.model_tier_hint = infer_antigravity_tier_from_model_name(explicit_m);
+                if meta.model_tier_hint.is_none() {
+                    if let Some(explicit_m) = val
+                        .get("model")
+                        .or_else(|| val.get("model_id"))
+                        .and_then(|v| v.as_str())
+                    {
+                        meta.model_tier_hint = infer_antigravity_tier_from_model_name(explicit_m);
+                    }
                 }
             }
         }
@@ -1086,6 +1118,16 @@ impl ProviderLogParser for AntigravityParser {
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("logs"));
         parent_is_logs
+    }
+
+    fn should_descend_dir(&self, dir: &Path) -> bool {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            return true;
+        };
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "steps" | "browser_sandbox" | "scratch" | "node_modules" | ".git" | "target"
+        )
     }
 
     fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext {

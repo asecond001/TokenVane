@@ -307,6 +307,7 @@ impl Storage {
                 )?;
                 Ok(())
             })?;
+            storage.invalidate_local_device_cache();
         }
         Ok(storage)
     }
@@ -694,6 +695,9 @@ impl Storage {
             )?;
             Ok(())
         });
+        if updated_display_name.is_some() {
+            self.invalidate_local_device_cache();
+        }
         self.get_preferences()
     }
 

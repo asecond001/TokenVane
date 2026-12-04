@@ -14,9 +14,9 @@ use crate::domain::{
 use crate::error::{CoreError, CoreResult};
 use crate::pricing::resolve_pricing;
 use crate::storage::repository::{
-    load_observed_rate_limits, load_preferences, load_pricing_catalog,
-    load_subscription_catalog_templates, load_subscription_plans, load_window_samples_map, DAY_MS,
-    HOUR_MS,
+    load_observed_rate_limits, load_preferences,
+    load_subscription_catalog_templates, load_subscription_plans, load_window_samples_map,
+    load_window_samples_map_for_plans, DAY_MS, HOUR_MS,
 };
 use crate::storage::Storage;
 use crate::subscription::{

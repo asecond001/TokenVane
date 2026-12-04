@@ -28,9 +28,6 @@ impl Storage {
                     )
                 };
 
-            let fallback_latest =
-                query_latest_tps_with_model(conn, eff_start_ms, eff_end_ms, provider, device_id)?;
-
             // Choose hourly series when range <= 48 hours, otherwise daily series
             let use_hourly = span <= 48 * HOUR_MS;
             let (table_name, bucket_size, series_granularity) = if use_hourly {
@@ -58,7 +55,7 @@ impl Storage {
             );
 
             let mut series = Vec::new();
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(params_from_iter(series_bound.clone()), |row| {
                 Ok(TimeBucketPoint {
                     bucket_start_ms: row.get(0)?,
@@ -130,7 +127,7 @@ impl Storage {
 
             let mut prov_buckets: BTreeMap<String, BTreeMap<i64, (i64, i64, i64)>> =
                 BTreeMap::new();
-            let mut prov_stmt = conn.prepare(&prov_series_sql)?;
+            let mut prov_stmt = conn.prepare_cached(&prov_series_sql)?;
             let prov_rows_iter = prov_stmt.query_map(params_from_iter(series_bound), |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -232,11 +229,28 @@ impl Storage {
 
             let plans = load_subscription_plans(conn)?;
             let observed = load_observed_rate_limits(conn)?;
-            let samples_map = load_window_samples_map(conn, now_ms)?;
+            let active_plans: Vec<SubscriptionPlan> = plans
+                .iter()
+                .filter(|p| {
+                    p.enabled
+                        && p.is_user_configured
+                        && provider.is_none_or(|filter_pid| p.provider_id.eq_ignore_ascii_case(filter_pid))
+                })
+                .cloned()
+                .collect();
+            let samples_map =
+                load_window_samples_map_for_plans(conn, &active_plans, &observed, now_ms)?;
+
+            let period_by_provider =
+                query_period_totals_by_provider(conn, eff_start_ms, eff_end_ms, provider, device_id)?;
+            let today_by_provider =
+                query_period_totals_by_provider(conn, today_start_ms, now_ms, provider, device_id)?;
+            let month_by_provider =
+                query_period_totals_by_provider(conn, month_start_ms, now_ms, provider, device_id)?;
 
             let mut prov_rows = Vec::new();
             let mut seen_providers: HashSet<String> = HashSet::new();
-            let mut cfg_stmt = conn.prepare(
+            let mut cfg_stmt = conn.prepare_cached(
                 "SELECT provider_id, enabled, last_sync_at_ms, last_error FROM provider_configs ORDER BY provider_id ASC",
             )?;
             let cfg_rows = cfg_stmt.query_map([], |r| {
@@ -257,7 +271,7 @@ impl Storage {
 
             // Include any custom or dynamically synced providers present in rollups.
             let mut extra_stmt =
-                conn.prepare("SELECT DISTINCT provider_id FROM usage_hourly_rollups ORDER BY provider_id ASC")?;
+                conn.prepare_cached("SELECT DISTINCT provider_id FROM usage_hourly_rollups ORDER BY provider_id ASC")?;
             let extra_rows = extra_stmt.query_map([], |r| r.get::<_, String>(0))?;
             for extra in extra_rows {
                 let pid = extra?;
@@ -272,12 +286,10 @@ impl Storage {
                         continue;
                     }
                 }
-                let period_t =
-                    query_period_totals(conn, eff_start_ms, eff_end_ms, Some(&pid), device_id)?;
-                let today_t =
-                    query_period_totals(conn, today_start_ms, now_ms, Some(&pid), device_id)?;
-                let month_t =
-                    query_period_totals(conn, month_start_ms, now_ms, Some(&pid), device_id)?;
+                let pid_lower = pid.to_ascii_lowercase();
+                let period_t = period_by_provider.get(&pid_lower);
+                let today_t = today_by_provider.get(&pid_lower);
+                let month_t = month_by_provider.get(&pid_lower);
 
                 let active_plan = plans.iter().find(|p| {
                     p.enabled && p.is_user_configured && p.provider_id.eq_ignore_ascii_case(&pid)
@@ -303,14 +315,14 @@ impl Storage {
                 prov_rows.push(ProviderSummaryRow {
                     provider_id: pid,
                     enabled,
-                    period_tokens: period_t.total_tokens(),
-                    period_cost_micro_usd: period_t.cost_micro_usd,
-                    today_tokens: today_t.total_tokens(),
-                    today_cost_micro_usd: today_t.cost_micro_usd,
-                    month_tokens: month_t.total_tokens(),
-                    month_cost_micro_usd: month_t.cost_micro_usd,
-                    cache_hit_ratio: period_t.cache_hit_ratio(),
-                    observable_steps: period_t.observable_steps,
+                    period_tokens: period_t.map_or(0, |t| t.total_tokens()),
+                    period_cost_micro_usd: period_t.map_or(0, |t| t.cost_micro_usd),
+                    today_tokens: today_t.map_or(0, |t| t.total_tokens()),
+                    today_cost_micro_usd: today_t.map_or(0, |t| t.cost_micro_usd),
+                    month_tokens: month_t.map_or(0, |t| t.total_tokens()),
+                    month_cost_micro_usd: month_t.map_or(0, |t| t.cost_micro_usd),
+                    cache_hit_ratio: period_t.map_or(0.0, |t| t.cache_hit_ratio()),
+                    observable_steps: period_t.map_or(0, |t| t.observable_steps),
                     active_window_label,
                     active_window_used_percent,
                     last_sync_at_ms,
@@ -332,23 +344,46 @@ impl Storage {
             )?;
             let active_sessions =
                 query_active_sessions(conn, now_ms, provider, device_id, 8)?;
-            let has_raw_events: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
-                [],
-                |r| r.get(0),
-            )?;
-            let (latest_output_tps, live_model_speeds) = if active_sessions.is_empty() && !has_raw_events {
-                let rollup_live =
-                    query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?;
-                if !rollup_live.is_empty() {
-                    let primary = rollup_live.iter().map(|s| s.output_tps).sum::<f64>()
-                        / rollup_live.len() as f64;
-                    (Some(primary), rollup_live)
-                } else {
-                    (fallback_latest.map(|(tps, _, _)| tps), Vec::new())
-                }
+            let has_live_active_tps = active_sessions.iter().any(|s| {
+                s.activity_state == "active"
+                    && s.latest_output_tps
+                        .is_some_and(|v| v.is_finite() && v > 0.0)
+            });
+            let (latest_output_tps, live_model_speeds) = if has_live_active_tps {
+                compute_live_model_speeds_and_tps(&active_sessions, None)
             } else {
-                compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
+                let has_raw_events: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if active_sessions.is_empty() && !has_raw_events {
+                    let rollup_live =
+                        query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?;
+                    if !rollup_live.is_empty() {
+                        let primary = rollup_live.iter().map(|s| s.output_tps).sum::<f64>()
+                            / rollup_live.len() as f64;
+                        (Some(primary), rollup_live)
+                    } else {
+                        let fallback_latest = query_latest_tps_with_model(
+                            conn,
+                            eff_start_ms,
+                            eff_end_ms,
+                            provider,
+                            device_id,
+                        )?;
+                        (fallback_latest.map(|(tps, _, _)| tps), Vec::new())
+                    }
+                } else {
+                    let fallback_latest = query_latest_tps_with_model(
+                        conn,
+                        eff_start_ms,
+                        eff_end_ms,
+                        provider,
+                        device_id,
+                    )?;
+                    compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
+                }
             };
 
             Ok(OverviewReport {
@@ -388,8 +423,6 @@ impl Storage {
         self.with_read_conn(|conn| {
             let (today_start_ms, _) = local_day_bounds_ms(now_ms, tz_offset_minutes);
             let today_totals = query_period_totals(conn, today_start_ms, now_ms, None, None)?;
-            let fallback_latest =
-                query_latest_tps_with_model(conn, today_start_ms, now_ms, None, None)?;
             let prefs = load_preferences(conn)?;
 
             let plans = load_subscription_plans(conn)?;
@@ -403,14 +436,22 @@ impl Storage {
 
             let provider_shares = query_provider_shares(conn, today_start_ms, now_ms, None, None)?;
             let active_sessions = query_active_sessions(conn, now_ms, None, None, 8)?;
+            let has_live_active_tps = active_sessions.iter().any(|s| {
+                s.activity_state == "active"
+                    && s.latest_output_tps
+                        .is_some_and(|v| v.is_finite() && v > 0.0)
+            });
+            let fallback_latest = if has_live_active_tps {
+                None
+            } else {
+                query_latest_tps_with_model(conn, today_start_ms, now_ms, None, None)?
+            };
             let (latest_output_tps, live_model_speeds) =
                 compute_live_model_speeds_and_tps(&active_sessions, fallback_latest);
 
-            let active_providers_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM provider_configs WHERE enabled = 1",
-                [],
-                |r| r.get(0),
-            )?;
+            let active_providers_count: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM provider_configs WHERE enabled = 1")?
+                .query_row([], |r| r.get(0))?;
             let total_ingested_events = self.total_event_count(conn)?;
 
             Ok(TraySummary {
@@ -461,7 +502,7 @@ pub(crate) fn query_latest_tps_with_model(
         where_and = scope.sql_and
     );
     let bound = bound_range_params(start_ms, end_ms, &scope.params);
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let recent_rows: Vec<(f64, String, String)> = stmt
         .query_map(params_from_iter(bound), |r| {
             Ok((
@@ -661,7 +702,7 @@ pub(crate) fn query_provider_shares(
         where_and = scope.sql_and
     );
     let bound = bound_range_params(aligned_start, end_ms, &scope.params);
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut raw = Vec::new();
     let rows = stmt.query_map(params_from_iter(bound), |r| {
         Ok((
@@ -718,7 +759,7 @@ pub(super) fn query_top_model_shares(
     );
     let mut bound = bound_range_params(aligned_start, end_ms, &scope.params);
     bound.push(Value::Integer(limit as i64));
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(bound), |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -783,38 +824,32 @@ pub(super) fn query_active_sessions(
     let day_start_ms = now_ms.saturating_sub(DAY_MS);
     let recent_cutoff_ms = now_ms.saturating_sub(RECENT_WINDOW_MS);
     let scope = build_scope_clause(2, provider, device_id);
-    let cutoff_idx = 3 + scope.params.len();
-    let limit_idx = cutoff_idx + 1;
 
-    let sql = format!(
+    // Fast 15-minute index probe: returns 0 rows immediately when idle instead of
+    // scanning 24 hours of `usage_events`.
+    let candidate_sql = format!(
         r#"
-        SELECT provider_id,
-               session_id,
-               MIN(timestamp_ms) AS started_at_ms,
-               MAX(timestamp_ms) AS last_active_at_ms,
-               COUNT(*) AS request_count,
-               SUM(input_tokens),
-               SUM(output_tokens),
-               SUM(cache_read_tokens),
-               SUM(cache_write_tokens),
-               SUM(reasoning_tokens),
-               SUM(estimated_cost_micro_usd)
+        SELECT DISTINCT provider_id, session_id
         FROM usage_events
         WHERE timestamp_ms >= ?1 AND timestamp_ms <= ?2{where_and}
           AND LOWER(model_id) NOT LIKE '%auto-review%'
           AND LOWER(model_id) NOT LIKE '%auto_review%'
-        GROUP BY provider_id, session_id
-        HAVING MAX(timestamp_ms) >= ?{cutoff_idx}
-        ORDER BY last_active_at_ms DESC, request_count DESC
-        LIMIT ?{limit_idx}
         "#,
         where_and = scope.sql_and
     );
+    let candidate_bound = bound_range_params(recent_cutoff_ms, now_ms, &scope.params);
+    let candidates: Vec<(String, String)> = {
+        let mut stmt = conn.prepare_cached(&candidate_sql)?;
+        let rows = stmt.query_map(params_from_iter(candidate_bound), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let fetch_limit = (limit.max(1) * 4).min(128) as i64;
-    let mut bound = bound_range_params(day_start_ms, now_ms, &scope.params);
-    bound.push(Value::Integer(recent_cutoff_ms));
-    bound.push(Value::Integer(fetch_limit));
+    let fetch_limit = (limit.max(1) * 4).min(128);
 
     #[allow(clippy::type_complexity)]
     struct SessionGroupRow {
@@ -831,33 +866,74 @@ pub(super) fn query_active_sessions(
         estimated_cost_micro_usd: i64,
     }
 
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(bound), |r| {
-        Ok(SessionGroupRow {
-            provider_id: r.get(0)?,
-            session_id: r.get(1)?,
-            started_at_ms: r.get(2)?,
-            last_active_at_ms: r.get(3)?,
-            request_count: r.get(4)?,
-            input_tokens: r.get(5)?,
-            output_tokens: r.get(6)?,
-            cache_read_tokens: r.get(7)?,
-            cache_write_tokens: r.get(8)?,
-            reasoning_tokens: r.get(9)?,
-            estimated_cost_micro_usd: r.get(10)?,
-        })
-    })?;
-
-    let mut groups = Vec::new();
-    for r in rows {
-        groups.push(r?);
-    }
-
     let dev_clause = if device_id.is_some() {
         " AND device_id = ?5"
     } else {
         ""
     };
+    let session_agg_sql = format!(
+        r#"
+        SELECT MIN(timestamp_ms) AS started_at_ms,
+               MAX(timestamp_ms) AS last_active_at_ms,
+               COUNT(*) AS request_count,
+               SUM(input_tokens),
+               SUM(output_tokens),
+               SUM(cache_read_tokens),
+               SUM(cache_write_tokens),
+               SUM(reasoning_tokens),
+               SUM(estimated_cost_micro_usd)
+        FROM usage_events
+        WHERE provider_id = ?3 AND session_id = ?4
+          AND timestamp_ms >= ?1 AND timestamp_ms <= ?2{dev_clause}
+          AND LOWER(model_id) NOT LIKE '%auto-review%'
+          AND LOWER(model_id) NOT LIKE '%auto_review%'
+        HAVING COUNT(*) > 0 AND MAX(timestamp_ms) >= ?1
+        "#
+    );
+
+    let mut groups = Vec::with_capacity(candidates.len());
+    {
+        let mut agg_stmt = conn.prepare_cached(&session_agg_sql)?;
+        for (cand_pid, cand_sid) in candidates {
+            let mut p = vec![
+                Value::Integer(day_start_ms),
+                Value::Integer(now_ms),
+                Value::Text(cand_pid.clone()),
+                Value::Text(cand_sid.clone()),
+            ];
+            if let Some(dev) = device_id {
+                p.push(Value::Text(dev.to_string()));
+            }
+            if let Some(row) = agg_stmt
+                .query_row(params_from_iter(p), |r| {
+                    Ok(SessionGroupRow {
+                        provider_id: cand_pid.clone(),
+                        session_id: cand_sid.clone(),
+                        started_at_ms: r.get(0)?,
+                        last_active_at_ms: r.get(1)?,
+                        request_count: r.get(2)?,
+                        input_tokens: r.get(3)?,
+                        output_tokens: r.get(4)?,
+                        cache_read_tokens: r.get(5)?,
+                        cache_write_tokens: r.get(6)?,
+                        reasoning_tokens: r.get(7)?,
+                        estimated_cost_micro_usd: r.get(8)?,
+                    })
+                })
+                .optional()?
+            {
+                groups.push(row);
+            }
+        }
+    }
+
+    groups.sort_by(|a, b| {
+        b.last_active_at_ms
+            .cmp(&a.last_active_at_ms)
+            .then_with(|| b.request_count.cmp(&a.request_count))
+    });
+    groups.truncate(fetch_limit);
+
     let latest_meta_sql = format!(
         r#"
         SELECT model_id, project_label
@@ -885,10 +961,10 @@ pub(super) fn query_active_sessions(
         "#
     );
 
-    let mut meta_stmt = conn.prepare(&latest_meta_sql)?;
-    let mut tps_stmt = conn.prepare(&latest_tps_sql)?;
+    let mut meta_stmt = conn.prepare_cached(&latest_meta_sql)?;
+    let mut tps_stmt = conn.prepare_cached(&latest_tps_sql)?;
     let mut title_stmt =
-        conn.prepare("SELECT title, source FROM session_titles WHERE session_key = ?1 LIMIT 1")?;
+        conn.prepare_cached("SELECT title, source FROM session_titles WHERE session_key = ?1 LIMIT 1")?;
 
     let mut out = Vec::with_capacity(limit);
     for g in groups {

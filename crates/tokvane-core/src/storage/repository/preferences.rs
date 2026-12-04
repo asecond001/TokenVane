@@ -4,7 +4,7 @@ use super::*;
 
 impl Storage {
     pub fn get_preferences(&self) -> CoreResult<AppPreferences> {
-        self.with_conn(load_preferences)
+        self.with_read_conn(load_preferences)
     }
 
     pub fn update_preferences(&self, prefs: &AppPreferences) -> CoreResult<()> {
@@ -84,12 +84,14 @@ impl Storage {
                 ],
             )?;
             Ok(())
-        })
+        })?;
+        self.invalidate_local_device_cache();
+        Ok(())
     }
 
     pub fn list_devices(&self) -> CoreResult<Vec<DeviceRecord>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT device_id, device_name, platform, created_at_ms FROM devices ORDER BY created_at_ms ASC",
             )?;
             let rows = stmt.query_map([], |row| {

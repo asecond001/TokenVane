@@ -1,4 +1,5 @@
-use std::fs::{File, OpenOptions};
+use std::collections::HashMap;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -12,13 +13,166 @@ use tokvane_core::domain::{
 use tokvane_core::Storage;
 
 use crate::error::CollectorResult;
-use crate::providers::ProviderLogParser;
+use crate::providers::{FileParseContext, ProviderLogParser};
 
 const FLUSH_BATCH_EVENTS: usize = 2_000;
 const READ_BUF_CAPACITY: usize = 64 * 1024;
 const WARMUP_TAIL_BYTES: u64 = 64 * 1024;
 const HEADER_SCAN_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const HEADER_SCAN_MAX_LINES: usize = 256;
+const MAX_CACHED_PARSE_CONTEXTS: usize = 16;
+
+/// Cursor lookup strategy for incremental tailing.
+pub enum CursorLookup<'a> {
+    QueryStorage,
+    Preloaded(Option<&'a IngestionCursor>),
+}
+
+#[derive(Debug, Clone)]
+struct CachedFileStat {
+    len: u64,
+    mtime_ns: u128,
+    created_ns: u128,
+    file_identity: String,
+    byte_offset: u64,
+}
+
+#[derive(Debug)]
+struct CachedParseContext {
+    file_identity: String,
+    committed_offset: u64,
+    device_id: String,
+    ctx: FileParseContext,
+    last_used_seq: u64,
+}
+
+/// In-memory cache shared across scans to avoid reopening unchanged files and
+/// rebuilding parser warmup state for active log files on every append.
+#[derive(Debug, Default)]
+pub struct TailCache {
+    stat_cache: HashMap<String, CachedFileStat>,
+    parse_contexts: HashMap<String, CachedParseContext>,
+    access_seq: u64,
+}
+
+impl TailCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn is_unchanged(
+        &self,
+        source_path: &str,
+        file_len: u64,
+        mtime_ns: u128,
+        created_ns: u128,
+        existing_cursor: Option<&IngestionCursor>,
+    ) -> bool {
+        let Some(cur) = existing_cursor else {
+            return false;
+        };
+        let Some(stat) = self.stat_cache.get(source_path) else {
+            return false;
+        };
+        stat.len == file_len
+            && stat.mtime_ns == mtime_ns
+            && stat.created_ns == created_ns
+            && cur.file_identity == stat.file_identity
+            && cur.byte_offset == stat.byte_offset
+            && cur.byte_offset >= file_len
+    }
+
+    fn record_stat(
+        &mut self,
+        source_path: &str,
+        len: u64,
+        mtime_ns: u128,
+        created_ns: u128,
+        file_identity: &str,
+        byte_offset: u64,
+    ) {
+        self.stat_cache.insert(
+            source_path.to_string(),
+            CachedFileStat {
+                len,
+                mtime_ns,
+                created_ns,
+                file_identity: file_identity.to_string(),
+                byte_offset,
+            },
+        );
+    }
+
+    fn take_matching_context(
+        &mut self,
+        source_path: &str,
+        file_identity: &str,
+        start_offset: u64,
+        device_id: &str,
+    ) -> Option<FileParseContext> {
+        let entry = self.parse_contexts.remove(source_path)?;
+        if entry.file_identity == file_identity
+            && entry.committed_offset == start_offset
+            && entry.device_id == device_id
+        {
+            let mut ctx = entry.ctx;
+            ctx.lock_non_explicit_title = true;
+            Some(ctx)
+        } else {
+            None
+        }
+    }
+
+    fn store_context(
+        &mut self,
+        source_path: &str,
+        file_identity: String,
+        committed_offset: u64,
+        device_id: &str,
+        ctx: FileParseContext,
+    ) {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let seq = self.access_seq;
+        if !self.parse_contexts.contains_key(source_path)
+            && self.parse_contexts.len() >= MAX_CACHED_PARSE_CONTEXTS
+        {
+            if let Some(evict_key) = self
+                .parse_contexts
+                .iter()
+                .min_by_key(|(_, v)| v.last_used_seq)
+                .map(|(k, _)| k.clone())
+            {
+                self.parse_contexts.remove(&evict_key);
+            }
+        }
+        self.parse_contexts.insert(
+            source_path.to_string(),
+            CachedParseContext {
+                file_identity,
+                committed_offset,
+                device_id: device_id.to_string(),
+                ctx,
+                last_used_seq: seq,
+            },
+        );
+    }
+}
+
+fn meta_timestamps_ns(meta: &Metadata) -> (u128, u128) {
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let created_ns = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (mtime_ns, created_ns)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TailFileOutcome {
@@ -50,9 +204,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Compute a stable file identity from creation timestamp (when available) + SHA-256 of the
-/// first complete `\n`-terminated line. Returns `None` if no complete line has been written yet.
-fn compute_file_identity(path: &Path) -> CollectorResult<Option<(String, u64)>> {
+type OpenedFileIdentity = (File, String, u64, u128, u128);
+
+/// Open a file read-only and compute a stable identity from creation timestamp (when available) +
+/// SHA-256 of the first complete `\n`-terminated line. Returns `None` if empty or no complete line
+/// has been written yet. Reuses the opened `File` handle for subsequent tailing.
+fn open_and_compute_file_identity(
+    path: &Path,
+) -> CollectorResult<Option<OpenedFileIdentity>> {
     let mut file = open_shared_readonly(path)?;
     let meta = file.metadata()?;
     let file_len = meta.len();
@@ -60,24 +219,22 @@ fn compute_file_identity(path: &Path) -> CollectorResult<Option<(String, u64)>> 
         return Ok(None);
     }
 
-    let created_ns = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let (mtime_ns, created_ns) = meta_timestamps_ns(&meta);
 
-    let mut reader = BufReader::with_capacity(8192, &mut file);
-    let mut first_line = Vec::new();
-    let n = reader.read_until(b'\n', &mut first_line)?;
-    if n == 0 || !first_line.ends_with(b"\n") {
-        // First line is still mid-write; wait until newline lands.
-        return Ok(None);
-    }
+    let first_line = {
+        let mut reader = BufReader::with_capacity(8192, &mut file);
+        let mut buf = Vec::new();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 || !buf.ends_with(b"\n") {
+            // First line is still mid-write; wait until newline lands.
+            return Ok(None);
+        }
+        buf
+    };
 
     let line_hash = sha256_hex(&first_line);
     let identity = format!("{created_ns}:{}", &line_hash[..24]);
-    Ok(Some((identity, file_len)))
+    Ok(Some((file, identity, file_len, mtime_ns, created_ns)))
 }
 
 /// Incrementally tail a single JSONL log file using byte-offset resume cursors,
@@ -88,12 +245,54 @@ pub fn tail_file_incremental(
     path: &Path,
     device_id: &str,
 ) -> CollectorResult<TailFileOutcome> {
-    let Some((file_identity, file_len)) = compute_file_identity(path)? else {
-        return Ok(TailFileOutcome::default());
+    tail_file_incremental_cached(
+        storage,
+        parser,
+        path,
+        device_id,
+        CursorLookup::QueryStorage,
+        None,
+    )
+}
+
+/// Incremental tailer with optional preloaded cursor and in-memory [`TailCache`] fast path.
+pub fn tail_file_incremental_cached(
+    storage: &Storage,
+    parser: &dyn ProviderLogParser,
+    path: &Path,
+    device_id: &str,
+    cursor_lookup: CursorLookup<'_>,
+    mut cache: Option<&mut TailCache>,
+) -> CollectorResult<TailFileOutcome> {
+    let source_path = path.to_string_lossy().to_string();
+    let existing_cursor: Option<IngestionCursor> = match cursor_lookup {
+        CursorLookup::QueryStorage => storage.get_cursor(&source_path)?,
+        CursorLookup::Preloaded(opt) => opt.cloned(),
     };
 
-    let source_path = path.to_string_lossy().to_string();
-    let existing_cursor = storage.get_cursor(&source_path)?;
+    if let Some(ref c) = cache {
+        let meta = std::fs::metadata(path)?;
+        let file_len = meta.len();
+        if file_len == 0 {
+            return Ok(TailFileOutcome::default());
+        }
+        let (mtime_ns, created_ns) = meta_timestamps_ns(&meta);
+        if c.is_unchanged(
+            &source_path,
+            file_len,
+            mtime_ns,
+            created_ns,
+            existing_cursor.as_ref(),
+        ) {
+            return Ok(TailFileOutcome::default());
+        }
+    }
+
+    let Some((mut file, file_identity, file_len, mtime_ns, created_ns)) =
+        open_and_compute_file_identity(path)?
+    else {
+        return Ok(TailFileOutcome::default());
+    };
 
     let mut reset_detected = false;
     let mut start_offset: u64 = 0;
@@ -111,104 +310,36 @@ pub fn tail_file_incremental(
     }
 
     if !reset_detected && start_offset >= file_len {
+        if let Some(ref mut c) = cache {
+            c.record_stat(
+                &source_path,
+                file_len,
+                mtime_ns,
+                created_ns,
+                &file_identity,
+                start_offset,
+            );
+        }
         return Ok(TailFileOutcome::default());
     }
 
-    let mut file = open_shared_readonly(path)?;
-    let mut ctx = parser.init_context(path, device_id);
     let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
-
-    if start_offset > 0 {
-        // 1. Lightweight header pass to restore session_id, project_label, initial model, and session title.
-        file.seek(SeekFrom::Start(0))?;
-        let header_limit = start_offset.min(HEADER_SCAN_MAX_BYTES);
-        let mut header_pos = 0u64;
-        let mut header_lines = 0usize;
-        {
-            let mut header_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut file);
-            while header_pos < header_limit && header_lines < HEADER_SCAN_MAX_LINES {
-                raw_buf.clear();
-                let n = header_reader.read_until(b'\n', &mut raw_buf)?;
-                if n == 0 || header_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
-                    break;
-                }
-                header_pos += n as u64;
-                header_lines += 1;
-                let line_str = String::from_utf8_lossy(&raw_buf);
-                let _ = parser.parse_line(&line_str, &mut ctx);
-                if !ctx.session_id.trim().is_empty()
-                    && (ctx.session_title.is_some() || ctx.is_background_session)
-                    && ctx.current_model.is_some()
-                {
-                    break;
-                }
-            }
+    let mut ctx = if !reset_detected && start_offset > 0 {
+        if let Some(cached_ctx) = cache.as_mut().and_then(|c| {
+            c.take_matching_context(&source_path, &file_identity, start_offset, device_id)
+        }) {
+            cached_ctx
+        } else {
+            let mut rebuilt = parser.init_context(path, device_id);
+            reconstruct_context_to_offset(&mut file, parser, start_offset, &mut raw_buf, &mut rebuilt)?;
+            rebuilt
         }
-
-        // Prevent trailing warmup slice or mid-file tail lines from capturing a late turn as the
-        // session's opening sentence (explicit renames & background markers remain allowed).
-        ctx.lock_non_explicit_title = true;
-
-        // 1b. Fast byte pre-filtered scan across any gap [header_pos, warmup_start) so mid-file
-        // model switches or turn_context entries >64 KB before start_offset are never missed.
-        let warmup_start = start_offset.saturating_sub(WARMUP_TAIL_BYTES);
-        if warmup_start > header_pos {
-            file.seek(SeekFrom::Start(header_pos))?;
-            let mut mid_pos = header_pos;
-            let mut mid_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut file);
-            while mid_pos < warmup_start {
-                raw_buf.clear();
-                let n = mid_reader.read_until(b'\n', &mut raw_buf)?;
-                if n == 0 || mid_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
-                    break;
-                }
-                mid_pos += n as u64;
-                let may_carry_model = raw_buf.windows(12).any(|w| w == b"turn_context")
-                    || raw_buf.windows(7).any(|w| w == b"\"model\"")
-                    || raw_buf.windows(15).any(|w| w == b"Model Selection");
-                if may_carry_model {
-                    let line_str = String::from_utf8_lossy(&raw_buf);
-                    let _ = parser.parse_line(&line_str, &mut ctx);
-                }
-            }
+    } else {
+        if let Some(ref mut c) = cache {
+            c.parse_contexts.remove(&source_path);
         }
-
-        // Clear transient timing/delta state before the trailing warmup slice right ahead of start_offset.
-        ctx.last_prompt_ts_ms = None;
-        ctx.last_step_ts_ms = None;
-        ctx.active_message_turns.clear();
-        ctx.last_codex_totals = None;
-        ctx.codex_first_output_ts_ms = None;
-        ctx.codex_response_end_ts_ms = None;
-        ctx.last_context_tokens = None;
-        ctx.pending_antigravity_event = None;
-        ctx.pending_kimi_step_event = None;
-        ctx.line_number = 0;
-
-        // 2. Trailing warmup slice (up to 64 KB immediately before start_offset) to reconstruct
-        // ongoing prompt/turn timestamps, streaming chunk baselines, and cumulative delta checkpoints.
-        file.seek(SeekFrom::Start(warmup_start))?;
-        let mut warmup_pos = warmup_start;
-        {
-            let mut warmup_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut file);
-            if warmup_start > 0 {
-                raw_buf.clear();
-                let skipped = warmup_reader.read_until(b'\n', &mut raw_buf)?;
-                warmup_pos += skipped as u64;
-            }
-            while warmup_pos < start_offset {
-                raw_buf.clear();
-                let n = warmup_reader.read_until(b'\n', &mut raw_buf)?;
-                if n == 0 || warmup_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
-                    break;
-                }
-                warmup_pos += n as u64;
-                let line_str = String::from_utf8_lossy(&raw_buf);
-                let _ = parser.parse_line(&line_str, &mut ctx);
-            }
-        }
-        ctx.line_number = 0;
-    }
+        parser.init_context(path, device_id)
+    };
 
     file.seek(SeekFrom::Start(start_offset))?;
     let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, file);
@@ -218,6 +349,8 @@ pub fn tail_file_incremental(
     let mut events_inserted = 0usize;
     let mut events_deduplicated = 0usize;
     let mut rate_limits_updated = 0usize;
+    let mut last_trimmed_bytes: Vec<u8> = Vec::new();
+    let mut has_new_line_hash = false;
 
     let mut pending_events: Vec<NormalizedUsageEvent> = Vec::with_capacity(FLUSH_BATCH_EVENTS);
     let mut pending_rates: Vec<ObservedRateLimitWindow> = Vec::new();
@@ -239,7 +372,10 @@ pub fn tail_file_incremental(
         lines_processed += 1;
 
         let line_str = String::from_utf8_lossy(&raw_buf);
-        last_line_hash = sha256_hex(line_str.trim().as_bytes());
+        let trimmed = line_str.trim();
+        last_trimmed_bytes.clear();
+        last_trimmed_bytes.extend_from_slice(trimmed.as_bytes());
+        has_new_line_hash = true;
 
         if let Some(parsed) = parser.parse_line(&line_str, &mut ctx) {
             if let Some(ev) = parsed.event {
@@ -262,6 +398,10 @@ pub fn tail_file_incremental(
         }
 
         if pending_events.len() >= FLUSH_BATCH_EVENTS {
+            if has_new_line_hash {
+                last_line_hash = sha256_hex(&last_trimmed_bytes);
+                has_new_line_hash = false;
+            }
             let batch_events = parser.finalize_batch(std::mem::take(&mut pending_events));
             let batch_rates = std::mem::take(&mut pending_rates);
             let batch_titles = std::mem::take(&mut pending_titles);
@@ -300,12 +440,15 @@ pub fn tail_file_incremental(
         || !pending_titles.is_empty()
         || latest_balance.is_some()
     {
+        if has_new_line_hash {
+            last_line_hash = sha256_hex(&last_trimmed_bytes);
+        }
         let final_events = parser.finalize_batch(pending_events);
         let final_rate_count = pending_rates.len();
         let cursor = IngestionCursor {
-            source_path,
+            source_path: source_path.clone(),
             provider_id: parser.provider_id().to_string(),
-            file_identity,
+            file_identity: file_identity.clone(),
             byte_offset: committed_offset,
             last_line_hash,
             updated_at_ms: Utc::now().timestamp_millis(),
@@ -324,6 +467,18 @@ pub fn tail_file_incremental(
         rate_limits_updated += final_rate_count;
     }
 
+    if let Some(c) = cache {
+        c.record_stat(
+            &source_path,
+            file_len,
+            mtime_ns,
+            created_ns,
+            &file_identity,
+            committed_offset,
+        );
+        c.store_context(&source_path, file_identity, committed_offset, device_id, ctx);
+    }
+
     Ok(TailFileOutcome {
         bytes_read: committed_offset.saturating_sub(start_offset),
         lines_processed,
@@ -332,6 +487,105 @@ pub fn tail_file_incremental(
         rate_limits_updated,
         reset_detected,
     })
+}
+
+fn reconstruct_context_to_offset(
+    file: &mut File,
+    parser: &dyn ProviderLogParser,
+    start_offset: u64,
+    raw_buf: &mut Vec<u8>,
+    ctx: &mut FileParseContext,
+) -> CollectorResult<()> {
+    // 1. Lightweight header pass to restore session_id, project_label, initial model, and session title.
+    file.seek(SeekFrom::Start(0))?;
+    let header_limit = start_offset.min(HEADER_SCAN_MAX_BYTES);
+    let mut header_pos = 0u64;
+    let mut header_lines = 0usize;
+    {
+        let mut header_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
+        while header_pos < header_limit && header_lines < HEADER_SCAN_MAX_LINES {
+            raw_buf.clear();
+            let n = header_reader.read_until(b'\n', raw_buf)?;
+            if n == 0 || header_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
+                break;
+            }
+            header_pos += n as u64;
+            header_lines += 1;
+            let line_str = String::from_utf8_lossy(raw_buf);
+            let _ = parser.parse_line(&line_str, ctx);
+            if !ctx.session_id.trim().is_empty()
+                && (ctx.session_title.is_some() || ctx.is_background_session)
+                && ctx.current_model.is_some()
+            {
+                break;
+            }
+        }
+    }
+
+    // Prevent trailing warmup slice or mid-file tail lines from capturing a late turn as the
+    // session's opening sentence (explicit renames & background markers remain allowed).
+    ctx.lock_non_explicit_title = true;
+
+    // 1b. Fast byte pre-filtered scan across any gap [header_pos, warmup_start) so mid-file
+    // model switches or turn_context entries >64 KB before start_offset are never missed.
+    let warmup_start = start_offset.saturating_sub(WARMUP_TAIL_BYTES);
+    if warmup_start > header_pos {
+        file.seek(SeekFrom::Start(header_pos))?;
+        let mut mid_pos = header_pos;
+        let mut mid_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
+        while mid_pos < warmup_start {
+            raw_buf.clear();
+            let n = mid_reader.read_until(b'\n', raw_buf)?;
+            if n == 0 || mid_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
+                break;
+            }
+            mid_pos += n as u64;
+            let may_carry_model = raw_buf.windows(12).any(|w| w == b"turn_context")
+                || raw_buf.windows(7).any(|w| w == b"\"model\"")
+                || raw_buf.windows(15).any(|w| w == b"Model Selection");
+            if may_carry_model {
+                let line_str = String::from_utf8_lossy(raw_buf);
+                let _ = parser.parse_line(&line_str, ctx);
+            }
+        }
+    }
+
+    // Clear transient timing/delta state before the trailing warmup slice right ahead of start_offset.
+    ctx.last_prompt_ts_ms = None;
+    ctx.last_step_ts_ms = None;
+    ctx.active_message_turns.clear();
+    ctx.last_codex_totals = None;
+    ctx.codex_first_output_ts_ms = None;
+    ctx.codex_response_end_ts_ms = None;
+    ctx.last_context_tokens = None;
+    ctx.pending_antigravity_event = None;
+    ctx.pending_kimi_step_event = None;
+    ctx.line_number = 0;
+
+    // 2. Trailing warmup slice (up to 64 KB immediately before start_offset) to reconstruct
+    // ongoing prompt/turn timestamps, streaming chunk baselines, and cumulative delta checkpoints.
+    file.seek(SeekFrom::Start(warmup_start))?;
+    let mut warmup_pos = warmup_start;
+    {
+        let mut warmup_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
+        if warmup_start > 0 {
+            raw_buf.clear();
+            let skipped = warmup_reader.read_until(b'\n', raw_buf)?;
+            warmup_pos += skipped as u64;
+        }
+        while warmup_pos < start_offset {
+            raw_buf.clear();
+            let n = warmup_reader.read_until(b'\n', raw_buf)?;
+            if n == 0 || warmup_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
+                break;
+            }
+            warmup_pos += n as u64;
+            let line_str = String::from_utf8_lossy(raw_buf);
+            let _ = parser.parse_line(&line_str, ctx);
+        }
+    }
+    ctx.line_number = 0;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -407,5 +661,104 @@ mod tests {
             ov.active_sessions[0].session_title.as_deref(),
             Some("Investigate floating monitor TPS")
         );
+    }
+
+    #[test]
+    fn tail_cache_skips_unchanged_files_preserves_context_and_handles_cursor_reset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("sess-cached.jsonl");
+        let storage = Storage::open_in_memory().expect("db");
+        let dev = storage.local_device().expect("device").device_id;
+        let parser = ClaudeCodeParser::new();
+        let mut cache = TailCache::new();
+
+        let line1 = "{\"type\":\"user\",\"sessionId\":\"sess-cached\",\"cwd\":\"C:/Projects/TokenVane\",\"timestamp\":\"2026-11-16T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Initial prompt title\"}}\n";
+        let chunk1 = "{\"type\":\"assistant\",\"sessionId\":\"sess-cached\",\"timestamp\":\"2026-11-16T01:05:00.000Z\",\"message\":{\"id\":\"msg_c1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":500,\"output_tokens\":600}}}\n";
+        std::fs::write(&log_path, format!("{line1}{chunk1}")).expect("write initial");
+
+        // 1. Cold start populates TailCache stat + parse_contexts.
+        let out1 = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("tail 1");
+        assert_eq!(out1.events_inserted, 1);
+
+        // 2. Unchanged file hits stat fast-path (0 lines, 0 bytes).
+        let cursor = storage
+            .get_cursor(&log_path.to_string_lossy())
+            .expect("cursor")
+            .expect("exists");
+        let out_noop = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::Preloaded(Some(&cursor)),
+            Some(&mut cache),
+        )
+        .expect("noop tail");
+        assert_eq!(out_noop.lines_processed, 0);
+        assert_eq!(out_noop.bytes_read, 0);
+
+        // 3. Append trailing flush chunk2: hits cached FileParseContext and prevents TPS spike.
+        let later_prompt = "{\"type\":\"user\",\"sessionId\":\"sess-cached\",\"timestamp\":\"2026-11-16T01:05:00.100Z\",\"message\":{\"role\":\"user\",\"content\":\"Second prompt should not steal title\"}}\n";
+        let chunk2 = "{\"type\":\"assistant\",\"sessionId\":\"sess-cached\",\"timestamp\":\"2026-11-16T01:05:00.600Z\",\"message\":{\"id\":\"msg_c1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":500,\"output_tokens\":605}}}\n";
+        {
+            let mut f = OpenOptions::new().append(true).open(&log_path).expect("append");
+            f.write_all(later_prompt.as_bytes()).expect("l2");
+            f.write_all(chunk2.as_bytes()).expect("c2");
+            f.flush().expect("flush");
+        }
+        let out2 = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::Preloaded(Some(&cursor)),
+            Some(&mut cache),
+        )
+        .expect("tail 2");
+        assert_eq!(out2.lines_processed, 2);
+
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-11-16T01:05:10.000Z")
+            .expect("now ts")
+            .timestamp_millis();
+        let ov = storage
+            .query_overview(
+                &AnalyticsFilter {
+                    start_ms: now_ms - 3_600_000,
+                    end_ms: now_ms,
+                    provider_id: None,
+                    device_id: None,
+                    tz_offset_minutes: 480,
+                    all_time: false,
+                },
+                now_ms,
+            )
+            .expect("overview");
+        assert_eq!(ov.active_sessions.len(), 1);
+        assert_eq!(ov.active_sessions[0].output_tokens, 605);
+        assert_eq!(ov.active_sessions[0].latest_output_tps, None);
+        assert_eq!(
+            ov.active_sessions[0].session_title.as_deref(),
+            Some("Initial prompt title")
+        );
+
+        // 4. Cursor missing (e.g. Preloaded(None) after reset) bypasses stat fast-path and re-reads.
+        let out_reset = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::Preloaded(None),
+            Some(&mut cache),
+        )
+        .expect("tail reset");
+        assert_eq!(out_reset.lines_processed, 4);
     }
 }

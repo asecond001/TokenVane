@@ -8,7 +8,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 
 use chrono::Utc;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::state::{default_db_path, AppState};
@@ -147,17 +147,43 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let state = window.state::<AppState>();
-                    let minimize = state
-                        .storage
-                        .get_preferences()
-                        .map(|p| p.minimize_to_tray)
-                        .unwrap_or(true);
-                    if minimize {
-                        api.prevent_close();
-                        let _ = window.hide();
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let state = window.state::<AppState>();
+                        let minimize = state
+                            .storage
+                            .get_preferences()
+                            .map(|p| p.minimize_to_tray)
+                            .unwrap_or(true);
+                        if minimize {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            let _ = window
+                                .app_handle()
+                                .emit_to("main", tray::MAIN_VISIBILITY_EVENT, false);
+                        }
                     }
+                    WindowEvent::Focused(true) => {
+                        if window.is_visible().unwrap_or(false)
+                            && !window.is_minimized().unwrap_or(false)
+                        {
+                            let _ = window
+                                .app_handle()
+                                .emit_to("main", tray::MAIN_VISIBILITY_EVENT, true);
+                        }
+                    }
+                    WindowEvent::Resized(size) => {
+                        let visible = size.width > 0
+                            && size.height > 0
+                            && window.is_visible().unwrap_or(false)
+                            && !window.is_minimized().unwrap_or(false);
+                        let _ = window.app_handle().emit_to(
+                            "main",
+                            tray::MAIN_VISIBILITY_EVENT,
+                            visible,
+                        );
+                    }
+                    _ => {}
                 }
             } else if window.label() == tray::FLOATING_MONITOR_LABEL {
                 if let WindowEvent::CloseRequested { api, .. } = event {

@@ -15,7 +15,7 @@ impl Storage {
                 device_id,
                 Utc::now().timestamp_millis(),
             )?;
-            let catalog = load_pricing_catalog(conn)?;
+            let catalog = self.cached_pricing_catalog(conn)?;
             let aligned_start = eff_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
             let scope = build_scope_clause(2, provider, device_id);
             let bound = bound_range_params(aligned_start, eff_end_ms, &scope.params);
@@ -37,7 +37,7 @@ impl Storage {
                 where_and = scope.sql_and
             );
 
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = conn.prepare_cached(&sql)?;
             let mut raw_rows = Vec::new();
             let mut total_cost = 0i64;
             let mut total_saved = 0i64;
@@ -120,7 +120,7 @@ impl Storage {
             // Subscription amortization: include enabled user-configured local plans and
             // deduped paid remote synced snapshots, prorated to the selected range up to now.
             let fee_end_ms = eff_end_ms.min(Utc::now().timestamp_millis());
-            let local_dev = crate::storage::repository::query_local_device(conn)?;
+            let local_dev = self.cached_local_device(conn)?;
             let include_local_plans = device_id.is_none_or(|d| d == local_dev.device_id);
             let plans = if include_local_plans {
                 load_subscription_plans(conn)?

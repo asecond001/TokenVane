@@ -173,6 +173,11 @@ select optgroup {
   background-color: transparent !important;
 }
 
+.chrome-surface {
+  background-color: var(--surface-glass-chrome);
+  box-shadow: var(--border-specular);
+}
+
 .liquid-chrome {
   background-color: var(--surface-glass-chrome);
   backdrop-filter: blur(22px) saturate(165%);
@@ -249,7 +254,6 @@ select optgroup {
     color 260ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, box-shadow;
 }
 
 .btn-interactive:hover:not(:disabled) {
@@ -276,7 +280,6 @@ select optgroup {
     filter 280ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, box-shadow, filter;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -329,7 +332,6 @@ select optgroup {
     border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 300ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 .seg-pill:hover:not(:disabled):not([data-active="true"]) {
@@ -358,7 +360,6 @@ select optgroup {
     color 260ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 .nav-item:hover {
@@ -417,38 +418,40 @@ select optgroup {
 @keyframes pulse-soft {
   0%, 100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
     opacity: 0.45;
-    transform: scale(0.84);
   }
 }
 
 .collector-dot-live {
-  animation: pulse-soft 2.2s ease-in-out infinite;
+  animation: pulse-soft 3.6s ease-in-out infinite;
 }
 
 @keyframes live-pulse {
   0% {
     opacity: 1;
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.46);
   }
   60% {
-    opacity: 0.72;
-    transform: scale(0.9);
-    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+    opacity: 0.65;
+    transform: scale(1.22);
   }
   100% {
     opacity: 1;
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
   }
 }
 
 .live-pulse-dot {
   animation: live-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+:root[data-window-hidden="true"] *,
+:root[data-window-hidden="true"] *::before,
+:root[data-window-hidden="true"] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
 }
 
 @keyframes hud-burst-in {

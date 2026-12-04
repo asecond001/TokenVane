@@ -24,6 +24,8 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
 
   afterEach(() => {
     cleanup();
+    delete window.__TAURI_INTERNALS__;
+    delete (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__;
     vi.restoreAllMocks();
   });
 
@@ -361,5 +363,29 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
     );
     renderWithQuery(<TrayPopupPage />);
     expect(await screen.findByText('Refactor Chart Stacking')).toBeInTheDocument();
+  });
+
+  it('skips DOM rendering and usage polling while prewarmed FloatingMonitorPage is hidden in Tauri', async () => {
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 0,
+      unregisterCallback: () => {},
+      invoke: async () => 0,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: () => {},
+    };
+    vi.spyOn(ipc, 'getFloatingWindowVisible').mockResolvedValue(false);
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(
+      makePreferences({ floating_window_enabled: false })
+    );
+    const summarySpy = vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+
+    const { container } = renderWithQuery(<FloatingMonitorPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.firstChild).toBeNull();
+    expect(summarySpy).not.toHaveBeenCalled();
   });
 });

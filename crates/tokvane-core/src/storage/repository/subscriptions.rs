@@ -5,10 +5,10 @@ use crate::pricing::KIMI_PROFILE_HINT_SOURCE;
 
 impl Storage {
     pub fn list_observed_rate_limits(&self) -> CoreResult<Vec<ObservedRateLimitWindow>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             // Windows of a provider whose auto-discovered plan the user removed stay hidden, so a
             // removed row never comes back as a separate observed-window row.
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT provider_id FROM subscription_plans WHERE plan_id LIKE 'auto_%' AND user_dismissed = 1",
             )?;
             let dismissed: BTreeSet<String> = stmt
@@ -129,7 +129,7 @@ impl Storage {
     }
 
     pub fn list_subscription_plans(&self) -> CoreResult<Vec<SubscriptionPlan>> {
-        self.with_conn(load_subscription_plans)
+        self.with_read_conn(load_subscription_plans)
     }
 
     pub fn upsert_subscription_plan(&self, plan: &SubscriptionPlan) -> CoreResult<()> {
@@ -647,7 +647,7 @@ impl Storage {
 }
 
 pub(crate) fn load_subscription_plans(conn: &Connection) -> CoreResult<Vec<SubscriptionPlan>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         r#"
         SELECT plan_id, provider_id, plan_name, enabled, monthly_fee_micro_usd,
                windows_json, is_user_configured, auto_source, updated_at_ms
@@ -681,7 +681,7 @@ pub(crate) fn load_subscription_plans(conn: &Connection) -> CoreResult<Vec<Subsc
 pub(crate) fn load_observed_rate_limits(
     conn: &Connection,
 ) -> CoreResult<Vec<ObservedRateLimitWindow>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         r#"
         SELECT provider_id, window_name, used_percent, window_minutes, resets_at_ms,
                observed_at_ms, source, plan_hint
@@ -1365,13 +1365,81 @@ pub(crate) fn sync_auto_payg_for_balance_conn(
     Ok(())
 }
 
+pub(crate) fn load_window_samples_map_for_plans(
+    conn: &Connection,
+    plans: &[SubscriptionPlan],
+    observed: &[ObservedRateLimitWindow],
+    now_ms: i64,
+) -> CoreResult<HashMap<String, Vec<WindowUsageSample>>> {
+    if plans.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let max_lookback_ms = 31 * DAY_MS;
+    let mut lookback_by_provider: HashMap<String, i64> = HashMap::new();
+
+    for plan in plans {
+        let entry = lookback_by_provider
+            .entry(plan.provider_id.clone())
+            .or_insert(HOUR_MS);
+        for rule in &plan.windows {
+            if crate::subscription::has_authoritative_observed_snapshot(
+                &plan.provider_id,
+                rule,
+                observed,
+                now_ms,
+            ) {
+                continue;
+            }
+            let duration_ms = rule.duration_hours.max(1) * HOUR_MS;
+            let rule_lookback = if rule.rolling {
+                duration_ms
+            } else {
+                let window_start = now_ms.div_euclid(duration_ms) * duration_ms;
+                now_ms.saturating_sub(window_start).max(HOUR_MS)
+            };
+            *entry = (*entry).max(rule_lookback.min(max_lookback_ms));
+        }
+    }
+
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT timestamp_ms, estimated_cost_micro_usd,
+               (input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens) AS total_tokens
+        FROM usage_events
+        WHERE provider_id = ?1 AND timestamp_ms >= ?2 AND timestamp_ms <= ?3
+        "#,
+    )?;
+
+    let mut map: HashMap<String, Vec<WindowUsageSample>> =
+        HashMap::with_capacity(lookback_by_provider.len());
+    for (provider_id, lookback_ms) in lookback_by_provider {
+        let lookback_start = now_ms.saturating_sub(lookback_ms);
+        let rows = stmt.query_map(params![provider_id, lookback_start, now_ms], |row| {
+            Ok(WindowUsageSample {
+                timestamp_ms: row.get(0)?,
+                cost_micro_usd: row.get(1)?,
+                total_tokens: row.get(2)?,
+            })
+        })?;
+        let mut samples = Vec::new();
+        for row in rows {
+            samples.push(row?);
+        }
+        if !samples.is_empty() {
+            map.insert(provider_id, samples);
+        }
+    }
+    Ok(map)
+}
+
 pub(crate) fn load_window_samples_map(
     conn: &Connection,
     now_ms: i64,
 ) -> CoreResult<HashMap<String, Vec<WindowUsageSample>>> {
     // Load up to 31 days of event samples for evaluating 5h / 7d / 30d windows accurately.
     let lookback_start = now_ms.saturating_sub(31 * DAY_MS);
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         r#"
         SELECT provider_id, timestamp_ms, estimated_cost_micro_usd,
                (input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens) AS total_tokens

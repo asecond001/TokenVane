@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, PictureInPicture2, RefreshCw } from 'lucide-react';
 import { InlineProgressBar } from '../components/InlineProgressBar';
@@ -13,7 +13,7 @@ import {
   providerAccentColor,
   providerDisplayName,
 } from '../lib/format';
-import { ipc } from '../lib/ipc';
+import { ipc, isTauriRuntime, onTrayVisibilityChanged } from '../lib/ipc';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { syncDocumentAndNativeTheme, useWorkspaceStore } from '../stores/workspaceStore';
 import type { ThemeMode } from '../types/ipc';
@@ -34,6 +34,23 @@ export function TrayPopupPage() {
     setUsdToCnyRate,
   } = useWorkspaceStore();
 
+  const [onScreen, setOnScreen] = useState(true);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onTrayVisibilityChanged((visible) => {
+      if (!disposed) setOnScreen(visible);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const { data: prefs } = useQuery({
     queryKey: ['preferences'],
     queryFn: () => ipc.getPreferences(),
@@ -51,7 +68,8 @@ export function TrayPopupPage() {
   const { data: summary } = useQuery({
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
     queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
-    refetchInterval: CLOCK_REFRESH_MS,
+    enabled: onScreen,
+    refetchInterval: onScreen ? CLOCK_REFRESH_MS : false,
   });
 
   const scanMutation = useMutation({
@@ -60,6 +78,10 @@ export function TrayPopupPage() {
       await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
     },
   });
+
+  if (!onScreen) {
+    return null;
+  }
 
   const currency = prefs?.currency ?? summary?.currency ?? storeCurrency;
   const rate = prefs?.usd_to_cny_rate ?? summary?.usd_to_cny_rate ?? storeRate;

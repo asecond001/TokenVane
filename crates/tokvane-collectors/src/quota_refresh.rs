@@ -125,6 +125,29 @@ impl ActivityRefreshThrottle {
     pub fn finish(&mut self, provider_id: &str) {
         self.in_flight.remove(provider_id);
     }
+
+    /// Milliseconds until the earliest queued trailing refresh becomes eligible, or `None` when
+    /// no trailing refreshes are pending. Returns `Some(1_000)` if pending providers are currently
+    /// `in_flight` so the caller wakes cleanly once in-flight work finishes (or via notify).
+    pub fn next_due_wait_ms(&self, now_ms: i64) -> Option<u64> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let mut min_wait: Option<i64> = None;
+        for pid in &self.pending {
+            if self.in_flight.contains(pid) {
+                min_wait = Some(min_wait.map_or(1_000, |w| w.min(1_000)));
+                continue;
+            }
+            let min_interval = min_interval_ms_for_provider(pid);
+            let wait = match self.last_started_ms.get(pid) {
+                Some(last) => (last.saturating_add(min_interval) - now_ms).max(0),
+                None => 0,
+            };
+            min_wait = Some(min_wait.map_or(wait, |w| w.min(wait)));
+        }
+        min_wait.map(|w| w.max(0) as u64)
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +249,24 @@ mod tests {
         t.finish(pid);
         assert!(!t.try_start_periodic(pid, 600_000 + 297_999));
         assert!(t.take_due(1_000_000).is_empty());
+    }
+
+    #[test]
+    fn next_due_wait_ms_tracks_idle_in_flight_and_pending_cooldowns() {
+        let mut t = ActivityRefreshThrottle::new();
+        assert_eq!(t.next_due_wait_ms(0), None, "idle throttle sleeps indefinitely");
+
+        let api_pid = provider_ids::KIMI_CODE;
+        assert!(t.on_activity(api_pid, 1_000));
+        assert_eq!(t.next_due_wait_ms(2_000), None, "no pending work while only in_flight");
+
+        // New activity during in-flight queues pending; next_due_wait_ms returns 1_000ms poll.
+        assert!(!t.on_activity(api_pid, 2_000));
+        assert_eq!(t.next_due_wait_ms(2_000), Some(1_000));
+
+        // Once finished, remaining wait until 1_000 + 60_000 = 61_000 is exact.
+        t.finish(api_pid);
+        assert_eq!(t.next_due_wait_ms(11_000), Some(50_000));
+        assert_eq!(t.next_due_wait_ms(61_000), Some(0));
     }
 }

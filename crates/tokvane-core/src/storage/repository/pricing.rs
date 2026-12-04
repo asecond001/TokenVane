@@ -4,7 +4,7 @@ use super::*;
 
 impl Storage {
     pub fn list_model_pricing(&self) -> CoreResult<Vec<ModelPricingEntry>> {
-        self.with_conn(load_pricing_catalog)
+        self.with_read_conn(|conn| self.cached_pricing_catalog(conn))
     }
 
     pub fn upsert_model_pricing(&self, entry: &ModelPricingEntry) -> CoreResult<()> {
@@ -39,7 +39,9 @@ impl Storage {
                 ],
             )?;
             Ok(())
-        })
+        })?;
+        self.invalidate_pricing_cache();
+        Ok(())
     }
 
     pub fn delete_model_pricing_override(&self, model_pattern: &str) -> CoreResult<()> {
@@ -49,7 +51,9 @@ impl Storage {
                 params![model_pattern],
             )?;
             Ok(())
-        })
+        })?;
+        self.invalidate_pricing_cache();
+        Ok(())
     }
 
     /// Recompute historical costs for all usage events under the latest pricing table
@@ -128,7 +132,7 @@ impl Storage {
         let new_hash = compute_catalog_hash(&merged);
         let total_models = merged.len();
 
-        self.with_conn_mut(|conn| {
+        let res = self.with_conn_mut(|conn| {
             let existing_hash: Option<String> = conn.query_row(
                 "SELECT pricing_catalog_hash FROM app_preferences WHERE id = 1",
                 [],
@@ -217,7 +221,9 @@ impl Storage {
             };
 
             Ok((true, total_models, recomputed))
-        })
+        })?;
+        self.invalidate_pricing_cache();
+        Ok(res)
     }
 }
 

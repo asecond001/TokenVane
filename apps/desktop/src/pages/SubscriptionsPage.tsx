@@ -279,8 +279,11 @@ export function SubscriptionsPage() {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       setNowMs(Date.now());
-    }, 1000);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 

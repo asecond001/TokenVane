@@ -86,6 +86,24 @@ export function useNowTick(intervalMs = 5_000): number {
   return nowMs;
 }
 
+function nextLiveExpiryMs(
+  activeSessions: ActiveSessionSummary[] | null | undefined,
+  nowMs: number
+): number | null {
+  if (!Array.isArray(activeSessions) || activeSessions.length === 0) {
+    return null;
+  }
+  let earliest: number | null = null;
+  for (const s of activeSessions) {
+    if (!isSessionLive(s, nowMs)) continue;
+    const expiry = s.last_active_at_ms + LIVE_ACTIVE_WINDOW_MS;
+    if (earliest === null || expiry < earliest) {
+      earliest = expiry;
+    }
+  }
+  return earliest;
+}
+
 export interface LiveSpeedBadgeProps {
   activeSessions?: ActiveSessionSummary[] | null;
   liveModelSpeeds?: LiveModelSpeed[] | null;
@@ -104,8 +122,21 @@ export function LiveSpeedBadge({
   children,
 }: LiveSpeedBadgeProps) {
   const [hovered, setHovered] = useState(false);
-  const nowMs = useNowTick();
-  const breakdown = computeLiveSpeedBreakdown(activeSessions, liveModelSpeeds, nowMs);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const currentNow = Date.now();
+    const earliest = nextLiveExpiryMs(activeSessions, currentNow);
+    if (earliest === null) {
+      return;
+    }
+    const delayMs = Math.max(50, earliest - currentNow + 50);
+    const timer = window.setTimeout(() => setNowMs(Date.now()), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [activeSessions, nowMs]);
+
+  const effectiveNowMs = Math.max(nowMs, Date.now());
+  const breakdown = computeLiveSpeedBreakdown(activeSessions, liveModelSpeeds, effectiveNowMs);
 
   const tooltipSummary =
     breakdown.items.length > 0

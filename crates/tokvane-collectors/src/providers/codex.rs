@@ -790,15 +790,17 @@ fn extract_codex_credits(payload: &Value, observed_at_ms: i64) -> Option<Provide
     None
 }
 
-/// Read-only loader for Codex's official `~/.codex/session_index.jsonl` explicit thread names.
-pub fn load_codex_session_index_titles(roots: &[PathBuf]) -> Vec<SessionTitleRecord> {
-    load_codex_session_index_titles_from_roots(roots, true)
+/// Discover existing `~/.codex/session_index.jsonl` paths from the given roots + home.
+pub fn codex_session_index_paths(roots: &[PathBuf]) -> Vec<PathBuf> {
+    collect_codex_session_index_paths(roots, true)
+        .into_iter()
+        .collect()
 }
 
-fn load_codex_session_index_titles_from_roots(
+fn collect_codex_session_index_paths(
     roots: &[PathBuf],
     include_default_home: bool,
-) -> Vec<SessionTitleRecord> {
+) -> BTreeSet<PathBuf> {
     let mut index_paths = BTreeSet::new();
     for root in roots {
         let direct = root.join("session_index.jsonl");
@@ -820,6 +822,19 @@ fn load_codex_session_index_titles_from_roots(
             }
         }
     }
+    index_paths
+}
+
+/// Read-only loader for Codex's official `~/.codex/session_index.jsonl` explicit thread names.
+pub fn load_codex_session_index_titles(roots: &[PathBuf]) -> Vec<SessionTitleRecord> {
+    load_codex_session_index_titles_from_roots(roots, true)
+}
+
+fn load_codex_session_index_titles_from_roots(
+    roots: &[PathBuf],
+    include_default_home: bool,
+) -> Vec<SessionTitleRecord> {
+    let index_paths = collect_codex_session_index_paths(roots, include_default_home);
 
     let mut latest_by_session: HashMap<String, SessionTitleRecord> = HashMap::new();
     for path in index_paths {

@@ -165,7 +165,7 @@ export function PreferencesPage({
   const { data: syncStatus } = useQuery({
     queryKey: ['sync-status'],
     queryFn: () => ipc.getSyncStatus(),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   });
 
   const [currencyDraft, setCurrencyDraft] = useState<CurrencyCode>('USD');

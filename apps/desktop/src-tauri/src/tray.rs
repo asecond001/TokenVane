@@ -23,6 +23,11 @@ static FLOATING_PAGE_READY: AtomicBool = AtomicBool::new(false);
 const TRAY_ID: &str = "tokenvane-tray";
 pub const TRAY_POPUP_LABEL: &str = "tray-popup";
 pub const FLOATING_MONITOR_LABEL: &str = "floating-monitor";
+/// Event telling the main window whether it is visible & not minimized so hidden
+/// windows pause clock polling, animations, and live-pulse updates.
+pub const MAIN_VISIBILITY_EVENT: &str = "main-visibility-changed";
+/// Event telling the tray popup whether it is on screen.
+pub const TRAY_VISIBILITY_EVENT: &str = "tray-visibility-changed";
 const MENU_OPEN: &str = "tray_open_main";
 const MENU_SCAN: &str = "tray_scan_now";
 const MENU_FLOAT: &str = "tray_toggle_floating";
@@ -92,9 +97,11 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = app.emit_to("main", MAIN_VISIBILITY_EVENT, true);
     }
     if let Some(popup) = app.get_webview_window(TRAY_POPUP_LABEL) {
         let _ = popup.hide();
+        let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
     }
 }
 
@@ -121,6 +128,9 @@ fn ensure_tray_popup(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     popup.on_window_event(move |ev| {
         if let WindowEvent::Focused(false) = ev {
             let _ = popup_clone.hide();
+            let _ = popup_clone
+                .app_handle()
+                .emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
         }
     });
 
@@ -132,9 +142,11 @@ pub fn toggle_tray_popup(app: &AppHandle, click_pos: Option<PhysicalPosition<f64
     if let Some(popup) = app.get_webview_window(TRAY_POPUP_LABEL) {
         if popup.is_visible().unwrap_or(false) {
             let _ = popup.hide();
+            let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
             return;
         }
         position_tray_popup(&popup, click_pos);
+        let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
         let _ = popup.show();
         let _ = popup.set_focus();
         return;
@@ -144,6 +156,7 @@ pub fn toggle_tray_popup(app: &AppHandle, click_pos: Option<PhysicalPosition<f64
     tauri::async_runtime::spawn(async move {
         if let Some(popup) = ensure_tray_popup(&app_handle) {
             position_tray_popup(&popup, click_pos);
+            let _ = app_handle.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
             let _ = popup.show();
             let _ = popup.set_focus();
         }

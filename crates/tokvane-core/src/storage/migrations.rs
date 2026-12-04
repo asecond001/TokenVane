@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub const CURRENT_SCHEMA_VERSION: i64 = 18;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -252,6 +252,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 17 {
         migrate_v16_to_v17(conn, now_ms)?;
+    }
+
+    if current_version < 18 {
+        migrate_v17_to_v18(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1197,6 +1201,24 @@ fn migrate_v16_to_v17(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
         params![17i64, now_ms],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Adds composite `(provider_id, session_id, timestamp_ms)` index on `usage_events`
+/// so active-session aggregation and per-session latest meta/TPS lookups avoid scanning
+/// full 24-hour event windows.
+fn migrate_v17_to_v18(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_events_provider_session_ts ON usage_events(provider_id, session_id, timestamp_ms);",
+    )?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![18i64, now_ms],
     )?;
     tx.commit()?;
     Ok(())

@@ -1,6 +1,10 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeLiveSpeedBreakdown } from '../components/LiveSpeedBadge';
+import {
+  LIVE_ACTIVE_WINDOW_MS,
+  LiveSpeedBadge,
+  computeLiveSpeedBreakdown,
+} from '../components/LiveSpeedBadge';
 import {
   DEFAULT_FLOATING_MODULES,
   moveFloatingModule,
@@ -269,5 +273,27 @@ describe('v0.4.6 desktop fixes & features', () => {
     const model = buildReceiptModel(makeMonthlyReport(), 'USD', '7.25', new Date(), '2026-10-01 ~ 2026-10-15');
     expect(model.lines).toContainEqual({ kind: 'subtitle', text: 'AI 用量小票 · 2026-10-01 ~ 2026-10-15' });
     expect(model.fileName).toBe('tokenvane-receipt-2026-10-01_2026-10-15.png');
+  });
+
+  it('LiveSpeedBadge fades out at LIVE_ACTIVE_WINDOW_MS using a single expiry timer', () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const active = session({ last_active_at_ms: now - 10_000, latest_output_tps: 80 });
+
+      renderWithQuery(<LiveSpeedBadge activeSessions={[active]} />);
+      expect(screen.getByText('80.0 tok/s')).toBeInTheDocument();
+      expect(vi.getTimerCount()).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(LIVE_ACTIVE_WINDOW_MS - 10_000 + 100);
+      });
+
+      expect(screen.getByText('—')).toBeInTheDocument();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

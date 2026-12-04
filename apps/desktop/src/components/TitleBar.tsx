@@ -224,7 +224,7 @@ export function TitleBar({
 
   return (
     <header
-      className="liquid-chrome relative z-20 flex items-center justify-between px-3 shrink-0 select-none"
+      className={`${hasBackdrop ? 'liquid-chrome' : 'chrome-surface'} relative z-20 flex items-center justify-between px-3 shrink-0 select-none`}
       style={{
         height: '40px',
         backgroundColor: hasBackdrop ? 'var(--bg-translucent-chrome)' : 'var(--surface-glass-chrome)',

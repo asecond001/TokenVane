@@ -103,12 +103,32 @@ pub(super) fn evaluate_subscriptions_with_spend(
         .into_iter()
         .filter(|p| p.is_user_configured && (include_disabled || p.enabled))
         .collect();
+    if filtered_plans.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let observed = load_observed_rate_limits(conn)?;
-    let samples_map = load_window_samples_map(conn, now_ms)?;
+    let samples_map = load_window_samples_map_for_plans(conn, &filtered_plans, &observed, now_ms)?;
     let (today_start_ms, month_start_ms) = local_day_bounds_ms(now_ms, tz_offset_minutes);
     let week_start_ms = now_ms.saturating_sub(7 * DAY_MS);
 
-    let mut spend_cache: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
+    let first_provider = filtered_plans[0].provider_id.as_str();
+    let single_provider = if filtered_plans
+        .iter()
+        .all(|p| p.provider_id.eq_ignore_ascii_case(first_provider))
+    {
+        Some(first_provider)
+    } else {
+        None
+    };
+
+    let today_by_provider =
+        query_period_totals_by_provider(conn, today_start_ms, now_ms, single_provider, None)?;
+    let week_by_provider =
+        query_period_totals_by_provider(conn, week_start_ms, now_ms, single_provider, None)?;
+    let month_by_provider =
+        query_period_totals_by_provider(conn, month_start_ms, now_ms, single_provider, None)?;
+
     let mut out = Vec::with_capacity(filtered_plans.len());
 
     for plan in filtered_plans {
@@ -119,25 +139,15 @@ pub(super) fn evaluate_subscriptions_with_spend(
         let mut status = evaluate_subscription_plan(&plan, samples, &observed, now_ms);
 
         let spend_key = plan.provider_id.to_ascii_lowercase();
-        let (today_cost, week_cost, month_cost, month_tokens) =
-            if let Some(&cached) = spend_cache.get(&spend_key) {
-                cached
-            } else {
-                let today_t =
-                    query_period_totals(conn, today_start_ms, now_ms, Some(&plan.provider_id), None)?;
-                let week_t =
-                    query_period_totals(conn, week_start_ms, now_ms, Some(&plan.provider_id), None)?;
-                let month_t =
-                    query_period_totals(conn, month_start_ms, now_ms, Some(&plan.provider_id), None)?;
-                let tuple = (
-                    today_t.cost_micro_usd,
-                    week_t.cost_micro_usd,
-                    month_t.cost_micro_usd,
-                    month_t.total_tokens(),
-                );
-                spend_cache.insert(spend_key, tuple);
-                tuple
-            };
+        let today_cost = today_by_provider
+            .get(&spend_key)
+            .map_or(0, |t| t.cost_micro_usd);
+        let week_cost = week_by_provider
+            .get(&spend_key)
+            .map_or(0, |t| t.cost_micro_usd);
+        let (month_cost, month_tokens) = month_by_provider
+            .get(&spend_key)
+            .map_or((0, 0), |t| (t.cost_micro_usd, t.total_tokens()));
 
         status.today_cost_micro_usd = today_cost;
         status.week_cost_micro_usd = week_cost;

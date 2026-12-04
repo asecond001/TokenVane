@@ -527,6 +527,17 @@ fn observed_snapshot_is_fresh(
     }
 }
 
+pub(crate) fn has_authoritative_observed_snapshot(
+    provider_id: &str,
+    rule: &SubscriptionWindowRule,
+    observed: &[ObservedRateLimitWindow],
+    now_ms: i64,
+) -> bool {
+    match_observed_snapshot(provider_id, rule, observed, now_ms).is_some_and(|obs| {
+        matches!(obs.source.as_deref(), Some("official_cli") | Some("official_api"))
+    })
+}
+
 fn match_observed_snapshot<'a>(
     provider_id: &str,
     rule: &SubscriptionWindowRule,

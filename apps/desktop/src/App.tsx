@@ -4,8 +4,14 @@ import { type EventCallback, listen } from '@tauri-apps/api/event';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { WorkspaceBackdrop } from './components/WorkspaceBackdrop';
-import { ipc, isTauriRuntime } from './lib/ipc';
-import { CLOCK_REFRESH_MS, createUsageRefresher } from './lib/liveRefresh';
+import {
+  ipc,
+  isTauriRuntime,
+  onFloatingVisibilityChanged,
+  onMainVisibilityChanged,
+  onTrayVisibilityChanged,
+} from './lib/ipc';
+import { CLOCK_REFRESH_MS, createUsageRefresher, type UsageRefresher } from './lib/liveRefresh';
 import { TRAY_SUMMARY_QUERY_KEY } from './lib/queryKeys';
 import { checkForUpdates } from './lib/updater';
 
@@ -123,12 +129,60 @@ export function App() {
   const inFlightPrefsWritesRef = useRef(0);
   const latestPrefsWriteIdRef = useRef(0);
   const [livePulseSeq, setLivePulseSeq] = useState(0);
+  const [windowVisible, setWindowVisible] = useState(() =>
+    isFloatingView ? !isTauriRuntime() : true
+  );
+  const windowVisibleRef = useRef(windowVisible);
+  windowVisibleRef.current = windowVisible;
+  const usageRefresherRef = useRef<UsageRefresher | null>(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.windowHidden = windowVisible ? 'false' : 'true';
+    if (windowVisible) {
+      usageRefresherRef.current?.notifyVisible();
+    }
+  }, [windowVisible]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const onVis = (visible: boolean) => {
+      if (disposed) return;
+      windowVisibleRef.current = visible;
+      setWindowVisible(visible);
+    };
+    const subPromise = isFloatingView
+      ? onFloatingVisibilityChanged(onVis)
+      : isTrayView
+        ? onTrayVisibilityChanged(onVis)
+        : onMainVisibilityChanged(onVis);
+    void subPromise.then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    if (isFloatingView) {
+      void ipc
+        .getFloatingWindowVisible()
+        .then((visible) => {
+          if (!disposed) onVis(visible);
+        })
+        .catch(() => {
+          if (!disposed) onVis(true);
+        });
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [isFloatingView, isTrayView]);
 
   const { data: bootstrap } = useQuery({
     queryKey: ['bootstrap'],
     queryFn: () => ipc.getBootstrapState(),
     enabled: !isAuxView,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const { data: preferences } = useQuery({
@@ -141,7 +195,7 @@ export function App() {
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
     queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
     enabled: !isAuxView,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   // Sync persisted preferences once on bootstrap
@@ -180,8 +234,16 @@ export function App() {
     if (!isTauriRuntime()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
-    const usageRefresher = createUsageRefresher(queryClient);
-    unlisteners.push(usageRefresher.dispose);
+    const usageRefresher = createUsageRefresher(queryClient, {
+      isHidden: () =>
+        !windowVisibleRef.current ||
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden'),
+    });
+    usageRefresherRef.current = usageRefresher;
+    unlisteners.push(() => {
+      usageRefresherRef.current = null;
+      usageRefresher.dispose();
+    });
 
     // `listen` resolves asynchronously; if the effect is torn down first, drop
     // the late subscription immediately instead of leaking it.
@@ -198,7 +260,9 @@ export function App() {
     };
 
     subscribe('usage-updated', () => {
-      setLivePulseSeq((seq) => seq + 1);
+      if (windowVisibleRef.current) {
+        setLivePulseSeq((seq) => seq + 1);
+      }
       usageRefresher.schedule();
     });
 

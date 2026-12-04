@@ -41,7 +41,7 @@ impl Storage {
                 where_and = scope.sql_and
             );
 
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = conn.prepare_cached(&sql)?;
             let mut events = Vec::new();
             let rows = stmt.query_map(params_from_iter(bound), |row| {
                 Ok(RawSpeedEvent {
@@ -323,7 +323,7 @@ pub(super) fn query_speed_latency_from_hourly_rollups(
         where_and = scope.sql_and
     );
 
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut buckets = Vec::new();
     let rows = stmt.query_map(params_from_iter(bound), |row| {
         Ok(RollupSpeedBucket {

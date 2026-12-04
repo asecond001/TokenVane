@@ -66,7 +66,7 @@ export function Sidebar({ traySummary, hasBackdrop = false }: SidebarProps) {
 
   return (
     <aside
-      className="liquid-chrome relative z-10 flex flex-col justify-between shrink-0 h-full"
+      className={`${hasBackdrop ? 'liquid-chrome' : 'chrome-surface'} relative z-10 flex flex-col justify-between shrink-0 h-full`}
       style={{
         width: '208px',
         backgroundColor: hasBackdrop ? 'var(--bg-translucent-chrome)' : 'var(--surface-glass-chrome)',
