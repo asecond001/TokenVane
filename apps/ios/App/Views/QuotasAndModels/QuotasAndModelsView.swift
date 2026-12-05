@@ -29,10 +29,20 @@ private enum ActiveAccountSheet: Identifiable {
     }
 }
 
+private struct RemotePlanGroup: Identifiable {
+    let id: String
+    let deviceName: String
+    let providerId: String
+    let planName: String
+    let monthlyFeeMicroUsd: Int64
+    let items: [RemoteSubscriptionSnapshotDTO]
+}
+
 public struct QuotasAndModelsView: View {
     @Environment(\.openURL) private var openURL
     @Bindable var store: AppStore
     @State private var activeSheet: ActiveAccountSheet?
+    @State private var selectedWindowDetail: RemoteSubscriptionSnapshotDTO?
 
     private static let officialBalanceProviders: Set<String> = [
         "kimi_code",
@@ -46,24 +56,69 @@ public struct QuotasAndModelsView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                accountHubHeader
-                HairlineDivider(insetLeading: 16)
-                subscriptionsSection
-                if !store.localSubscriptions.isEmpty {
-                    HairlineDivider(insetLeading: 16)
-                    localSubscriptionsSection
+        List {
+            summaryHeaderSection
+
+            if planGroups.isEmpty {
+                Section {
+                    Text(L10n.tr("quotas.waiting", default: "订阅窗口待同步，或点击右上角添加本机计划"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } header: {
+                    Text(L10n.tr("quotas.section.title", default: "已同步订阅窗口"))
+                        .font(.caption.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.label)
                 }
-                HairlineDivider(insetLeading: 16)
-                paygAccountsSection
+                .listRowBackground(SemanticColors.surfaceCard)
+            } else {
+                ForEach(planGroups) { group in
+                    Section {
+                        ForEach(group.items) { sub in
+                            Button {
+                                selectedWindowDetail = sub
+                            } label: {
+                                subscriptionWindowRow(sub)
+                            }
+                            .buttonStyle(.plain)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                let isPinned = store.pinnedWatchKeys.contains(sub.id)
+                                Button {
+                                    Task { await store.toggleLiveActivityWatch(for: sub) }
+                                } label: {
+                                    Label(
+                                        isPinned
+                                            ? L10n.tr("quota.unpin_live_activity", default: "停止")
+                                            : L10n.tr("quota.pin_live_activity", default: "盯盘"),
+                                        systemImage: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
+                                    )
+                                }
+                                .tint(isPinned ? SemanticColors.statusDanger : SemanticColors.accentSlate)
+                            }
+                        }
+                    } header: {
+                        planGroupHeader(group)
+                    }
+                    .listRowBackground(SemanticColors.surfaceCard)
+                }
             }
-            .padding(.bottom, 24)
+
+            if !store.localSubscriptions.isEmpty {
+                localSubscriptionsSection
+            }
+
+            paygAccountsSection
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .listRowSeparatorTint(SemanticColors.hairline)
         .refreshable {
             await store.triggerManualSync()
         }
         .background(Color.clear)
+        .sheet(item: $selectedWindowDetail) { sub in
+            QuotaWindowDetailSheet(store: store, subscription: sub)
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .create:
@@ -130,146 +185,24 @@ public struct QuotasAndModelsView: View {
         return sum
     }
 
-    private var accountHubHeader: some View {
+    private var summaryHeaderSection: some View {
         let paygCount = filteredRemotePayg.count + store.paygAccounts.count
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("quotas.hub.title", default: "账户与配额中心"))
-                        .font(.subheadline.weight(.semibold))
-                    Text(
-                        L10n.trFormat(
-                            "quotas.hub.summary",
-                            default: "%lld 项订阅 · %lld 个按量账户 · 月固定 %@",
-                            Int64(uniqueSubscriptionCount),
-                            Int64(paygCount),
-                            TokenVaneFormatters.formatCurrency(
-                                totalMonthlyCommitmentMicroUsd,
-                                currency: store.currency,
-                                rateString: store.usdToCnyRate
-                            )
-                        )
-                    )
-                    .font(.caption2)
-                    .tabularMetrics()
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    activeSheet = .create
-                } label: {
-                    Label(L10n.tr("quotas.hub.add", default: "添加账户"), systemImage: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .accessibilityIdentifier("quotas.addAccountButton")
-            }
-
-            if let feedback = store.liveActivityFeedback {
-                HStack(spacing: 8) {
-                    Text(feedback.message)
-                        .font(.caption)
-                        .foregroundStyle(SemanticColors.statusWarning)
-                    Spacer()
-                    if feedback.canOpenSettings,
-                       let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                        Button(L10n.tr("live_activity.open_settings", default: "系统设置")) {
-                            openURL(settingsURL)
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                    Button {
-                        store.dismissLiveActivityFeedback()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-
-            if let error = store.lastErrorMessage {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(SemanticColors.statusDanger)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-    }
-
-    // MARK: - Synced Remote Subscriptions
-
-    private var groupedSubscriptions: [(deviceName: String, items: [RemoteSubscriptionSnapshotDTO])] {
-        let grouped = Dictionary(grouping: filteredSubscriptions, by: \.deviceDisplayName)
-        return grouped.keys.sorted().map { key in
-            let sortedItems = (grouped[key] ?? []).sorted { $0.usedPercent > $1.usedPercent }
-            return (deviceName: key, items: sortedItems)
-        }
-    }
-
-    private var subscriptionsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(L10n.tr("quotas.section.title", default: "已同步订阅窗口"))
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-            }
-
-            if groupedSubscriptions.isEmpty {
-                Text(L10n.tr("quotas.waiting", default: "订阅窗口待同步，或点击右上角添加本机计划"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(groupedSubscriptions, id: \.deviceName) { group in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(group.deviceName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            ForEach(group.items) { sub in
-                                subscriptionRow(sub)
-                                HairlineDivider()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
-    }
-
-    private func subscriptionRow(_ sub: RemoteSubscriptionSnapshotDTO) -> some View {
-        let isPinned = store.pinnedWatchKeys.contains(sub.id)
-        let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent)
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(TokenVaneFormatters.providerColor(sub.providerId))
-                    .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(sub.planName) · \(sub.windowLabel)")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if sub.monthlyFeeMicroUsd > 0 {
+        return Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L10n.tr("quotas.hub.title", default: "账户与配额中心"))
+                            .font(.subheadline.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.title)
                         Text(
                             L10n.trFormat(
-                                "quotas.fee_per_month",
-                                default: "%@/月",
+                                "quotas.hub.summary",
+                                default: "%lld 项订阅 · %lld 个按量账户 · 月固定 %@",
+                                Int64(uniqueSubscriptionCount),
+                                Int64(paygCount),
                                 TokenVaneFormatters.formatCurrency(
-                                    sub.monthlyFeeMicroUsd,
+                                    totalMonthlyCommitmentMicroUsd,
                                     currency: store.currency,
                                     rateString: store.usdToCnyRate
                                 )
@@ -279,43 +212,151 @@ public struct QuotasAndModelsView: View {
                         .tabularMetrics()
                         .foregroundStyle(.secondary)
                     }
-                }
-                Spacer()
-                Button {
-                    Task { await store.toggleLiveActivityWatch(for: sub) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right")
-                            .font(.caption2)
-                        Text(
-                            isPinned
-                                ? L10n.tr("quota.unpin_live_activity", default: "停止")
-                                : L10n.tr("quota.pin_live_activity", default: "盯盘")
-                        )
-                        .font(.caption2.weight(.medium))
+                    Spacer()
+                    Button {
+                        activeSheet = .create
+                    } label: {
+                        Label(L10n.tr("quotas.hub.add", default: "添加账户"), systemImage: "plus")
+                            .font(.caption.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.label)
+                            .foregroundStyle(SemanticColors.accentButtonForeground)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(SemanticColors.accentPrimary, in: Capsule(style: .continuous))
                     }
-                    .foregroundStyle(isPinned ? SemanticColors.statusDanger : SemanticColors.accentIndigo)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(
-                                isPinned ? SemanticColors.statusDanger.opacity(0.4) : SemanticColors.accentIndigo.opacity(0.4),
-                                lineWidth: 1
-                            )
-                    )
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("quotas.addAccountButton")
                 }
-                .buttonStyle(.plain)
-            }
 
-            HStack {
-                LinearProgressStrip(progressPercent: sub.usedPercent, tint: severityColor)
+                if let feedback = store.liveActivityFeedback {
+                    HStack(spacing: 8) {
+                        Text(feedback.message)
+                            .font(.caption)
+                            .foregroundStyle(SemanticColors.statusWarning)
+                        Spacer()
+                        if feedback.canOpenSettings,
+                           let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                            Button(L10n.tr("live_activity.open_settings", default: "系统设置")) {
+                                openURL(settingsURL)
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        Button {
+                            store.dismissLiveActivityFeedback()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+
+                if let error = store.lastErrorMessage {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(SemanticColors.statusDanger)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(SemanticColors.surfaceCard)
+    }
+
+    // MARK: - Synced Remote Subscriptions Grouped by Plan
+
+    private var planGroups: [RemotePlanGroup] {
+        let grouped = Dictionary(grouping: filteredSubscriptions) { sub in
+            "\(sub.deviceId)::\(sub.providerId)::\(sub.planId)"
+        }
+        return grouped.compactMap { key, rows in
+            guard let first = rows.first else { return nil }
+            let sortedItems = rows.sorted { $0.usedPercent > $1.usedPercent }
+            return RemotePlanGroup(
+                id: key,
+                deviceName: first.deviceDisplayName,
+                providerId: first.providerId,
+                planName: first.planName,
+                monthlyFeeMicroUsd: first.monthlyFeeMicroUsd,
+                items: sortedItems
+            )
+        }
+        .sorted { lhs, rhs in
+            let lMax = lhs.items.map(\.usedPercent).max() ?? 0
+            let rMax = rhs.items.map(\.usedPercent).max() ?? 0
+            if lMax != rMax { return lMax > rMax }
+            return lhs.planName < rhs.planName
+        }
+    }
+
+    private func planGroupHeader(_ group: RemotePlanGroup) -> some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(TokenVaneFormatters.providerColor(group.providerId))
+                .frame(width: 7, height: 7)
+            Text(group.planName)
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
+                .foregroundStyle(.primary)
+                .textCase(nil)
+            Text("· \(group.deviceName)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+                .lineLimit(1)
+            Spacer()
+            if group.monthlyFeeMicroUsd > 0 {
+                Text(
+                    L10n.trFormat(
+                        "quotas.fee_per_month",
+                        default: "%@/月",
+                        TokenVaneFormatters.formatCurrency(
+                            group.monthlyFeeMicroUsd,
+                            currency: store.currency,
+                            rateString: store.usdToCnyRate
+                        )
+                    )
+                )
+                .font(.caption2)
+                .tabularMetrics()
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+            }
+        }
+    }
+
+    private func subscriptionWindowRow(_ sub: RemoteSubscriptionSnapshotDTO) -> some View {
+        let isPinned = store.pinnedWatchKeys.contains(sub.id)
+        let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(sub.windowLabel)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if isPinned {
+                    Label(L10n.tr("quota.pinned_badge", default: "盯盘中"), systemImage: "dot.radiowaves.left.and.right")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(SemanticColors.statusLive)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(SemanticColors.statusLiveSoft, in: Capsule(style: .continuous))
+                }
+
+                Spacer()
+
                 Text(TokenVaneFormatters.formatPercent(sub.usedPercent))
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .tabularMetrics()
                     .foregroundStyle(severityColor)
-                    .frame(width: 52, alignment: .trailing)
             }
+
+            LinearProgressStrip(progressPercent: sub.usedPercent, tint: severityColor)
 
             HStack {
                 Text(
@@ -336,15 +377,13 @@ public struct QuotasAndModelsView: View {
             }
         }
         .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 
     // MARK: - Local Subscriptions (iPhone configured)
 
     private var localSubscriptionsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("quotas.local.title", default: "本机订阅计划"))
-                .font(.subheadline.weight(.semibold))
-
+        Section {
             ForEach(store.localSubscriptions) { status in
                 let plan = status.plan
                 let tierOptions = store.subscriptionTemplates.filter {
@@ -396,9 +435,12 @@ public struct QuotasAndModelsView: View {
                                 )
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(plan.enabled ? SemanticColors.statusLive : .secondary)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .background(
+                                    plan.enabled ? SemanticColors.statusLiveSoft : SemanticColors.surfaceSubtle,
+                                    in: Capsule(style: .continuous)
+                                )
                             }
                             .buttonStyle(.plain)
 
@@ -437,22 +479,15 @@ public struct QuotasAndModelsView: View {
                                 } label: {
                                     Text(L10n.tr("quotas.tier.picker", default: "档位"))
                                         .font(.caption2.weight(.medium))
+                                        .foregroundStyle(SemanticColors.accentSlate)
                                 }
                             } else {
                                 Button(L10n.tr("models.action.edit", default: "编辑")) {
                                     activeSheet = .editSubscription(status)
                                 }
                                 .font(.caption2.weight(.medium))
+                                .foregroundStyle(SemanticColors.accentSlate)
                             }
-
-                            Button(role: .destructive) {
-                                Task { _ = await store.deleteSubscriptionPlan(planId: plan.planId) }
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption2)
-                                    .foregroundStyle(SemanticColors.statusDanger)
-                            }
-                            .buttonStyle(.plain)
                         }
                     }
 
@@ -463,12 +498,11 @@ public struct QuotasAndModelsView: View {
 
                     ForEach(status.windows) { win in
                         let color = TokenVaneFormatters.quotaSeverityColor(usedPercent: win.usedPercent)
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(win.label)
                                     .font(.caption.weight(.medium))
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(1)
                                 Spacer()
                                 Text(TokenVaneFormatters.formatPercent(win.usedPercent))
                                     .font(.caption.weight(.semibold))
@@ -493,12 +527,21 @@ public struct QuotasAndModelsView: View {
                     }
                 }
                 .opacity(plan.enabled ? 1.0 : 0.58)
-                .padding(.vertical, 6)
-                HairlineDivider()
+                .padding(.vertical, 4)
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        Task { _ = await store.deleteSubscriptionPlan(planId: plan.planId) }
+                    } label: {
+                        Label(L10n.tr("common.delete", default: "删除"), systemImage: "trash")
+                    }
+                }
             }
+        } header: {
+            Text(L10n.tr("quotas.local.title", default: "本机订阅计划"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     // MARK: - Pay-as-you-go (Remote + Local)
@@ -507,28 +550,33 @@ public struct QuotasAndModelsView: View {
         let localList = store.paygAccounts
         let remoteList = filteredRemotePayg
 
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("quotas.payg.title", default: "按量付费 / API 余额"))
-                .font(.subheadline.weight(.semibold))
-
+        return Section {
             if localList.isEmpty && remoteList.isEmpty {
                 Text(L10n.tr("quotas.payg.empty", default: "点击右上角添加 API Key 或手工余额追踪"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
             } else {
                 ForEach(localList) { status in
                     localPaygRow(status)
-                    HairlineDivider()
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Task { _ = await store.deletePaygAccount(accountId: status.account.accountId) }
+                            } label: {
+                                Label(L10n.tr("common.delete", default: "删除"), systemImage: "trash")
+                            }
+                        }
                 }
                 ForEach(remoteList) { remote in
                     remotePaygRow(remote)
-                    HairlineDivider()
                 }
             }
+        } header: {
+            Text(L10n.tr("quotas.payg.title", default: "按量付费 / API 余额"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     private func localPaygRow(_ status: PaygAccountStatusDTO) -> some View {
@@ -536,7 +584,6 @@ public struct QuotasAndModelsView: View {
         let isRefreshing = store.refreshingPaygAccountIds.contains(acct.accountId)
         let supportsOfficial = Self.officialBalanceProviders.contains(acct.providerId)
         let hasSavedKey = !store.loadSecretMasked(account: .providerApiKey(acct.accountId)).isEmpty
-            || !store.loadSecretMasked(account: .providerApiKey(acct.providerId)).isEmpty
 
         let balanceText: String = {
             if let off = status.officialBalance {
@@ -548,12 +595,12 @@ public struct QuotasAndModelsView: View {
             return "—"
         }()
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(TokenVaneFormatters.providerColor(acct.providerId))
                     .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(acct.accountName)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2)
@@ -609,10 +656,11 @@ public struct QuotasAndModelsView: View {
                             Text(L10n.tr("quotas.payg.refresh", default: "刷新余额"))
                                 .font(.caption2.weight(.medium))
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                     }
+                    .buttonStyle(.plain)
                     .disabled(isRefreshing)
                 }
 
@@ -622,14 +670,7 @@ public struct QuotasAndModelsView: View {
                     activeSheet = .editPayg(status)
                 }
                 .font(.caption2.weight(.medium))
-
-                Button(role: .destructive) {
-                    Task { _ = await store.deletePaygAccount(accountId: acct.accountId) }
-                } label: {
-                    Text(L10n.tr("common.delete", default: "删除"))
-                        .font(.caption2)
-                        .foregroundStyle(SemanticColors.statusDanger)
-                }
+                .foregroundStyle(SemanticColors.accentSlate)
             }
         }
         .padding(.vertical, 4)
@@ -666,7 +707,7 @@ public struct QuotasAndModelsView: View {
             return max(0.0, (Double(remote.monthCostMicroUsd) / Double(budgetMicro)) * 100.0)
         }()
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top, spacing: 8) {
                 Circle()
                     .fill(TokenVaneFormatters.providerColor(remote.providerId))
@@ -681,16 +722,19 @@ public struct QuotasAndModelsView: View {
                         Text(badgeLabel)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(hasOfficialBalance ? SemanticColors.statusLive : .secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                hasOfficialBalance ? SemanticColors.statusLiveSoft : SemanticColors.surfaceSubtle,
+                                in: Capsule(style: .continuous)
+                            )
                         if !remote.enabled {
                             Text(L10n.tr("quotas.status.paused", default: "已停用"))
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                         }
                     }
                     Text("\(remote.deviceDisplayName) · \(TokenVaneFormatters.providerDisplayName(remote.providerId))")
@@ -782,6 +826,129 @@ public struct QuotasAndModelsView: View {
             displayCurrency: store.currency,
             rateString: store.usdToCnyRate
         )
+    }
+}
+
+private struct QuotaWindowDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: AppStore
+    let subscription: RemoteSubscriptionSnapshotDTO
+
+    var body: some View {
+        let isPinned = store.pinnedWatchKeys.contains(subscription.id)
+        let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: subscription.usedPercent)
+
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(TokenVaneFormatters.providerColor(subscription.providerId))
+                                .frame(width: 8, height: 8)
+                            Text(subscription.planName)
+                                .font(.headline.weight(.semibold))
+                                .tracking(VaneTypography.Tracking.title)
+                            Spacer()
+                            Text(TokenVaneFormatters.formatPercent(subscription.usedPercent))
+                                .font(.title3.weight(.bold))
+                                .tabularMetrics()
+                                .foregroundStyle(severityColor)
+                        }
+
+                        Text(subscription.windowLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        LinearProgressStrip(progressPercent: subscription.usedPercent, tint: severityColor)
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(SemanticColors.surfaceCard)
+
+                Section(L10n.tr("quota.detail.info", default: "窗口详情")) {
+                    detailRow(
+                        title: L10n.tr("quota.detail.device", default: "所属设备"),
+                        value: subscription.deviceDisplayName
+                    )
+                    detailRow(
+                        title: L10n.tr("quota.detail.provider", default: "服务商"),
+                        value: TokenVaneFormatters.providerDisplayName(subscription.providerId)
+                    )
+                    detailRow(
+                        title: L10n.tr("quota.detail.source", default: "数据来源"),
+                        value: (subscription.source == "official_header" || subscription.source == "official_api" || subscription.source == "official_cli" || subscription.source == "official_log_snapshot")
+                            ? L10n.tr("overview.quotas.source.official", default: "官方")
+                            : L10n.tr("overview.quotas.source.estimated", default: "推算")
+                    )
+                    HStack {
+                        Text(L10n.tr("quota.detail.reset", default: "重置时间"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        QuotaCountdownText(
+                            resetsAtMs: subscription.resetsAtMs,
+                            activeSuffix: L10n.tr("quota.reset_suffix", default: "后重置")
+                        )
+                        .font(.subheadline.weight(.medium))
+                        .tabularMetrics()
+                    }
+                }
+                .listRowBackground(SemanticColors.surfaceCard)
+
+                Section {
+                    Button {
+                        Task {
+                            await store.toggleLiveActivityWatch(for: subscription)
+                            dismiss()
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label(
+                                isPinned
+                                    ? L10n.tr("quota.detail.stop_watch", default: "结束灵动岛实时盯盘")
+                                    : L10n.tr("quota.detail.start_watch", default: "加入灵动岛实时盯盘"),
+                                systemImage: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.label)
+                            .foregroundStyle(isPinned ? .white : SemanticColors.accentButtonForeground)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .listRowBackground(isPinned ? SemanticColors.statusDanger : SemanticColors.accentPrimary)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(SemanticColors.surfaceCanvas)
+            .navigationTitle(subscription.windowLabel)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("common.done", default: "完成")) {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .tracking(VaneTypography.Tracking.body)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func detailRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.subheadline.weight(.medium))
+                .tabularMetrics()
+        }
     }
 }
 

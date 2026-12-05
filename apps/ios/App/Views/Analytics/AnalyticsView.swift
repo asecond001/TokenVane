@@ -62,6 +62,7 @@ private struct SeriesScaleEntry {
 public struct AnalyticsView: View {
     @Bindable var store: AppStore
     @State private var subMode: AnalyticsSubMode = .trends
+    @State private var showingChartOptions = false
     @State private var selectedBucketMs: Int64?
     @State private var selectedChartDate: Date?
     @State private var exportItem: ExportFileItem?
@@ -75,18 +76,16 @@ public struct AnalyticsView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Picker(L10n.tr("analytics.picker.view", default: "视图"), selection: $subMode) {
-                    ForEach(AnalyticsSubMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
+            LazyVStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    CapsuleSegmentedControl(
+                        options: AnalyticsSubMode.allCases,
+                        selection: $subMode,
+                        style: .contained
+                    ) { $0.title }
+                    .accessibilityIdentifier("analytics.subModePicker")
+                    Spacer(minLength: 0)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .accessibilityIdentifier("analytics.subModePicker")
-
-                HairlineDivider()
 
                 if subMode == .trends {
                     trendsSection
@@ -94,7 +93,12 @@ public struct AnalyticsView: View {
                     monthlySection
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+        }
+        .refreshable {
+            await store.triggerManualSync()
         }
         .background(Color.clear)
         .sheet(item: $exportItem) { item in
@@ -131,142 +135,201 @@ public struct AnalyticsView: View {
         let tickDates = sampledTickDates(buckets: report?.buckets ?? [], stepSec: stepSec)
 
         return VStack(alignment: .leading, spacing: 14) {
-            trendsControls(scaleEntries: scaleEntries)
+            // Single-row primary metric selector directly on neutral canvas
+            CapsuleSegmentedControl(
+                options: TrendMetricMode.allCases,
+                selection: $store.trendMetric,
+                style: .floating
+            ) { $0.label }
 
-            // Crosshair readout strip
-            if let bucketMs = selectedBucketMs,
-               let summary = bucketSummary(bucketMs: bucketMs, report: report) {
-                HStack {
-                    Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: isDateOnly))
-                        .font(.caption.weight(.semibold))
-                        .tabularMetrics()
+            // Main chart card
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    if let bucketMs = selectedBucketMs,
+                       let summary = bucketSummary(bucketMs: bucketMs, report: report) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: isDateOnly))
+                                .font(.caption.weight(.semibold))
+                                .tabularMetrics()
+                            Text("\(TokenVaneFormatters.formatCompactTokens(summary.tokens)) · \(TokenVaneFormatters.formatCurrency(summary.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(summary.requests) req")
+                                .font(.caption2.weight(.semibold))
+                                .tabularMetrics()
+                                .foregroundStyle(SemanticColors.accentSlate)
+                        }
+                    } else {
+                        Text("\(store.trendDimension.label) · \(granularity.label)")
+                            .font(.subheadline.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
+                            .foregroundStyle(.secondary)
+                    }
+
                     Spacer()
-                    Text("\(TokenVaneFormatters.formatCompactTokens(summary.tokens)) · \(TokenVaneFormatters.formatCurrency(summary.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(summary.requests) req")
-                        .font(.caption.weight(.semibold))
-                        .tabularMetrics()
-                        .foregroundStyle(SemanticColors.accentIndigo)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(SemanticColors.surfaceSubtle)
-            } else if let report {
-                HStack {
-                    Text(
-                        L10n.trFormat(
-                            "analytics.effective_granularity",
-                            default: "粒度 · %@",
-                            report.effectiveGranularity.label
-                        )
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    Spacer()
+
                     if store.comparePreviousPeriod && store.timeRange != .all && !overlayPoints.isEmpty {
                         HStack(spacing: 4) {
                             Rectangle()
                                 .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 16, height: 2)
-                            Text(L10n.tr("trends.prev_period", default: "上期对照"))
+                                .frame(width: 12, height: 2)
+                            Text(L10n.tr("trends.prev_period", default: "上期"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            if flatPoints.isEmpty {
-                Text(L10n.tr("analytics.trends.waiting", default: "等待趋势数据"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 36)
-            } else {
-                trendsChart(
-                    flatPoints: flatPoints,
-                    overlayPoints: overlayPoints,
-                    scaleEntries: scaleEntries,
-                    domainRange: domainRange,
-                    tickDates: tickDates,
-                    stepSec: stepSec,
-                    stepMs: stepMs,
-                    isSubDay: isSubDay,
-                    buckets: report?.buckets ?? []
-                )
-            }
-
-            HairlineDivider(insetLeading: 16)
-
-            // Period comparison flat table
-            VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.tr("analytics.comparison.title", default: "环比对比"))
-                    .font(.subheadline.weight(.semibold))
-                let comparisons = report?.comparisons ?? []
-                ForEach(Array(comparisons.enumerated()), id: \.element.id) { idx, row in
-                    let dotColor = colorByKey[row.key]
-                        ?? TokenVaneFormatters.seriesColor(
-                            dimensionKey: store.trendDimension.rawValue,
-                            seriesKey: row.key,
-                            index: idx
-                        )
-                    let isFocused = store.focusedSeriesKey == row.key
-                    let delta = store.trendMetric == .cost ? row.costDeltaPct : row.deltaPct
 
                     Button {
-                        store.focusedSeriesKey = isFocused ? nil : row.key
+                        showingChartOptions = true
                     } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 7, height: 7)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.label)
-                                    .font(.caption.weight(isFocused ? .bold : .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text("\(row.requests) req · 命中 \(TokenVaneFormatters.formatPercent(row.cacheHitRatio * 100, decimals: 0))")
-                                    .font(.caption2)
-                                    .tabularMetrics()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(comparisonPrimaryValue(row))
-                                    .font(.caption.weight(.medium))
-                                    .tabularMetrics()
-                                    .foregroundStyle(.primary)
-                                Text(store.timeRange == .all ? "—" : formatDelta(delta))
-                                    .font(.caption2.weight(.semibold))
-                                    .tabularMetrics()
-                                    .foregroundStyle(store.timeRange == .all ? Color.secondary : deltaColor(delta))
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, isFocused ? 6 : 0)
-                        .background(
-                            isFocused ? SemanticColors.surfaceSubtle : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 32)
+                            .background(
+                                SemanticColors.surfaceSubtle,
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            )
                     }
                     .buttonStyle(.plain)
-                    HairlineDivider()
+                    .accessibilityIdentifier("analytics.chartOptionsButton")
+                    .popover(isPresented: $showingChartOptions) {
+                        chartOptionsPopoverContent(scaleEntries: scaleEntries)
+                    }
+                }
+
+                if flatPoints.isEmpty {
+                    Text(L10n.tr("analytics.trends.waiting", default: "等待趋势数据"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 40)
+                } else {
+                    trendsChart(
+                        flatPoints: flatPoints,
+                        overlayPoints: overlayPoints,
+                        scaleEntries: scaleEntries,
+                        domainRange: domainRange,
+                        tickDates: tickDates,
+                        stepSec: stepSec,
+                        stepMs: stepMs,
+                        isSubDay: isSubDay,
+                        buckets: report?.buckets ?? []
+                    )
+                }
+
+                if !scaleEntries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(scaleEntries, id: \.key) { entry in
+                                let focused = store.focusedSeriesKey == entry.key
+                                let dimmed = (store.focusedSeriesKey != nil && !focused)
+                                Button {
+                                    store.focusedSeriesKey = focused ? nil : entry.key
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(entry.color)
+                                            .frame(width: 7, height: 7)
+                                        Text(entry.label)
+                                            .font(.caption2.weight(focused ? .semibold : .regular))
+                                            .tracking(VaneTypography.Tracking.compact)
+                                            .foregroundStyle(focused ? Color.primary : Color.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .opacity(dimmed ? 0.42 : 1.0)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 16)
+            .surfaceCard()
+
+            // Standalone period-over-period comparison card
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.tr("analytics.comparison.title", default: "环比对比"))
+                    .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
+
+                let comparisons = report?.comparisons ?? []
+                if comparisons.isEmpty {
+                    Text(L10n.tr("analytics.comparison.waiting", default: "等待周期对比数据"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } else {
+                    ForEach(Array(comparisons.enumerated()), id: \.element.id) { idx, row in
+                        let dotColor = colorByKey[row.key]
+                            ?? TokenVaneFormatters.seriesColor(
+                                dimensionKey: store.trendDimension.rawValue,
+                                seriesKey: row.key,
+                                index: idx
+                            )
+                        let isFocused = store.focusedSeriesKey == row.key
+                        let delta = store.trendMetric == .cost ? row.costDeltaPct : row.deltaPct
+
+                        Button {
+                            store.focusedSeriesKey = isFocused ? nil : row.key
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.label)
+                                        .font(.subheadline.weight(isFocused ? .semibold : .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("\(TokenVaneFormatters.formatExactInt(row.requests)) req · 命中 \(TokenVaneFormatters.formatPercent(row.cacheHitRatio * 100, decimals: 0))")
+                                        .font(.caption2)
+                                        .tracking(VaneTypography.Tracking.compact)
+                                        .tabularMetrics()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text(comparisonPrimaryValue(row))
+                                        .font(.subheadline.weight(.semibold))
+                                        .tabularMetrics()
+                                        .foregroundStyle(.primary)
+                                    Text(store.timeRange == .all ? "—" : formatDelta(delta))
+                                        .font(.caption2.weight(.medium))
+                                        .tracking(VaneTypography.Tracking.compact)
+                                        .tabularMetrics()
+                                        .foregroundStyle(store.timeRange == .all ? Color.secondary : deltaColor(delta))
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, isFocused ? 8 : 0)
+                            .background(
+                                isFocused ? SemanticColors.surfaceSubtle : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        if row.id != comparisons.last?.id {
+                            HairlineDivider()
+                        }
+                    }
+                }
+            }
+            .surfaceCard()
         }
     }
 
-    private func trendsControls(scaleEntries: [SeriesScaleEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker(L10n.tr("trends.metric.label", default: "指标"), selection: $store.trendMetric) {
-                ForEach(TrendMetricMode.allCases) { m in
-                    Text(m.label).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
+    @ViewBuilder
+    private func chartOptionsPopoverContent(scaleEntries: [SeriesScaleEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.tr("analytics.chart_options.title", default: "图表显示设置"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
+                .foregroundStyle(.secondary)
 
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("analytics.dimension", default: "维度"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
                 Picker(L10n.tr("analytics.dimension", default: "维度"), selection: $store.trendDimension) {
                     ForEach(StackDimensionDTO.allCases, id: \.self) { dim in
                         Text(dim.label).tag(dim)
@@ -279,17 +342,12 @@ public struct AnalyticsView: View {
                     store.focusedSeriesKey = nil
                     Task { await store.reloadTrendsOnly() }
                 }
-
-                Picker(L10n.tr("trends.style.label", default: "图表"), selection: $store.trendChartStyle) {
-                    ForEach(TrendChartStyleMode.allCases) { st in
-                        Text(st.label).tag(st)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 112)
             }
 
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("analytics.granularity", default: "粒度"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
                 Picker(L10n.tr("analytics.granularity", default: "粒度"), selection: $store.trendGranularity) {
                     ForEach(TrendGranularityDTO.allCases, id: \.self) { gran in
                         Text(gran.label).tag(gran)
@@ -301,67 +359,83 @@ public struct AnalyticsView: View {
                     selectedChartDate = nil
                     Task { await store.reloadTrendsOnly() }
                 }
+            }
 
-                if store.timeRange != .all {
-                    Toggle(
-                        L10n.tr("trends.compare_prev", default: "对比上期"),
-                        isOn: Binding(
-                            get: { store.comparePreviousPeriod },
-                            set: { val in Task { await store.setComparePreviousPeriod(val) } }
-                        )
-                    )
-                    .font(.caption)
-                    .fixedSize()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("trends.style.label", default: "图表类型"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Picker(L10n.tr("trends.style.label", default: "图表"), selection: $store.trendChartStyle) {
+                    ForEach(TrendChartStyleMode.allCases) { st in
+                        Text(st.label).tag(st)
+                    }
                 }
+                .pickerStyle(.segmented)
+            }
+
+            if store.timeRange != .all {
+                Toggle(
+                    L10n.tr("trends.compare_prev", default: "对比上期"),
+                    isOn: Binding(
+                        get: { store.comparePreviousPeriod },
+                        set: { val in Task { await store.setComparePreviousPeriod(val) } }
+                    )
+                )
+                .font(.caption.weight(.medium))
             }
 
             if !scaleEntries.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Button {
-                            store.focusedSeriesKey = nil
-                        } label: {
-                            Text(L10n.tr("trends.series.all", default: "全部系列"))
-                                .font(.caption2.weight(store.focusedSeriesKey == nil ? .semibold : .regular))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    store.focusedSeriesKey == nil
-                                        ? SemanticColors.accentIndigo.opacity(0.15)
-                                        : SemanticColors.surfaceSubtle,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-
-                        ForEach(scaleEntries, id: \.key) { entry in
-                            let selected = store.focusedSeriesKey == entry.key
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.tr("trends.series.focus", default: "系列聚焦"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
                             Button {
-                                store.focusedSeriesKey = selected ? nil : entry.key
+                                store.focusedSeriesKey = nil
                             } label: {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(entry.color)
-                                        .frame(width: 6, height: 6)
-                                    Text(entry.label)
-                                        .font(.caption2.weight(selected ? .semibold : .regular))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    selected ? entry.color.opacity(0.18) : SemanticColors.surfaceSubtle,
-                                    in: Capsule()
-                                )
+                                Text(L10n.tr("trends.series.all", default: "全部系列"))
+                                    .font(.caption2.weight(store.focusedSeriesKey == nil ? .semibold : .regular))
+                                    .foregroundStyle(store.focusedSeriesKey == nil ? SemanticColors.accentButtonForeground : .primary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        store.focusedSeriesKey == nil ? SemanticColors.accentPrimary : SemanticColors.surfaceSubtle,
+                                        in: Capsule(style: .continuous)
+                                    )
                             }
                             .buttonStyle(.plain)
+
+                            ForEach(scaleEntries, id: \.key) { entry in
+                                let selected = store.focusedSeriesKey == entry.key
+                                Button {
+                                    store.focusedSeriesKey = selected ? nil : entry.key
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(entry.color)
+                                            .frame(width: 6, height: 6)
+                                        Text(entry.label)
+                                            .font(.caption2.weight(selected ? .semibold : .regular))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        selected ? entry.color.opacity(0.18) : SemanticColors.surfaceSubtle,
+                                        in: Capsule(style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(16)
+        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+        .presentationCompactAdaptation(.popover)
     }
 
     @ViewBuilder
@@ -400,7 +474,7 @@ public struct AnalyticsView: View {
                 range: activeEntries.map(\.color)
             )
             .chartXScale(domain: domainRange)
-            .chartLegend(position: .bottom, alignment: .leading)
+            .chartLegend(.hidden)
             .chartXAxis {
                 AxisMarks(values: tickDates) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
@@ -410,7 +484,9 @@ public struct AnalyticsView: View {
                             let bucketStart = d.addingTimeInterval(-stepSec * 0.5)
                             Text(TokenVaneFormatters.formatChartAxisDate(bucketStart, subDay: isSubDay))
                                 .font(.caption2)
+                                .tracking(VaneTypography.Tracking.compact)
                                 .tabularMetrics()
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -423,7 +499,9 @@ public struct AnalyticsView: View {
                         if let v = value.as(Double.self) {
                             Text(formatChartYAxisValue(v))
                                 .font(.caption2)
+                                .tracking(VaneTypography.Tracking.compact)
                                 .tabularMetrics()
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -446,8 +524,7 @@ public struct AnalyticsView: View {
                 }
             }
         }
-        .frame(height: 236)
-        .padding(.horizontal, 16)
+        .frame(height: 224)
     }
 
     @ChartContentBuilder
@@ -464,6 +541,7 @@ public struct AnalyticsView: View {
                     y: .value(store.trendMetric.label, pt.value),
                     width: .fixed(barWidth)
                 )
+                .cornerRadius(4)
                 .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
             }
         } else {
@@ -474,7 +552,7 @@ public struct AnalyticsView: View {
                     series: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel)
                 )
                 .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 2))
+                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
             }
         }
@@ -487,8 +565,8 @@ public struct AnalyticsView: View {
                     series: .value("Comparison", "__previous__")
                 )
                 .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                .foregroundStyle(Color.secondary.opacity(0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
+                .foregroundStyle(Color.secondary.opacity(0.55))
             }
         }
 
@@ -496,7 +574,7 @@ public struct AnalyticsView: View {
             let center = Date(timeIntervalSince1970: Double(selectedBucketMs) / 1000.0 + stepSec * 0.5)
             RuleMark(x: .value(L10n.tr("chart.axis.selected", default: "选中"), center))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(SemanticColors.accentSlate)
         }
     }
 
@@ -507,110 +585,117 @@ public struct AnalyticsView: View {
         let netSavedMicro = max(Int64(0), apiMicro - feeMicro)
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Range & Action header
-            HStack(spacing: 8) {
-                Button {
-                    Task { await store.shiftMonth(by: -1) }
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .padding(6)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(store.resolvedDateSpanLabel)
-                        .font(.subheadline.weight(.semibold))
-                        .tabularMetrics()
-                        .lineLimit(1)
-                    if let mo {
-                        Text(String(format: "%04d-%02d", mo.year, mo.month))
-                            .font(.caption2)
-                            .tabularMetrics()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Button {
-                    Task { await store.shiftMonth(by: 1) }
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .padding(6)
-                }
-
-                Spacer()
-
-                if mo != nil {
+            // Card 1: Month Navigator + 4 KPI Summary
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
                     Button {
-                        showingShareReceipt = true
+                        Task { await store.shiftMonth(by: -1) }
                     } label: {
-                        Label(L10n.tr("analytics.monthly.receipt", default: "小票"), systemImage: "doc.text.image")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 28, height: 28)
+                            .background(SemanticColors.surfaceSubtle, in: Circle())
                     }
                     .buttonStyle(.plain)
-                }
 
-                Menu {
-                    Button(L10n.tr("analytics.monthly.export_csv", default: "导出 CSV")) {
-                        Task {
-                            if let url = await store.generateMonthlyExportFile(format: "csv") {
-                                exportItem = ExportFileItem(url: url)
-                            }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.resolvedDateSpanLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.label)
+                            .tabularMetrics()
+                            .lineLimit(1)
+                        if let mo {
+                            Text(String(format: "%04d-%02d", mo.year, mo.month))
+                                .font(.caption2)
+                                .tabularMetrics()
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    Button(L10n.tr("analytics.monthly.export_json", default: "导出 JSON")) {
-                        Task {
-                            if let url = await store.generateMonthlyExportFile(format: "json") {
-                                exportItem = ExportFileItem(url: url)
+
+                    Button {
+                        Task { await store.shiftMonth(by: 1) }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 28, height: 28)
+                            .background(SemanticColors.surfaceSubtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    if mo != nil {
+                        Button {
+                            showingShareReceipt = true
+                        } label: {
+                            Label(L10n.tr("analytics.monthly.receipt", default: "小票"), systemImage: "doc.text.image")
+                                .font(.caption.weight(.medium))
+                                .tracking(VaneTypography.Tracking.label)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Menu {
+                        Button(L10n.tr("analytics.monthly.export_csv", default: "导出 CSV")) {
+                            Task {
+                                if let url = await store.generateMonthlyExportFile(format: "csv") {
+                                    exportItem = ExportFileItem(url: url)
+                                }
                             }
                         }
+                        Button(L10n.tr("analytics.monthly.export_json", default: "导出 JSON")) {
+                            Task {
+                                if let url = await store.generateMonthlyExportFile(format: "json") {
+                                    exportItem = ExportFileItem(url: url)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 30, height: 30)
+                            .background(SemanticColors.surfaceSubtle, in: Circle())
                     }
-                } label: {
-                    Label(L10n.tr("analytics.monthly.export", default: "导出"), systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.medium))
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
+                    spacing: 14
+                ) {
+                    monthlySummaryCell(
+                        title: L10n.tr("analytics.monthly.cost", default: "等效花费"),
+                        value: TokenVaneFormatters.formatCurrency(apiMicro, currency: store.currency, rateString: store.usdToCnyRate)
+                    )
+                    monthlySummaryCell(
+                        title: L10n.tr("analytics.monthly.tokens", default: "Token 合计"),
+                        value: TokenVaneFormatters.formatCompactTokens(mo?.monthTotalTokens ?? 0)
+                    )
+                    monthlySummaryCell(
+                        title: L10n.tr("analytics.monthly.requests", default: "请求次数"),
+                        value: TokenVaneFormatters.formatExactInt(mo?.monthTotalRequests ?? 0)
+                    )
+                    monthlySummaryCell(
+                        title: L10n.tr("analytics.monthly.saved", default: "缓存节省"),
+                        value: TokenVaneFormatters.formatCurrency(mo?.monthCacheSavedMicroUsd ?? 0, currency: store.currency, rateString: store.usdToCnyRate)
+                    )
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .surfaceCard()
 
-            // 4 Summary KPI cells
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                spacing: 12
-            ) {
-                monthlySummaryCell(
-                    title: L10n.tr("analytics.monthly.cost", default: "等效花费"),
-                    value: TokenVaneFormatters.formatCurrency(apiMicro, currency: store.currency, rateString: store.usdToCnyRate)
-                )
-                monthlySummaryCell(
-                    title: L10n.tr("analytics.monthly.tokens", default: "Token 合计"),
-                    value: TokenVaneFormatters.formatCompactTokens(mo?.monthTotalTokens ?? 0)
-                )
-                monthlySummaryCell(
-                    title: L10n.tr("analytics.monthly.requests", default: "请求次数"),
-                    value: TokenVaneFormatters.formatExactInt(mo?.monthTotalRequests ?? 0)
-                )
-                monthlySummaryCell(
-                    title: L10n.tr("analytics.monthly.saved", default: "缓存节省"),
-                    value: TokenVaneFormatters.formatCurrency(mo?.monthCacheSavedMicroUsd ?? 0, currency: store.currency, rateString: store.usdToCnyRate)
-                )
-            }
-            .padding(.horizontal, 16)
-
-            // Provider & Model Bill Shares
+            // Card 2: Provider & Model Bill Shares
             if !(mo?.providerShares.isEmpty ?? true) || !(mo?.modelShares.isEmpty ?? true) {
-                HairlineDivider(insetLeading: 16)
-                billSharesSection(mo: mo)
+                billSharesCard(mo: mo)
             }
 
-            HairlineDivider(insetLeading: 16)
-
-            // 365-day Quartile Heatmap
-            VStack(alignment: .leading, spacing: 8) {
+            // Card 3: 365-day Quartile Heatmap
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(L10n.tr("analytics.heatmap.title", default: "年度活跃"))
                         .font(.subheadline.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.title)
                     Spacer()
                     HStack(spacing: 3) {
                         Text(L10n.tr("analytics.heatmap.less", default: "少"))
@@ -633,18 +718,17 @@ public struct AnalyticsView: View {
                 )
                 .frame(height: 82)
             }
-            .padding(.horizontal, 16)
+            .surfaceCard()
 
-            HairlineDivider(insetLeading: 16)
-
-            // Collapsible Subscription ROI
-            VStack(alignment: .leading, spacing: 10) {
+            // Card 4: Collapsible Subscription ROI
+            VStack(alignment: .leading, spacing: 12) {
                 Button {
                     roiExpanded.toggle()
                 } label: {
                     HStack {
                         Text(L10n.tr("analytics.roi.title", default: "订阅 ROI 测算"))
                             .font(.subheadline.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.title)
                             .foregroundStyle(.primary)
                         Spacer()
                         if let roi = mo?.roiMultiplier, roi.isFinite, feeMicro > 0 {
@@ -663,8 +747,8 @@ public struct AnalyticsView: View {
                 if roiExpanded {
                     if feeMicro > 0 {
                         LazyVGrid(
-                            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                            spacing: 10
+                            columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
+                            spacing: 12
                         ) {
                             monthlySummaryCell(
                                 title: L10n.tr("analytics.roi.period_fee", default: "周期订阅实付"),
@@ -682,23 +766,20 @@ public struct AnalyticsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .surfaceCard()
 
-            HairlineDivider(insetLeading: 16)
-
-            // Daily Ledger
-            VStack(alignment: .leading, spacing: 8) {
+            // Card 5: Daily Ledger
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L10n.tr("analytics.ledger.title", default: "按日明细"))
                         .font(.subheadline.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.title)
                     Spacer()
-                    Picker(L10n.tr("analytics.ledger.sort", default: "排序"), selection: $ledgerSort) {
-                        ForEach(LedgerSortMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 190)
+                    CapsuleSegmentedControl(
+                        options: LedgerSortMode.allCases,
+                        selection: $ledgerSort,
+                        style: .contained
+                    ) { $0.label }
                 }
 
                 let rows = sortedLedgerRows(mo?.dailyLedger ?? [])
@@ -709,7 +790,7 @@ public struct AnalyticsView: View {
                 } else {
                     ForEach(rows) { day in
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(day.date)
                                         .font(.caption.weight(.medium))
@@ -727,7 +808,7 @@ public struct AnalyticsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
+                            VStack(alignment: .trailing, spacing: 3) {
                                 Text(TokenVaneFormatters.formatCurrency(day.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                                     .font(.caption.weight(.semibold))
                                     .tabularMetrics()
@@ -737,17 +818,19 @@ public struct AnalyticsView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.vertical, 3)
-                        HairlineDivider()
+                        .padding(.vertical, 6)
+                        if day.id != rows.last?.id {
+                            HairlineDivider()
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .surfaceCard()
         }
     }
 
     @ViewBuilder
-    private func billSharesSection(mo: MonthlyReportDTO?) -> some View {
+    private func billSharesCard(mo: MonthlyReportDTO?) -> some View {
         let providers = mo?.providerShares ?? []
         let models = mo?.modelShares ?? []
         let segments = providers.prefix(6).map {
@@ -759,18 +842,20 @@ public struct AnalyticsView: View {
             )
         }
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(L10n.tr("analytics.shares.title", default: "账单构成"))
                 .font(.subheadline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.title)
 
             if !segments.isEmpty {
-                InlineShareBar(segments: segments, height: 6)
+                InlineShareBar(segments: segments, height: 7)
             }
 
             if !providers.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.tr("overview.shares.by_provider", default: "服务商"))
                         .font(.caption2.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
                     ForEach(providers.prefix(5)) { item in
                         HStack(spacing: 8) {
@@ -795,9 +880,10 @@ public struct AnalyticsView: View {
             }
 
             if !models.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.tr("overview.shares.top_models", default: "Top 模型"))
                         .font(.caption2.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
                     ForEach(models.prefix(5)) { item in
                         HStack(spacing: 8) {
@@ -819,7 +905,7 @@ public struct AnalyticsView: View {
                 .padding(.top, 4)
             }
         }
-        .padding(.horizontal, 16)
+        .surfaceCard()
     }
 
     private func sortedLedgerRows(_ rows: [MonthlyDailyLedgerRowDTO]) -> [MonthlyDailyLedgerRowDTO] {
@@ -831,12 +917,14 @@ public struct AnalyticsView: View {
     }
 
     private func monthlySummaryCell(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -1059,11 +1147,11 @@ public struct AnalyticsView: View {
 
 private func heatmapColor(for level: Int) -> Color {
     switch level {
-    case 1: return SemanticColors.accentIndigo.opacity(0.25)
-    case 2: return SemanticColors.accentIndigo.opacity(0.45)
-    case 3: return SemanticColors.accentIndigo.opacity(0.70)
-    case 4: return SemanticColors.accentIndigo.opacity(0.96)
-    default: return SemanticColors.hairline
+    case 1: return SemanticColors.accentSlate.opacity(0.24)
+    case 2: return SemanticColors.accentSlate.opacity(0.44)
+    case 3: return SemanticColors.accentSlate.opacity(0.70)
+    case 4: return SemanticColors.accentSlate.opacity(0.96)
+    default: return SemanticColors.surfaceSubtle
     }
 }
 

@@ -35,10 +35,19 @@ final class TokenVaneUITests: XCTestCase {
         let totalCost = app.staticTexts["overview.totalCost"]
         XCTAssertTrue(totalCost.waitForExistence(timeout: 6))
 
+        let filterPill = app.buttons["global.filterPill"]
+        XCTAssertTrue(filterPill.waitForExistence(timeout: 3))
+        filterPill.tap()
+
         let currencyToggle = app.buttons["global.currencyToggle"]
-        XCTAssertTrue(currencyToggle.waitForExistence(timeout: 3))
+        XCTAssertTrue(currencyToggle.waitForExistence(timeout: 4))
         currencyToggle.tap()
         XCTAssertTrue(app.buttons["global.currencyToggle"].waitForExistence(timeout: 3))
+
+        let filterDone = app.buttons["global.filterDoneButton"]
+        if filterDone.waitForExistence(timeout: 3) {
+            filterDone.tap()
+        }
 
         // Switch across main sections (works on iPhone TabBar or iPad Sidebar)
         for label in ["趋势", "模型", "订阅", "设置", "概览"] {

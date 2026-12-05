@@ -37,28 +37,25 @@ public struct OverviewView: View {
 
     public var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 if let coreError = store.coreInitError {
                     coreErrorBanner(coreError)
                 } else if !store.syncConfigConfigured && (store.bootstrap?.syncedDevices.isEmpty ?? true) {
                     unpairedEmptyBanner
                 } else {
-                    heroMetricsSection
-                    HairlineDivider(insetLeading: 16)
-                    intradayPulseSection
-                    HairlineDivider(insetLeading: 16)
-                    sharesBreakdownSection
-                    HairlineDivider(insetLeading: 16)
-                    syncedDevicesPulseSection
+                    heroMetricsCard
+                    intradayPulseCard
+                    sharesBreakdownCard
+                    syncedDevicesPulseCard
                     if !(store.overview?.providers.isEmpty ?? true) {
-                        HairlineDivider(insetLeading: 16)
-                        providerSummarySection
+                        providerSummaryCard
                     }
-                    HairlineDivider(insetLeading: 16)
-                    topQuotasSection
+                    topQuotasCard
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
         }
         .refreshable {
             await store.triggerManualSync()
@@ -67,40 +64,42 @@ public struct OverviewView: View {
     }
 
     private var unpairedEmptyBanner: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(L10n.tr("overview.empty.title", default: "连接同步中枢"))
                 .font(.title3.weight(.semibold))
+                .tracking(VaneTypography.Tracking.title)
             Button {
                 store.selectedTab = .settings
             } label: {
                 Text(L10n.tr("overview.empty.action", default: "配置配对"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.label)
+                    .foregroundStyle(SemanticColors.accentButtonForeground)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(SemanticColors.accentPrimary, in: Capsule(style: .continuous))
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("overview.pairActionButton")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 28)
+        .surfaceCard(padding: 20)
     }
 
     private func coreErrorBanner(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(L10n.tr("overview.core_error.title", default: "数据库打开异常"))
                 .font(.title3.weight(.semibold))
+                .tracking(VaneTypography.Tracking.title)
             Text(message)
                 .font(.caption.monospaced())
                 .foregroundStyle(SemanticColors.statusDanger)
                 .textSelection(.enabled)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 28)
+        .surfaceCard(padding: 20)
         .accessibilityIdentifier("overview.coreErrorBanner")
     }
 
-    private var heroMetricsSection: some View {
+    private var heroMetricsCard: some View {
         let ov = store.overview
         let rate = store.usdToCnyRate
         let cur = store.currency
@@ -108,28 +107,33 @@ public struct OverviewView: View {
         let hasLiveSpeed = !speeds.isEmpty && (ov?.latestOutputTps ?? 0) > 0
         let liveTps: Double? = hasLiveSpeed ? ov?.latestOutputTps : nil
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.tr("overview.hero.today", default: "今日花费"))
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
 
-                    Text(TokenVaneFormatters.formatCurrency(ov?.todayCostMicroUsd ?? 0, currency: cur, rateString: rate))
-                        .font(.largeTitle.weight(.semibold))
-                        .tabularMetrics()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .accessibilityIdentifier("overview.totalCost")
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(TokenVaneFormatters.formatCurrency(ov?.todayCostMicroUsd ?? 0, currency: cur, rateString: rate))
+                            .font(.system(size: 32, weight: .bold))
+                            .tracking(VaneTypography.Tracking.kpi)
+                            .tabularMetrics()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .accessibilityIdentifier("overview.totalCost")
 
-                    DeltaBadge(percent: ov?.todayCostDeltaPct)
+                        DeltaBadge(percent: ov?.todayCostDeltaPct, prefix: "", style: .pill)
+                    }
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 5) {
                     Text(L10n.tr("overview.metric.tps_live", default: "实时速率"))
                         .font(.caption2)
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
                     Button {
                         showingSpeedPopover.toggle()
@@ -143,7 +147,8 @@ public struct OverviewView: View {
                                     ? TokenVaneFormatters.formatTps(liveTps)
                                     : L10n.tr("overview.live_speed.idle", default: "空闲")
                             )
-                            .font(.callout.weight(.semibold))
+                            .font(.caption.weight(.semibold))
+                            .tracking(VaneTypography.Tracking.label)
                             .tabularMetrics()
                             .lineLimit(1)
                             if !speeds.isEmpty {
@@ -152,9 +157,9 @@ public struct OverviewView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .popover(isPresented: $showingSpeedPopover) {
@@ -164,32 +169,25 @@ public struct OverviewView: View {
                     if let avg = ov?.avgOutputTps, avg > 0 {
                         Text(L10n.trFormat("overview.tps_avg_sub", default: "今日均 %@", TokenVaneFormatters.formatTps(avg)))
                             .font(.caption2)
+                            .tracking(VaneTypography.Tracking.compact)
                             .tabularMetrics()
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                    alignment: .leading,
-                    spacing: 12
-                ) {
-                    metricCells(ov: ov)
-                }
-            } else {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                    alignment: .leading,
-                    spacing: 12
-                ) {
-                    metricCells(ov: ov)
-                }
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 16),
+                    GridItem(.flexible(), spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 16)
+                ],
+                alignment: .leading,
+                spacing: 16
+            ) {
+                metricCells(ov: ov)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 
     @ViewBuilder
@@ -197,6 +195,7 @@ public struct OverviewView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L10n.tr("overview.live_speed.popover_title", default: "近期生成速率 (3m 窗口)"))
                 .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
             if speeds.isEmpty {
                 Text(L10n.tr("overview.live_speed.popover_empty", default: "等待近期活跃流式输出"))
                     .font(.caption2)
@@ -207,7 +206,7 @@ public struct OverviewView: View {
                         Circle()
                             .fill(item.activityState == "active" ? SemanticColors.statusLive : SemanticColors.statusWarning)
                             .frame(width: 6, height: 6)
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(item.modelId)
                                 .font(.caption.weight(.medium))
                                 .lineLimit(2)
@@ -246,26 +245,30 @@ public struct OverviewView: View {
         let rate = store.usdToCnyRate
         let cur = store.currency
 
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("overview.metric.today_tokens", default: "今日 Tokens"))
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(TokenVaneFormatters.formatCompactTokens(ov?.todayTokens ?? 0))
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
             DeltaBadge(percent: ov?.todayTokensDeltaPct)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("overview.metric.cache_hit", default: "缓存命中"))
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(TokenVaneFormatters.formatPercent((ov?.todayCacheHitRatio ?? 0) * 100.0))
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
             Text(
@@ -276,19 +279,22 @@ public struct OverviewView: View {
                 )
             )
             .font(.caption2)
+            .tracking(VaneTypography.Tracking.compact)
             .tabularMetrics()
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("overview.metric.requests", default: "请求数"))
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(TokenVaneFormatters.formatExactInt(ov?.todayRequests ?? 0))
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
             Text(
@@ -299,6 +305,7 @@ public struct OverviewView: View {
                 )
             )
             .font(.caption2)
+            .tracking(VaneTypography.Tracking.compact)
             .tabularMetrics()
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -307,17 +314,20 @@ public struct OverviewView: View {
 
         let activeProviders = (ov?.providers ?? []).filter { $0.todayTokens > 0 || $0.periodTokens > 0 }.count
         let devicesCount = store.bootstrap?.syncedDevices.count ?? 0
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("overview.metric.channels", default: "活跃通道"))
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(L10n.trFormat("overview.providers_active", default: "%lld 服务商", Int64(activeProviders)))
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
             Text(L10n.trFormat("overview.devices.count", default: "%lld 台", Int64(devicesCount)))
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.compact)
                 .tabularMetrics()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -325,19 +335,21 @@ public struct OverviewView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var intradayPulseSection: some View {
+    private var intradayPulseCard: some View {
         let pulsePoints = (store.overview?.todayHourlyPulse.isEmpty == false
             ? store.overview?.todayHourlyPulse
             : store.overview?.series) ?? []
         let segments = buildPulseSegments(from: pulsePoints)
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L10n.tr("overview.pulse.title", default: "今日实时脉冲 (24h)"))
                     .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
                 Spacer()
                 Text(L10n.tr("overview.pulse.granularity", default: "按小时"))
                     .font(.caption2)
+                    .tracking(VaneTypography.Tracking.label)
                     .foregroundStyle(.secondary)
             }
 
@@ -352,6 +364,7 @@ public struct OverviewView: View {
                         x: .value(L10n.tr("chart.axis.time", default: "时间"), seg.date, unit: .hour),
                         y: .value(L10n.tr("chart.axis.tokens", default: "Tokens"), seg.tokens)
                     )
+                    .cornerRadius(4)
                     .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "类型"), seg.typeLabel))
                 }
                 .chartForegroundStyleScale([
@@ -369,6 +382,7 @@ public struct OverviewView: View {
                             if let d = value.as(Date.self) {
                                 Text(TokenVaneFormatters.formatChartAxisDate(d, subDay: true))
                                     .font(.caption2)
+                                    .tracking(VaneTypography.Tracking.compact)
                                     .tabularMetrics()
                             }
                         }
@@ -382,16 +396,16 @@ public struct OverviewView: View {
                             if let v = value.as(Double.self) {
                                 Text(TokenVaneFormatters.formatCompactTokens(Int64(v)))
                                     .font(.caption2)
+                                    .tracking(VaneTypography.Tracking.compact)
                                     .tabularMetrics()
                             }
                         }
                     }
                 }
-                .frame(height: 150)
+                .frame(height: 156)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 
     private func buildPulseSegments(from points: [TimeBucketPointDTO]) -> [IntradayPulseSegment] {
@@ -415,7 +429,7 @@ public struct OverviewView: View {
         return out
     }
 
-    private var sharesBreakdownSection: some View {
+    private var sharesBreakdownCard: some View {
         let providers = store.overview?.providerShares ?? []
         let models = store.overview?.topModelShares ?? []
         let segments = providers.prefix(6).map {
@@ -427,21 +441,20 @@ public struct OverviewView: View {
             )
         }
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(L10n.tr("overview.shares.today", default: "今日分布"))
                     .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
                 Spacer()
-                Picker(L10n.tr("overview.shares.metric_picker", default: "指标"), selection: $shareMetric) {
-                    ForEach(OverviewShareMetric.allCases) { m in
-                        Text(m.title).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 140)
+                CapsuleSegmentedControl(
+                    options: OverviewShareMetric.allCases,
+                    selection: $shareMetric,
+                    style: .contained
+                ) { $0.title }
             }
 
-            InlineShareBar(segments: segments, height: 6)
+            InlineShareBar(segments: segments, height: 7)
 
             if providers.isEmpty {
                 Text(L10n.tr("overview.shares.waiting", default: "等待数据"))
@@ -449,10 +462,11 @@ public struct OverviewView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
             } else {
-                HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 9) {
                         Text(L10n.tr("overview.shares.by_provider", default: "服务商"))
                             .font(.caption2.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
                             .foregroundStyle(.secondary)
                         ForEach(providers.prefix(5)) { item in
                             let pct = shareMetric == .tokens ? item.tokenSharePercent : item.costSharePercent
@@ -473,9 +487,10 @@ public struct OverviewView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 9) {
                         Text(L10n.tr("overview.shares.top_models", default: "Top 模型"))
                             .font(.caption2.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
                             .foregroundStyle(.secondary)
                         ForEach(models.prefix(5)) { item in
                             HStack(spacing: 6) {
@@ -498,19 +513,20 @@ public struct OverviewView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 
-    private var syncedDevicesPulseSection: some View {
+    private var syncedDevicesPulseCard: some View {
         let devices = store.bootstrap?.syncedDevices ?? []
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L10n.tr("overview.devices.title", default: "同步设备"))
                     .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
                 Spacer()
                 Text(L10n.trFormat("overview.devices.count", default: "%lld 台", Int64(devices.count)))
                     .font(.caption2)
+                    .tracking(VaneTypography.Tracking.label)
                     .tabularMetrics()
                     .foregroundStyle(.secondary)
             }
@@ -525,7 +541,7 @@ public struct OverviewView: View {
                         Circle()
                             .fill(dev.todayTokens > 0 ? SemanticColors.statusLive : Color.secondary.opacity(0.4))
                             .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(dev.deviceName)
                                 .font(.subheadline.weight(.medium))
                             Text(
@@ -540,7 +556,7 @@ public struct OverviewView: View {
                             .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
+                        VStack(alignment: .trailing, spacing: 3) {
                             Text(TokenVaneFormatters.formatCurrency(dev.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                                 .font(.subheadline.weight(.medium))
                                 .tabularMetrics()
@@ -556,23 +572,23 @@ public struct OverviewView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 5)
                     if dev.id != devices.last?.id {
                         HairlineDivider()
                     }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 
-    private var providerSummarySection: some View {
+    private var providerSummaryCard: some View {
         let rows = (store.overview?.providers ?? [])
             .filter { $0.todayTokens > 0 || $0.monthTokens > 0 }
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             Text(L10n.tr("overview.providers.title", default: "服务商花费"))
                 .font(.subheadline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.title)
             if rows.isEmpty {
                 Text(L10n.tr("overview.shares.waiting", default: "等待数据"))
                     .font(.caption)
@@ -583,7 +599,7 @@ public struct OverviewView: View {
                         Circle()
                             .fill(TokenVaneFormatters.providerColor(row.providerId))
                             .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(TokenVaneFormatters.providerDisplayName(row.providerId))
                                     .font(.subheadline.weight(.medium))
@@ -592,9 +608,9 @@ public struct OverviewView: View {
                                         .font(.caption2)
                                         .tabularMetrics()
                                         .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: pct))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                                 }
                             }
                             Text("今日 \(TokenVaneFormatters.formatCompactTokens(row.todayTokens)) · 本月 \(TokenVaneFormatters.formatCompactTokens(row.monthTokens))")
@@ -603,7 +619,7 @@ public struct OverviewView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
+                        VStack(alignment: .trailing, spacing: 3) {
                             Text(TokenVaneFormatters.formatCurrency(row.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                                 .font(.subheadline.weight(.medium))
                                 .tabularMetrics()
@@ -613,29 +629,31 @@ public struct OverviewView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 5)
                     if row.id != rows.last?.id {
                         HairlineDivider()
                     }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 
-    private var topQuotasSection: some View {
+    private var topQuotasCard: some View {
         let sorted = (store.bootstrap?.remoteSubscriptions ?? [])
             .sorted { $0.usedPercent > $1.usedPercent }
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(L10n.tr("overview.quotas.title", default: "订阅配额"))
                     .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
                 Spacer()
                 Button(L10n.tr("overview.quotas.all", default: "全部")) {
                     store.selectedTab = .quotas
                 }
-                .font(.caption)
+                .font(.caption.weight(.medium))
+                .tracking(VaneTypography.Tracking.label)
+                .foregroundStyle(SemanticColors.accentSlate)
             }
 
             if sorted.isEmpty {
@@ -644,7 +662,7 @@ public struct OverviewView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(sorted.prefix(3)) { sub in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 7) {
                         HStack {
                             Text("\(sub.planName) · \(sub.windowLabel)")
                                 .font(.caption.weight(.medium))
@@ -679,11 +697,13 @@ public struct OverviewView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 5)
+                    if sub.id != sorted.prefix(3).last?.id {
+                        HairlineDivider()
+                    }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .surfaceCard()
     }
 }

@@ -91,12 +91,12 @@ public enum TokenVaneFormatters {
     private static let cache = FormatterCache()
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
     private static let modelPalette: [Color] = [
-        Color(red: 0.369, green: 0.400, blue: 0.945),
-        Color(red: 0.063, green: 0.639, blue: 0.498),
-        Color(red: 0.961, green: 0.620, blue: 0.043),
-        Color(red: 0.851, green: 0.467, blue: 0.341),
-        Color(red: 0.024, green: 0.714, blue: 0.831),
-        Color(red: 0.925, green: 0.282, blue: 0.600)
+        Color(red: 0.392, green: 0.455, blue: 0.545), // Slate Blue #64748B
+        Color(red: 0.420, green: 0.557, blue: 0.471), // Sage Green #6B8E78
+        Color(red: 0.690, green: 0.490, blue: 0.384), // Warm Terracotta #B07D62
+        Color(red: 0.369, green: 0.541, blue: 0.604), // Muted Teal #5E8A9A
+        Color(red: 0.420, green: 0.471, blue: 0.659), // Soft Indigo Slate #6B78A8
+        Color(red: 0.631, green: 0.455, blue: 0.525)  // Dusty Mauve #A17486
     ]
 
     public static func validateExchangeRate(_ raw: String) -> Double? {
@@ -304,26 +304,26 @@ public enum TokenVaneFormatters {
 
     public static func providerColor(_ providerId: String) -> Color {
         switch providerId {
-        case "claude_code": return Color(red: 0.851, green: 0.467, blue: 0.341)
-        case "codex": return Color(red: 0.063, green: 0.639, blue: 0.498)
-        case "antigravity": return Color(red: 0.388, green: 0.400, blue: 0.945)
-        case "kimi_code": return Color(red: 0.024, green: 0.714, blue: 0.831)
-        case "deepseek_harness": return Color(red: 0.231, green: 0.510, blue: 0.965)
-        case "qcode": return Color(red: 0.961, green: 0.620, blue: 0.043)
-        case "minimax_code": return Color(red: 0.925, green: 0.282, blue: 0.600)
-        case "workbuddy": return Color(red: 0.545, green: 0.361, blue: 0.965)
-        default: return Color(red: 0.541, green: 0.561, blue: 0.616)
+        case "claude_code": return Color(red: 0.690, green: 0.490, blue: 0.384)      // #B07D62
+        case "codex": return Color(red: 0.420, green: 0.557, blue: 0.471)            // #6B8E78
+        case "antigravity": return Color(red: 0.392, green: 0.455, blue: 0.545)      // #64748B
+        case "kimi_code": return Color(red: 0.369, green: 0.541, blue: 0.604)        // #5E8A9A
+        case "deepseek_harness": return Color(red: 0.420, green: 0.482, blue: 0.639) // #6B7BA3
+        case "qcode": return Color(red: 0.710, green: 0.596, blue: 0.404)            // #B59867
+        case "minimax_code": return Color(red: 0.631, green: 0.455, blue: 0.525)     // #A17486
+        case "workbuddy": return Color(red: 0.494, green: 0.467, blue: 0.604)        // #7E779A
+        default: return Color(red: 0.545, green: 0.573, blue: 0.620)                 // #8B929E
         }
     }
 
     public static func tokenTypeColor(_ key: String) -> Color {
         switch key {
-        case "input": return Color(red: 0.369, green: 0.400, blue: 0.945)
-        case "output": return Color(red: 0.063, green: 0.639, blue: 0.498)
-        case "cache_read": return Color(red: 0.024, green: 0.714, blue: 0.831)
-        case "cache_write": return Color(red: 0.961, green: 0.620, blue: 0.043)
-        case "reasoning": return Color(red: 0.851, green: 0.467, blue: 0.341)
-        default: return Color(red: 0.541, green: 0.561, blue: 0.616)
+        case "input": return Color(red: 0.420, green: 0.471, blue: 0.659)            // #6B78A8
+        case "output": return Color(red: 0.549, green: 0.616, blue: 0.710)           // #8C9DB5
+        case "cache_read": return Color(red: 0.420, green: 0.557, blue: 0.471)       // #6B8E78
+        case "cache_write": return Color(red: 0.690, green: 0.490, blue: 0.384)      // #B07D62
+        case "reasoning": return Color(red: 0.541, green: 0.498, blue: 0.620)        // #8A7F9E
+        default: return Color(red: 0.545, green: 0.573, blue: 0.620)                 // #8B929E
         }
     }
 
@@ -340,12 +340,12 @@ public enum TokenVaneFormatters {
 
     public static func quotaSeverityColor(usedPercent: Double) -> Color {
         if usedPercent >= 95.0 {
-            return Color(red: 0.937, green: 0.267, blue: 0.267)
+            return Color(red: 0.725, green: 0.361, blue: 0.361) // #B95C5C
         }
         if usedPercent >= 80.0 {
-            return Color(red: 0.961, green: 0.620, blue: 0.043)
+            return Color(red: 0.690, green: 0.490, blue: 0.384) // #B07D62
         }
-        return Color(red: 0.369, green: 0.400, blue: 0.945)
+        return Color(red: 0.392, green: 0.455, blue: 0.545) // #64748B
     }
 }
 

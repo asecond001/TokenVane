@@ -204,10 +204,11 @@ public struct ShareReceiptSheet: View {
                     } label: {
                         Label(L10n.tr("receipt.action.share_png", default: "导出高清小票图片 (PNG)"), systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .tracking(VaneTypography.Tracking.label)
+                            .foregroundStyle(SemanticColors.accentButtonForeground)
                             .frame(maxWidth: 360)
                             .padding(.vertical, 12)
-                            .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .padding(.horizontal, 16)
                 }

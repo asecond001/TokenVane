@@ -2641,6 +2641,132 @@
         "en": { "stringUnit": { "state": "translated", "value": "Quota reset alerts will appear here when a window resets." } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "配额窗口重置时将在此收到提醒。" } }
       }
+    },
+    "analytics.comparison.waiting": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for period comparison data" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待周期对比数据" } }
+      }
+    },
+    "analytics.chart_options.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Chart Display" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "图表显示设置" } }
+      }
+    },
+    "trends.series.focus": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Focus Series" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系列聚焦" } }
+      }
+    },
+    "filter.section.device": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Synced Devices" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步设备" } }
+      }
+    },
+    "filter.section.provider": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Providers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型服务商" } }
+      }
+    },
+    "filter.section.range": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Time Range" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "时间范围" } }
+      }
+    },
+    "filter.custom_range": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom Range…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义起止时间…" } }
+      }
+    },
+    "filter.section.currency_sync": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Display & Sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "展示与同步" } }
+      }
+    },
+    "filter.sheet.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Filters & Controls" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全局筛选与控制" } }
+      }
+    },
+    "filter.all_short": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部" } }
+      }
+    },
+    "common.done": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } }
+      }
+    },
+    "quota.pinned_badge": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Watching" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "盯盘中" } }
+      }
+    },
+    "quota.detail.info": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Window Details" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "窗口详情" } }
+      }
+    },
+    "quota.detail.device": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Device" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所属设备" } }
+      }
+    },
+    "quota.detail.provider": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Provider" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商" } }
+      }
+    },
+    "quota.detail.source": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Source" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "数据来源" } }
+      }
+    },
+    "quota.detail.reset": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置时间" } }
+      }
+    },
+    "quota.detail.stop_watch": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stop Live Activity Watch" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "结束灵动岛实时盯盘" } }
+      }
+    },
+    "quota.detail.start_watch": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Watch in Live Activity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入灵动岛实时盯盘" } }
+      }
+    },
+    "settings.sync.section_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cloud Sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "云同步配置" } }
+      }
+    },
+    "pairing.error.invalid_payload": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Invalid pairing payload" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码格式无效" } }
+      }
     }
   }
 }

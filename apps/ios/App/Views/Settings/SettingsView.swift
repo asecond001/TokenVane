@@ -44,7 +44,7 @@ public struct SettingsView: View {
     @State private var selectedTheme = "system"
     @State private var bgMode = "none"
     @State private var bgPresetId = "aurora_slate"
-    @State private var bgOpacity = 0.18
+    @State private var bgOpacity = 0.14
     @State private var resetNotifications = true
 
     @State private var showingPairingQR = false
@@ -60,20 +60,16 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                pairingActionsSection
-                HairlineDivider(insetLeading: 16)
-                syncConfigurationSection
-                HairlineDivider(insetLeading: 16)
-                diagnosticsSection
-                HairlineDivider(insetLeading: 16)
-                currencyAndCatalogsSection
-                HairlineDivider(insetLeading: 16)
-                appearanceAndBackdropSection
-            }
-            .padding(.bottom, 32)
+        List {
+            pairingActionsSection
+            syncConfigurationSection
+            diagnosticsSection
+            currencyAndCatalogsSection
+            appearanceAndBackdropSection
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .listRowSeparatorTint(SemanticColors.hairline)
         .background(Color.clear)
         .onAppear {
             hydrateFromStore()
@@ -120,21 +116,20 @@ public struct SettingsView: View {
     }
 
     private var pairingActionsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.tr("settings.pair.title", default: "快捷配对"))
-                .font(.subheadline.weight(.semibold))
-
+        Section {
             HStack(spacing: 10) {
                 Button {
                     showingQRScanner = true
                 } label: {
                     Label(L10n.tr("settings.pair.scan_qr", default: "扫码配对"), systemImage: "qrcode.viewfinder")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(SemanticColors.accentButtonForeground)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("settings.scanQRButton")
 
                 Button {
@@ -146,15 +141,15 @@ public struct SettingsView: View {
                 } label: {
                     Label(L10n.tr("settings.pair.paste", default: "剪贴板导入"), systemImage: "doc.on.clipboard")
                         .font(.caption.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                        )
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
+            .padding(.vertical, 2)
 
             if let pairingURI = store.latestPairingURI {
                 DisclosureGroup(isExpanded: $showingPairingQR) {
@@ -177,51 +172,56 @@ public struct SettingsView: View {
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.top, 8)
+                    .padding(.vertical, 6)
                 } label: {
                     Label(L10n.tr("settings.pair.share_qr", default: "导出本端配对二维码（供其他设备扫码）"), systemImage: "qrcode")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.top, 4)
             }
 
             if let statusBanner {
                 Text(statusBanner)
                     .font(.caption)
-                    .foregroundStyle(SemanticColors.accentIndigo)
-                    .padding(.top, 2)
+                    .foregroundStyle(SemanticColors.accentSlate)
             }
+        } header: {
+            Text(L10n.tr("settings.pair.title", default: "快捷配对"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     private var syncConfigurationSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        Section {
             Picker(L10n.tr("settings.sync.mode_picker", default: "配置方式"), selection: $setupMode) {
                 ForEach(SyncSetupMode.allCases) { mode in
                     Text(mode.label).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
+            .padding(.vertical, 2)
 
             if setupMode == .connectExisting {
-                connectExistingWorkerFields
+                connectExistingWorkerRows
             } else {
-                provisionCloudflareWorkerFields
+                provisionCloudflareWorkerRows
             }
+        } header: {
+            Text(L10n.tr("settings.sync.section_title", default: "云同步配置"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     @ViewBuilder
-    private var connectExistingWorkerFields: some View {
+    private var connectExistingWorkerRows: some View {
         Toggle(L10n.tr("settings.sync.enable", default: "启用云同步"), isOn: $syncEnabled)
             .font(.subheadline.weight(.medium))
 
@@ -234,13 +234,10 @@ public struct SettingsView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
+                .tracking(VaneTypography.Tracking.compact)
                 .accessibilityIdentifier("settings.workerURLField")
         }
+        .padding(.vertical, 2)
 
         VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("settings.sync.token", default: "Sync Token（Keychain）"))
@@ -250,12 +247,9 @@ public struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
+                .tracking(VaneTypography.Tracking.compact)
         }
+        .padding(.vertical, 2)
 
         Toggle(L10n.tr("settings.sync.e2ee_enable", default: "端到端加密（E2EE）"), isOn: $e2eeEnabled)
             .font(.subheadline.weight(.medium))
@@ -269,12 +263,9 @@ public struct SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.subheadline.monospaced())
-                    .padding(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                    )
+                    .tracking(VaneTypography.Tracking.compact)
             }
+            .padding(.vertical, 2)
         }
 
         Button {
@@ -293,15 +284,18 @@ public struct SettingsView: View {
         } label: {
             Text(L10n.tr("settings.sync.save", default: "保存并连接"))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .tracking(VaneTypography.Tracking.label)
+                .foregroundStyle(SemanticColors.accentButtonForeground)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.vertical, 11)
+                .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
-    private var provisionCloudflareWorkerFields: some View {
+    private var provisionCloudflareWorkerRows: some View {
         Text(L10n.tr("provision.desc", default: "在手机端直接通过 Cloudflare API Token 一键部署 SyncHubDO Worker。"))
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -314,12 +308,8 @@ public struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
         }
+        .padding(.vertical, 2)
 
         VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("provision.worker_name", default: "Worker 名称"))
@@ -329,12 +319,8 @@ public struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
         }
+        .padding(.vertical, 2)
 
         VStack(alignment: .leading, spacing: 4) {
             Text(L10n.tr("provision.account_id", default: "Account ID（可选）"))
@@ -344,12 +330,8 @@ public struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
         }
+        .padding(.vertical, 2)
 
         Toggle(L10n.tr("provision.e2ee", default: "启用端到端加密（E2EE）"), isOn: $provisionE2ee)
             .font(.subheadline.weight(.medium))
@@ -359,22 +341,12 @@ public struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
-                .padding(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                )
         }
 
         SecureField(L10n.tr("provision.bearer_placeholder", default: "Sync Token（留空自动生成随机密钥）"), text: $provisionBearer)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .font(.subheadline.monospaced())
-            .padding(8)
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-            )
 
         if store.isProvisioning || store.provisionStep != nil {
             provisionProgressCard
@@ -401,7 +373,7 @@ public struct SettingsView: View {
             HStack(spacing: 8) {
                 if store.isProvisioning {
                     ProgressView()
-                        .tint(.white)
+                        .tint(SemanticColors.accentButtonForeground)
                         .controlSize(.small)
                 }
                 Text(
@@ -410,13 +382,16 @@ public struct SettingsView: View {
                         : L10n.tr("provision.submit", default: "一键部署并连接")
                 )
                 .font(.subheadline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(SemanticColors.accentButtonForeground)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.vertical, 11)
+            .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .buttonStyle(.plain)
         .disabled(store.isProvisioning)
+        .padding(.vertical, 4)
     }
 
     private var provisionProgressCard: some View {
@@ -447,17 +422,14 @@ public struct SettingsView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var diagnosticsSection: some View {
         let cfg = store.bootstrap?.syncConfig
         let syncedCount = store.bootstrap?.syncedDevices.count ?? 0
 
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.tr("settings.diag.title", default: "同步状态"))
-                .font(.subheadline.weight(.semibold))
-
+        return Section {
             diagnosticRow(
                 title: L10n.tr("settings.diag.watermark", default: "同步水位"),
                 value: TokenVaneFormatters.formatWatermarkTimestamp(cfg?.lastPullWatermarkMs)
@@ -495,13 +467,12 @@ public struct SettingsView: View {
                 } label: {
                     Text(L10n.tr("settings.diag.test_health", default: "健康检查"))
                         .font(.caption.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                        )
+                        .padding(.vertical, 9)
+                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .buttonStyle(.plain)
 
                 Button {
                     Task {
@@ -511,33 +482,32 @@ public struct SettingsView: View {
                 } label: {
                     Text(L10n.tr("settings.sync.now", default: "立即同步"))
                         .font(.caption.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                        )
+                        .padding(.vertical, 9)
+                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
+            .padding(.vertical, 2)
 
             Button(role: .destructive) {
                 showingResetAlert = true
             } label: {
                 Text(L10n.tr("settings.sync.reset_button", default: "重置同步缓存"))
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(SemanticColors.statusDanger)
             }
-            .padding(.top, 2)
+        } header: {
+            Text(L10n.tr("settings.diag.title", default: "同步状态"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     private var currencyAndCatalogsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("settings.prefs.title", default: "偏好与在线目录"))
-                .font(.subheadline.weight(.semibold))
-
+        Section {
             HStack {
                 Text(L10n.tr("settings.prefs.currency", default: "币种"))
                     .font(.subheadline)
@@ -585,6 +555,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
+                    .foregroundStyle(SemanticColors.accentSlate)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -594,12 +565,10 @@ public struct SettingsView: View {
                     TextField("7.25", text: $manualExchangeRate)
                         .keyboardType(.decimalPad)
                         .font(.subheadline.monospacedDigit())
-                        .padding(6)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
                         .frame(width: 90)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                        )
+                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     Button(L10n.tr("settings.prefs.rate_apply", default: "应用")) {
                         Task {
                             if await store.applyManualExchangeRate(manualExchangeRate) {
@@ -611,6 +580,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
+                    .foregroundStyle(SemanticColors.accentSlate)
                     Spacer()
                 }
             }
@@ -644,23 +614,24 @@ public struct SettingsView: View {
                     }
                     Text(L10n.tr("settings.catalogs.sync_now", default: "立即刷新汇率、模型单价与订阅目录"))
                         .font(.caption.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
                 }
+                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(store.isSyncingCatalogs)
+        } header: {
+            Text(L10n.tr("settings.prefs.title", default: "偏好与在线目录"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     private var appearanceAndBackdropSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("settings.appearance.title", default: "外观与背景氛围"))
-                .font(.subheadline.weight(.semibold))
-
+        Section {
             HStack {
                 Text(L10n.tr("settings.prefs.theme", default: "外观"))
                     .font(.subheadline)
@@ -712,7 +683,7 @@ public struct SettingsView: View {
                                     endPoint: .bottomTrailing
                                 )
                                 .frame(width: 24, height: 24)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(preset.title)
                                         .font(.caption.weight(.medium))
@@ -725,11 +696,11 @@ public struct SettingsView: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(
-                                        selected ? SemanticColors.accentIndigo : SemanticColors.hairline,
+                                        selected ? SemanticColors.accentSlate : SemanticColors.hairline,
                                         lineWidth: selected ? 1.5 : 1
                                     )
                             )
@@ -737,6 +708,7 @@ public struct SettingsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.vertical, 4)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -765,9 +737,12 @@ public struct SettingsView: View {
             if resetNotifications {
                 notificationDiagnosticsRow
             }
+        } header: {
+            Text(L10n.tr("settings.appearance.title", default: "外观与背景氛围"))
+                .font(.caption.weight(.semibold))
+                .tracking(VaneTypography.Tracking.label)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .listRowBackground(SemanticColors.surfaceCard)
     }
 
     @ViewBuilder
@@ -785,6 +760,7 @@ public struct SettingsView: View {
                         openURL(settingsURL)
                     }
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(SemanticColors.accentSlate)
                 }
             case .notDetermined:
                 Text(L10n.tr("settings.notifications.permission_pending", default: "待授权系统通知"))
@@ -795,6 +771,7 @@ public struct SettingsView: View {
                     Task { _ = await store.requestNotificationPermissionAndReconcile() }
                 }
                 .font(.caption.weight(.semibold))
+                .foregroundStyle(SemanticColors.accentSlate)
             case .authorized:
                 Group {
                     if status.pendingCount > 0, let nextMs = status.nextFireAtMs {
@@ -823,13 +800,14 @@ public struct SettingsView: View {
                     }
                 }
                 .font(.caption.weight(.medium))
+                .foregroundStyle(SemanticColors.accentSlate)
             }
         }
     }
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.5.1"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.0"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }
@@ -837,11 +815,11 @@ public struct SettingsView: View {
     private func diagnosticRow(title: String, value: String) -> some View {
         HStack {
             Text(title)
-                .font(.caption)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
             Spacer()
             Text(value)
-                .font(.caption.weight(.medium))
+                .font(.subheadline.weight(.medium))
                 .tabularMetrics()
         }
     }
@@ -862,28 +840,28 @@ public struct SettingsView: View {
         if hydratedSyncRevision != store.syncConfigRevision {
             hydratedSyncRevision = store.syncConfigRevision
             syncEnabled = boot.syncConfig.enabled
-            workerURL = boot.syncConfig.workerUrl ?? ""
+            workerURL = boot.syncConfig.workerUrl
             e2eeEnabled = boot.syncConfig.e2eeEnabled
-            bearerToken = store.loadSecretMasked(account: .syncBearerToken)
+            bearerToken = store.loadSecretMasked(account: .syncBearer)
             e2eePassphrase = store.loadSecretMasked(account: .e2eePassphrase)
         }
     }
 
     private func handlePairingRaw(_ raw: String) {
-        if !store.stagePairing(raw: raw), let message = store.pairingStatusMessage {
-            statusBanner = message
-            store.pairingStatusMessage = nil
+        if !store.stagePairing(raw: raw) {
+            statusBanner = store.lastErrorMessage ?? L10n.tr("pairing.error.invalid_payload", default: "配对码格式无效")
         }
     }
 
     private static func generateQRImage(from text: String) -> UIImage? {
-        let context = CIContext()
+        let data = Data(text.utf8)
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
+        filter.message = data
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
+        let context = CIContext()
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

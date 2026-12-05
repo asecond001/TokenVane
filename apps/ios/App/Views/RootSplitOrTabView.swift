@@ -3,6 +3,7 @@ import SwiftUI
 public struct RootSplitOrTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: AppStore
+    @State private var showingFilterSheet = false
     @State private var showingTimeRangeSheet = false
 
     public init(store: AppStore) {
@@ -14,7 +15,7 @@ public struct RootSplitOrTabView: View {
         return WorkspaceBackdropView(
             mode: prefs?.bgMode ?? "none",
             presetId: prefs?.bgPresetId ?? "aurora_slate",
-            opacity: prefs?.bgOpacity ?? 0.18
+            opacity: prefs?.bgOpacity ?? 0.14
         )
     }
 
@@ -26,8 +27,34 @@ public struct RootSplitOrTabView: View {
                 iPhoneLayout
             }
         }
+        .tracking(VaneTypography.Tracking.body)
         .background(backdropLayer)
-        .tint(SemanticColors.accentIndigo)
+        .tint(SemanticColors.accentPrimary)
+        .overlay(alignment: .top) {
+            resetToastOverlay
+        }
+        .task(id: store.latestResetBanner) {
+            guard let activeBanner = store.latestResetBanner else { return }
+            try? await Task.sleep(for: .seconds(3.5))
+            if store.latestResetBanner == activeBanner {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    store.dismissResetBanner()
+                }
+            }
+        }
+        .sheet(isPresented: $showingFilterSheet) {
+            GlobalFilterSheet(
+                store: store,
+                showProviderFilter: store.selectedTab != .quotas,
+                showTimeRange: showsTimeRangeControls(for: store.selectedTab),
+                onOpenCustomTimeRange: {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        showingTimeRangeSheet = true
+                    }
+                }
+            )
+        }
         .sheet(isPresented: $showingTimeRangeSheet) {
             TimeRangePickerSheet(store: store)
         }
@@ -105,11 +132,8 @@ public struct RootSplitOrTabView: View {
             }
             .tag(MainTab.quotas)
 
-            NavigationStack {
+            iPhoneTabStack(tab: .settings) {
                 SettingsView(store: store)
-                    .background(backdropLayer)
-                    .navigationTitle(MainTab.settings.navTitle)
-                    .navigationBarTitleDisplayMode(.inline)
             }
             .tabItem {
                 Label(MainTab.settings.title, systemImage: MainTab.settings.systemImage)
@@ -122,14 +146,11 @@ public struct RootSplitOrTabView: View {
     private func iPhoneTabStack<Content: View>(tab: MainTab, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
             VStack(spacing: 0) {
-                globalContextStrip(for: tab)
-                HairlineDivider()
-                resetAlertBanner
+                pageHeader(for: tab)
                 content()
             }
             .background(backdropLayer)
-            .navigationTitle(tab.navTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 
@@ -145,11 +166,7 @@ public struct RootSplitOrTabView: View {
             .navigationTitle(L10n.tr("app.name", default: "TokenVane"))
         } detail: {
             VStack(spacing: 0) {
-                if store.selectedTab != .settings {
-                    globalContextStrip(for: store.selectedTab)
-                    HairlineDivider()
-                    resetAlertBanner
-                }
+                pageHeader(for: store.selectedTab)
                 Group {
                     switch store.selectedTab {
                     case .overview:
@@ -166,35 +183,37 @@ public struct RootSplitOrTabView: View {
                 }
             }
             .background(backdropLayer)
-            .navigationTitle(store.selectedTab.navTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 
     @ViewBuilder
-    private var resetAlertBanner: some View {
+    private var resetToastOverlay: some View {
         if let banner = store.latestResetBanner {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(SemanticColors.statusLive)
-                    .frame(width: 6, height: 6)
-                Text(banner)
-                    .font(.caption)
-                    .lineLimit(2)
-                Spacer()
-                Button {
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) {
                     store.dismissResetBanner()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+            } label: {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(SemanticColors.statusLive)
+                        .frame(width: 7, height: 7)
+                    Text(banner)
+                        .font(.caption.weight(.medium))
+                        .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(SemanticColors.surfaceCard, in: Capsule(style: .continuous))
+                .shadow(color: SemanticColors.cardShadow, radius: 12, x: 0, y: 4)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(SemanticColors.surfaceSubtle)
-            HairlineDivider()
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -202,223 +221,137 @@ public struct RootSplitOrTabView: View {
         tab == .analytics || tab == .models
     }
 
-    private func globalContextStrip(for tab: MainTab) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        deviceFilterMenu
-                        if tab != .quotas {
-                            providerFilterMenu
-                        }
-                        if tab == .overview {
-                            Text(L10n.trFormat("range.today_date_chip", default: "今日 · %@", TokenVaneFormatters.formatDayKey(Date())))
-                                .font(.caption2)
-                                .tabularMetrics()
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        }
-                    }
-                }
+    @ViewBuilder
+    private func pageHeader(for tab: MainTab) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(tab.navTitle)
+                .font(.system(size: 26, weight: .bold))
+                .tracking(VaneTypography.Tracking.title)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
 
-                // Pinned right-side currency toggle & sync pulse (always visible on small iPhones)
-                HStack(spacing: 6) {
-                    Button {
-                        Task { await store.toggleCurrency() }
-                    } label: {
-                        Text(store.currency)
-                            .font(.caption2.weight(.semibold))
+            Spacer(minLength: 8)
+
+            switch tab {
+            case .overview, .quotas:
+                Button {
+                    showingFilterSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(compactScopeSummary(for: tab))
+                            .font(.caption.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Circle()
+                            .fill(syncIndicatorColor)
+                            .frame(width: 6, height: 6)
+                        Text(syncIndicatorText)
+                            .font(.caption2.weight(.medium))
+                            .tracking(VaneTypography.Tracking.compact)
                             .tabularMetrics()
-                            .foregroundStyle(SemanticColors.accentIndigo)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                            )
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("global.currencyToggle")
-
-                    Button {
-                        Task { await store.triggerManualSync() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(syncIndicatorColor)
-                                .frame(width: 7, height: 7)
-                            Text(syncIndicatorText)
-                                .font(.caption2)
-                                .tabularMetrics()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("global.syncPulse")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                 }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("global.filterPill")
 
-            if showsTimeRangeControls(for: tab) {
-                HairlineDivider(insetLeading: 16)
-                HStack(spacing: 6) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(TimeRangePreset.allCases) { preset in
-                                Button {
-                                    if preset == .custom {
-                                        showingTimeRangeSheet = true
-                                    } else {
-                                        Task { await store.selectTimeRange(preset) }
-                                    }
-                                } label: {
-                                    Text(preset.title)
-                                        .font(.caption2.weight(store.timeRange == preset ? .semibold : .regular))
-                                        .foregroundStyle(store.timeRange == preset ? Color.primary : Color.secondary)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            store.timeRange == preset
-                                                ? SemanticColors.surfaceSubtle
-                                                : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("range.\(preset.rawValue)")
-                            }
-                        }
-                    }
-
+            case .analytics, .models:
+                HStack(spacing: 8) {
                     Button {
                         showingTimeRangeSheet = true
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "calendar")
-                                .font(.caption2)
-                            Text(store.resolvedDateSpanLabel)
-                                .font(.caption2)
-                                .tabularMetrics()
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        Text(compactRangeLabel)
+                            .font(.caption.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
+                            .tabularMetrics()
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("range.spanButton")
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 5)
-            }
-        }
-        .background(Color.clear)
-    }
+                    .accessibilityIdentifier("global.rangePill")
 
-    private var deviceFilterMenu: some View {
-        Menu {
-            Button {
-                Task { await store.selectDevice(nil) }
-            } label: {
-                if store.selectedDeviceId == nil {
-                    Label(L10n.tr("filter.all_devices", default: "全部设备"), systemImage: "checkmark")
-                } else {
-                    Text(L10n.tr("filter.all_devices", default: "全部设备"))
-                }
-            }
-            if let devices = store.bootstrap?.syncedDevices {
-                ForEach(devices) { dev in
                     Button {
-                        Task { await store.selectDevice(dev.deviceId) }
+                        showingFilterSheet = true
                     } label: {
-                        if store.selectedDeviceId == dev.deviceId {
-                            Label(dev.deviceName, systemImage: "checkmark")
-                        } else {
-                            Text(dev.deviceName)
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 32, height: 32)
+                                .background(SemanticColors.surfaceSubtle, in: Circle())
+                            if hasActiveScopeFilter {
+                                Circle()
+                                    .fill(SemanticColors.statusLive)
+                                    .frame(width: 7, height: 7)
+                                    .offset(x: -1, y: 1)
+                            }
                         }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("global.filterPill")
                 }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "desktopcomputer")
-                    .font(.caption2)
-                Text(selectedDeviceLabel)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-        }
-        .accessibilityIdentifier("global.devicePicker")
-    }
 
-    private var providerFilterMenu: some View {
-        Menu {
-            Button {
-                Task { await store.selectProvider(nil) }
-            } label: {
-                if store.selectedProviderId == nil {
-                    Label(L10n.tr("filter.all_providers", default: "全部服务商"), systemImage: "checkmark")
-                } else {
-                    Text(L10n.tr("filter.all_providers", default: "全部服务商"))
-                }
-            }
-            ForEach(store.availableProviders, id: \.self) { providerId in
-                let displayName = TokenVaneFormatters.providerDisplayName(providerId)
+            case .settings:
                 Button {
-                    Task { await store.selectProvider(providerId) }
+                    Task { await store.triggerManualSync() }
                 } label: {
-                    if store.selectedProviderId == providerId {
-                        Label(displayName, systemImage: "checkmark")
-                    } else {
-                        Text(displayName)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(syncIndicatorColor)
+                            .frame(width: 6, height: 6)
+                        Text(syncIndicatorText)
+                            .font(.caption.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
+                            .tabularMetrics()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("global.settingsSyncPill")
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "cpu")
-                    .font(.caption2)
-                Text(selectedProviderLabel)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
-        .accessibilityIdentifier("global.providerPicker")
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
     }
 
-    private var selectedProviderLabel: String {
-        guard let selected = store.selectedProviderId else {
-            return L10n.tr("filter.all_providers", default: "全部服务商")
-        }
-        return TokenVaneFormatters.providerDisplayName(selected)
+    private var hasActiveScopeFilter: Bool {
+        store.selectedDeviceId != nil || store.selectedProviderId != nil
     }
 
-    private var selectedDeviceLabel: String {
-        guard let selected = store.selectedDeviceId else {
-            return L10n.tr("filter.all_devices", default: "全部设备")
+    private var compactRangeLabel: String {
+        store.timeRange == .custom ? store.resolvedDateSpanLabel : store.timeRange.title
+    }
+
+    private func compactScopeSummary(for tab: MainTab) -> String {
+        var parts: [String] = []
+        if let devId = store.selectedDeviceId,
+           let devName = store.bootstrap?.syncedDevices.first(where: { $0.deviceId == devId })?.deviceName {
+            parts.append(devName)
         }
-        return store.bootstrap?.syncedDevices.first(where: { $0.deviceId == selected })?.deviceName ?? selected
+        if tab != .quotas, let providerId = store.selectedProviderId {
+            parts.append(TokenVaneFormatters.providerDisplayName(providerId))
+        }
+        if parts.isEmpty {
+            parts.append(L10n.tr("filter.all_short", default: "全部"))
+        }
+        if tab == .overview {
+            parts.append(L10n.tr("range.today", default: "今日"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private var syncIndicatorColor: Color {

@@ -44,18 +44,13 @@ public struct ModelsCompareView: View {
 
     public var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Picker(L10n.tr("models.subtab.picker", default: "子视图"), selection: $subTab) {
-                    ForEach(ModelsSubTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+            LazyVStack(alignment: .leading, spacing: 14) {
+                CapsuleSegmentedControl(
+                    options: ModelsSubTab.allCases,
+                    selection: $subTab,
+                    style: .floating
+                ) { $0.title }
                 .accessibilityIdentifier("models.subTabPicker")
-
-                HairlineDivider()
 
                 switch subTab {
                 case .compare:
@@ -68,7 +63,9 @@ public struct ModelsCompareView: View {
                     catalogSection
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
         }
         .refreshable {
             await store.triggerManualSync()
@@ -104,20 +101,17 @@ public struct ModelsCompareView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             if modelRows.isEmpty {
-                emptyPlaceholder(L10n.tr("models.waiting", default: "等待模型数据"))
+                emptyPlaceholderCard(L10n.tr("models.waiting", default: "等待模型数据"))
             } else {
                 highlightsGrid(from: modelRows)
 
                 if !providerRows.isEmpty {
-                    HairlineDivider(insetLeading: 16)
-                    providerRollupsSection(providerRows: providerRows)
+                    providerRollupsCard(providerRows: providerRows)
                 }
 
-                HairlineDivider(insetLeading: 16)
-                sortedComparisonTable(sortedModels: sortedModels)
+                sortedComparisonCard(sortedModels: sortedModels)
             }
         }
-        .padding(.top, 14)
     }
 
     @ViewBuilder
@@ -128,8 +122,8 @@ public struct ModelsCompareView: View {
         let cheapest = rows.filter { ($0.costPerMMicroUsd ?? 0) > 0 }.min { ($0.costPerMMicroUsd ?? .infinity) < ($1.costPerMMicroUsd ?? .infinity) }
 
         LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-            spacing: 10
+            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+            spacing: 12
         ) {
             highlightCard(
                 title: L10n.tr("models.highlight.top_cost", default: "主力模型"),
@@ -156,39 +150,41 @@ public struct ModelsCompareView: View {
                 metric: snappiest?.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—"
             )
         }
-        .padding(.horizontal, 16)
     }
 
     private func highlightCard(title: String, model: String, metric: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
-                .font(.caption2)
+                .font(.caption2.weight(.medium))
+                .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
             Text(metric)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
             Text(model)
                 .font(.caption2)
+                .tracking(VaneTypography.Tracking.compact)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(10)
-        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .surfaceCard(padding: 14, cornerRadius: 16)
     }
 
-    private func providerRollupsSection(providerRows: [ProviderComparisonRow]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func providerRollupsCard(providerRows: [ProviderComparisonRow]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text(L10n.tr("models.providers.title", default: "服务商综合表现"))
                 .font(.subheadline.weight(.semibold))
+                .tracking(VaneTypography.Tracking.title)
             ForEach(providerRows) { p in
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Circle()
                         .fill(TokenVaneFormatters.providerColor(p.providerId))
                         .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(TokenVaneFormatters.providerDisplayName(p.providerId))
                                 .font(.caption.weight(.medium))
@@ -202,7 +198,7 @@ public struct ModelsCompareView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
+                    VStack(alignment: .trailing, spacing: 3) {
                         Text(TokenVaneFormatters.formatCurrency(p.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                             .font(.caption.weight(.semibold))
                             .tabularMetrics()
@@ -212,18 +208,21 @@ public struct ModelsCompareView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, 3)
-                HairlineDivider()
+                .padding(.vertical, 5)
+                if p.id != providerRows.last?.id {
+                    HairlineDivider()
+                }
             }
         }
-        .padding(.horizontal, 16)
+        .surfaceCard()
     }
 
-    private func sortedComparisonTable(sortedModels: [ModelComparisonRow]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func sortedComparisonCard(sortedModels: [ModelComparisonRow]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L10n.tr("models.table.title", default: "模型横向对比"))
                     .font(.subheadline.weight(.semibold))
+                    .tracking(VaneTypography.Tracking.title)
                 Spacer()
                 Menu {
                     ForEach(ComparisonSortKey.allCases) { key in
@@ -246,25 +245,25 @@ public struct ModelsCompareView: View {
                     HStack(spacing: 4) {
                         Text(sortKey.label)
                             .font(.caption2.weight(.medium))
+                            .tracking(VaneTypography.Tracking.label)
                         Image(systemName: sortDescending ? "arrow.down" : "arrow.up")
                             .font(.caption2)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                 }
             }
 
-            Picker(L10n.tr("models.frontier.basis_picker", default: "价格口径"), selection: $priceBasis) {
-                ForEach(PriceBasis.allCases) { basis in
-                    Text(basis.label).tag(basis)
-                }
-            }
-            .pickerStyle(.segmented)
+            UnderlineTabBar(
+                options: PriceBasis.allCases,
+                selection: $priceBasis
+            ) { $0.label }
             .accessibilityIdentifier("models.priceBasisPicker")
 
             ForEach(sortedModels) { row in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.modelId)
@@ -297,11 +296,13 @@ public struct ModelsCompareView: View {
                     .tabularMetrics()
                     .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
-                HairlineDivider()
+                .padding(.vertical, 6)
+                if row.id != sortedModels.last?.id {
+                    HairlineDivider()
+                }
             }
         }
-        .padding(.horizontal, 16)
+        .surfaceCard()
     }
 
     // MARK: - 2. 开销明细 + 改价
@@ -313,64 +314,64 @@ public struct ModelsCompareView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.tr("models.cost.total", default: "周期等效花费"))
                         .font(.caption2)
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
                     Text(TokenVaneFormatters.formatCurrency(report?.totalCostMicroUsd ?? 0, currency: store.currency, rateString: store.usdToCnyRate))
                         .font(.title3.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.kpi)
                         .tabularMetrics()
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: 4) {
                     Text(L10n.tr("models.cost.saved", default: "缓存节省"))
                         .font(.caption2)
+                        .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
                     Text(TokenVaneFormatters.formatCurrency(report?.totalCacheSavedMicroUsd ?? 0, currency: store.currency, rateString: store.usdToCnyRate))
                         .font(.title3.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.kpi)
                         .tabularMetrics()
                         .foregroundStyle(SemanticColors.statusLive)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .surfaceCard()
 
             if !allocations.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.tr("models.cost.subscription_allocations", default: "订阅摊销"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.subheadline.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.title)
                     ForEach(allocations) { alloc in
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(TokenVaneFormatters.providerColor(alloc.providerId))
-                                .frame(width: 6, height: 6)
+                                .frame(width: 7, height: 7)
                             Text(TokenVaneFormatters.providerDisplayName(alloc.providerId))
-                                .font(.caption2.weight(.medium))
+                                .font(.caption.weight(.medium))
                             Text(alloc.planNames.joined(separator: " + "))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Spacer()
                             Text(TokenVaneFormatters.formatCurrency(alloc.periodFeeMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption.weight(.semibold))
                                 .tabularMetrics()
                         }
+                        .padding(.vertical, 3)
                     }
                 }
-                .padding(10)
-                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .padding(.horizontal, 16)
+                .surfaceCard()
             }
 
-            HairlineDivider(insetLeading: 16)
-
             if rows.isEmpty {
-                emptyPlaceholder(L10n.tr("models.waiting", default: "等待模型数据"))
+                emptyPlaceholderCard(L10n.tr("models.waiting", default: "等待模型数据"))
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(TokenVaneFormatters.providerColor(row.providerId))
@@ -382,19 +383,20 @@ public struct ModelsCompareView: View {
                                 if row.effectivePricing?.isUserOverride == true {
                                     Text(L10n.tr("models.pricing.override_badge", default: "自定义价"))
                                         .font(.caption2)
-                                        .foregroundStyle(SemanticColors.accentIndigo)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(SemanticColors.accentIndigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                        .foregroundStyle(SemanticColors.accentSlate)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                                 }
                                 Spacer()
                                 Button(L10n.tr("models.action.edit_price", default: "改价")) {
                                     editingPricingDraft = PricingOverrideDraft.from(row: row)
                                 }
                                 .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .tracking(VaneTypography.Tracking.label)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                             }
 
                             HStack {
@@ -432,11 +434,13 @@ public struct ModelsCompareView: View {
                                     .foregroundStyle(SemanticColors.statusLive)
                             }
                         }
-                        .padding(.vertical, 4)
-                        HairlineDivider()
+                        .padding(.vertical, 6)
+                        if row.id != rows.last?.id {
+                            HairlineDivider()
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
+                .surfaceCard()
             }
         }
     }
@@ -450,49 +454,51 @@ public struct ModelsCompareView: View {
         let barPoints = buildSpeedBarPoints(from: Array(models.prefix(8)))
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(L10n.tr("models.speed.chart_title", default: "均值 vs P95 速率 (tok/s)"))
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if fromRollups {
-                    Text(L10n.tr("models.rollups_badge", default: "小时聚合"))
-                        .font(.caption2)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(L10n.tr("models.speed.chart_title", default: "均值 vs P95 速率 (tok/s)"))
+                        .font(.subheadline.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.title)
+                    Spacer()
+                    if fromRollups {
+                        Text(L10n.tr("models.rollups_badge", default: "小时聚合"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                    }
+                }
+
+                if models.isEmpty {
+                    Text(L10n.tr("models.speed.empty", default: "等待更多有效流式生成样本"))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
+                        .padding(.vertical, 20)
+                } else {
+                    Chart(barPoints) { pt in
+                        BarMark(
+                            x: .value(L10n.tr("models.sort.tps", default: "速率"), pt.value),
+                            y: .value(L10n.tr("analytics.dimension.model", default: "模型"), pt.modelId)
                         )
+                        .cornerRadius(4)
+                        .foregroundStyle(by: .value("Stat", pt.metric))
+                        .position(by: .value("Stat", pt.metric))
+                    }
+                    .chartForegroundStyleScale([
+                        L10n.tr("models.speed.mean", default: "均值"): Color(red: 0.392, green: 0.455, blue: 0.545),
+                        "P95": Color(red: 0.420, green: 0.557, blue: 0.471)
+                    ])
+                    .chartLegend(position: .bottom, alignment: .leading)
+                    .frame(height: CGFloat(max(140, min(320, models.prefix(8).count * 38))))
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .surfaceCard()
 
-            if models.isEmpty {
-                emptyPlaceholder(L10n.tr("models.speed.empty", default: "等待更多有效流式生成样本"))
-            } else {
-                Chart(barPoints) { pt in
-                    BarMark(
-                        x: .value(L10n.tr("models.sort.tps", default: "速率"), pt.value),
-                        y: .value(L10n.tr("analytics.dimension.model", default: "模型"), pt.modelId)
-                    )
-                    .foregroundStyle(by: .value("Stat", pt.metric))
-                    .position(by: .value("Stat", pt.metric))
-                }
-                .chartForegroundStyleScale([
-                    L10n.tr("models.speed.mean", default: "均值"): SemanticColors.accentIndigo,
-                    "P95": SemanticColors.statusLive
-                ])
-                .chartLegend(position: .bottom, alignment: .leading)
-                .frame(height: CGFloat(max(140, min(320, models.prefix(8).count * 38))))
-                .padding(.horizontal, 16)
-
-                HairlineDivider(insetLeading: 16)
-
-                VStack(alignment: .leading, spacing: 8) {
+            if !models.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(models) { item in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack {
                                 Circle()
                                     .fill(TokenVaneFormatters.providerColor(item.providerId))
@@ -508,10 +514,10 @@ public struct ModelsCompareView: View {
                                             : L10n.tr("models.speed.basis_end_to_end", default: "端到端")
                                     )
                                     .font(.caption2)
-                                    .foregroundStyle(basis == .decode ? SemanticColors.accentIndigo : .secondary)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                    .foregroundStyle(basis == .decode ? SemanticColors.accentSlate : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
                                 }
                                 Spacer()
                                 Text(TokenVaneFormatters.formatTps(item.meanTps))
@@ -532,11 +538,13 @@ public struct ModelsCompareView: View {
                             .tabularMetrics()
                             .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 4)
-                        HairlineDivider()
+                        .padding(.vertical, 6)
+                        if item.id != models.last?.id {
+                            HairlineDivider()
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
+                .surfaceCard()
             }
         }
     }
@@ -571,18 +579,15 @@ public struct ModelsCompareView: View {
                 return lhs.modelPattern < rhs.modelPattern
             }
 
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     TextField(L10n.tr("models.catalog.search", default: "搜索模型名或服务商"), text: $catalogQuery)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.subheadline)
-                        .padding(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                        )
+                        .padding(10)
+                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     Button {
                         Task { _ = await store.syncAllCatalogsNow() }
@@ -590,13 +595,14 @@ public struct ModelsCompareView: View {
                         if store.isSyncingCatalogs {
                             ProgressView()
                                 .controlSize(.small)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 10)
                         } else {
                             Label(L10n.tr("models.catalog.sync", default: "同步"), systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .tracking(VaneTypography.Tracking.label)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                     }
                     .disabled(store.isSyncingCatalogs)
@@ -617,21 +623,20 @@ public struct ModelsCompareView: View {
                     Button(L10n.tr("models.catalog.add_override", default: "+ 自定义单价")) {
                         editingPricingDraft = PricingOverrideDraft.empty(defaultProvider: store.selectedProviderId ?? "claude_code")
                     }
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SemanticColors.accentSlate)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-
-            HairlineDivider(insetLeading: 16)
+            .surfaceCard()
 
             if filtered.isEmpty {
-                emptyPlaceholder(L10n.tr("models.catalog.empty", default: "可调整搜索词或新增自定义单价"))
+                emptyPlaceholderCard(L10n.tr("models.catalog.empty", default: "可调整搜索词或新增自定义单价"))
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(filtered.prefix(150)) { entry in
+                let displayRows = Array(filtered.prefix(150))
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(displayRows) { entry in
                         HStack(alignment: .top, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     Text(entry.modelPattern)
                                         .font(.caption.weight(.semibold))
@@ -643,7 +648,7 @@ public struct ModelsCompareView: View {
                                     if entry.isUserOverride {
                                         Text(L10n.tr("models.pricing.override_badge", default: "自定义"))
                                             .font(.caption2)
-                                            .foregroundStyle(SemanticColors.accentIndigo)
+                                            .foregroundStyle(SemanticColors.accentSlate)
                                     }
                                 }
                                 Text("In \(formatUsdPerM(entry.inputPerMMicroUsd)) · Out \(formatUsdPerM(entry.outputPerMMicroUsd)) · Cache \(formatUsdPerM(entry.cacheReadPerMMicroUsd))")
@@ -664,13 +669,16 @@ public struct ModelsCompareView: View {
                                     editingPricingDraft = PricingOverrideDraft.from(entry: entry)
                                 }
                                 .font(.caption2.weight(.medium))
+                                .foregroundStyle(SemanticColors.accentSlate)
                             }
                         }
-                        .padding(.vertical, 3)
-                        HairlineDivider()
+                        .padding(.vertical, 5)
+                        if entry.id != displayRows.last?.id {
+                            HairlineDivider()
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
+                .surfaceCard()
             }
         }
     }
@@ -681,12 +689,12 @@ public struct ModelsCompareView: View {
         return String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), val)
     }
 
-    private func emptyPlaceholder(_ message: String) -> some View {
+    private func emptyPlaceholderCard(_ message: String) -> some View {
         Text(message)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 28)
+            .padding(.vertical, 16)
+            .surfaceCard()
     }
 }
 
@@ -799,26 +807,9 @@ private struct ModelPricingOverrideSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.tr("common.save", default: "保存")) {
-                        let pattern = draft.modelPattern.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let provider = draft.providerId.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !pattern.isEmpty, !provider.isEmpty else { return }
-                        let entry = ModelPricingEntryDTO(
-                            modelPattern: pattern,
-                            providerId: provider,
-                            inputPerMMicroUsd: parseMicro(draft.inputUsd),
-                            outputPerMMicroUsd: parseMicro(draft.outputUsd),
-                            cacheReadPerMMicroUsd: parseMicro(draft.cacheReadUsd),
-                            cacheWritePerMMicroUsd: parseMicro(draft.cacheWriteUsd),
-                            reasoningPerMMicroUsd: parseMicro(draft.reasoningUsd),
-                            isUserOverride: true,
-                            effectiveFrom: TokenVaneFormatters.formatDayKey(Date())
-                        )
-                        Task {
-                            if await onSave(entry) {
-                                dismiss()
-                            }
-                        }
+                        Task { await submit() }
                     }
+                    .disabled(draft.modelPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -827,17 +818,38 @@ private struct ModelPricingOverrideSheet: View {
     private func rateField(_ title: String, text: Binding<String>) -> some View {
         HStack {
             Text(title)
+                .font(.subheadline)
             Spacer()
             TextField("0", text: text)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 110)
+                .frame(width: 96)
         }
     }
 
-    private func parseMicro(_ raw: String) -> Int64 {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let v = Double(trimmed), v.isFinite, v >= 0 else { return 0 }
-        return Int64((v * 1_000_000.0).rounded())
+    private func submit() async {
+        let pattern = draft.modelPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        let provider = draft.providerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else { return }
+
+        func toMicro(_ raw: String) -> Int64 {
+            let val = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            return Int64(max(0, (val * 1_000_000.0).rounded()))
+        }
+
+        let entry = ModelPricingEntryDTO(
+            modelPattern: pattern,
+            providerId: provider.isEmpty ? "claude_code" : provider,
+            inputPerMMicroUsd: toMicro(draft.inputUsd),
+            outputPerMMicroUsd: toMicro(draft.outputUsd),
+            cacheReadPerMMicroUsd: toMicro(draft.cacheReadUsd),
+            cacheWritePerMMicroUsd: toMicro(draft.cacheWriteUsd),
+            reasoningPerMMicroUsd: toMicro(draft.reasoningUsd),
+            isUserOverride: true,
+            source: "user_override"
+        )
+        if await onSave(entry) {
+            dismiss()
+        }
     }
 }

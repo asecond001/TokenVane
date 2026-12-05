@@ -63,10 +63,11 @@ public struct QRScannerSheet: View {
                 } label: {
                     Text(L10n.tr("scanner.import_button", default: "导入配对"))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(SemanticColors.accentButtonForeground)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(SemanticColors.accentIndigo, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .disabled(manualPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
