@@ -1455,8 +1455,9 @@ final class TokenVaneTests: XCTestCase {
     @MainActor
     func testIdleQuotaNewCycleCanonicalModelIngestAndEpochZeroNormalization() async throws {
         // 1. formatCountdown treats nil and <= 0 as "新周期", past positive as "即将重置", and future as countdown.
-        let now = Date()
-        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let wholeSec = floor(Date().timeIntervalSince1970)
+        let now = Date(timeIntervalSince1970: wholeSec)
+        let nowMs = Int64(wholeSec) * 1000
         let newCycleLabel = L10n.tr("quota.new_cycle", default: "新周期")
         let resettingSoonLabel = L10n.tr("quota.resetting_soon", default: "即将重置")
         XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: nil, now: now), newCycleLabel)
