@@ -2330,18 +2330,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先在 Cloudflare 控制台 Workers & Pages 中激活一次默认 workers.dev 子域名后重试" } }
       }
     },
-    "settings.prefs.device_name": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Device Name" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机名称" } }
-      }
-    },
-    "settings.prefs.device_saved": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Device name updated" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "设备名称已更新" } }
-      }
-    },
     "settings.prefs.auto_catalogs": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Auto-sync Pricing & Subscriptions (12h)" } },
@@ -2592,6 +2580,66 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "App Version" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "客户端版本" } }
+      }
+    },
+    "settings.notifications.permission_denied": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Notifications require system permission" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统权限待开启" } }
+      }
+    },
+    "settings.notifications.permission_pending": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Notification permission pending" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "待授权系统通知" } }
+      }
+    },
+    "settings.notifications.authorize": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Authorize" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "立即授权" } }
+      }
+    },
+    "settings.notifications.armed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld armed · Next %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已预约 %lld 项 · 下次 %@" } }
+      }
+    },
+    "settings.notifications.waiting": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for active quota window" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待活跃配额窗口" } }
+      }
+    },
+    "settings.notifications.test": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Test" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试通知" } }
+      }
+    },
+    "settings.notifications.test_sent": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Test notification scheduled in 3s" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试通知已预约，3 秒后弹出" } }
+      }
+    },
+    "settings.notifications.test_denied": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enable notifications in iOS Settings first" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先在系统设置开启通知权限" } }
+      }
+    },
+    "notification.test.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "TokenVane Notification Ready" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "TokenVane 通知通道正常" } }
+      }
+    },
+    "notification.test.body": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quota reset alerts will appear here when a window resets." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配额窗口重置时将在此收到提醒。" } }
       }
     }
   }

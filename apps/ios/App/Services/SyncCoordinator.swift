@@ -287,7 +287,11 @@ public final class SyncCoordinator {
             }
 
             onStateChanged?(isForeground ? .live : .offline)
-            await onDataUpdated?()
+            if isForeground {
+                await onDataUpdated?()
+            } else {
+                await onBackgroundSyncCompleted?()
+            }
             return true
         } catch {
             onStateChanged?(.error(error.localizedDescription))
@@ -967,7 +971,6 @@ public final class SyncCoordinator {
     }
 
     private func handleBackgroundRefresh(_ task: BGAppRefreshTask) {
-        scheduleBackgroundRefresh()
         let box = UncheckedSendableBox(value: task)
         let workTask = Task { @MainActor [weak self] in
             guard let self else {
@@ -978,6 +981,7 @@ public final class SyncCoordinator {
             if !ok {
                 await self.onBackgroundSyncCompleted?()
             }
+            self.scheduleBackgroundRefresh()
             await self.core.checkpointForSuspend()
             box.value.setTaskCompleted(success: ok)
         }

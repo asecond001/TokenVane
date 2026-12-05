@@ -252,18 +252,22 @@ public final class AppStore {
     public var latestResetBanner: String?
     /// Preserved manual USD -> CNY rate so enabling auto FX does not erase user input.
     public var manualRateDraft: String
+    /// Latest local notification permission and armed quota schedule state.
+    public var notificationStatus = NotificationStatusSnapshot(permission: .notDetermined, pendingCount: 0, nextFireAtMs: nil)
 
     public var resetNotificationsEnabled: Bool {
         get { resetNotifier.notificationsEnabled }
         set {
             resetNotifier.notificationsEnabled = newValue
             let subs = bootstrap?.remoteSubscriptions ?? []
-            Task { [resetNotifier] in
+            Task { [weak self, resetNotifier] in
                 if newValue {
+                    _ = await resetNotifier.requestAuthorizationExplicitly()
                     await resetNotifier.reconcileScheduleNow(for: subs)
                 } else {
                     await resetNotifier.cancelAllScheduledNotifications()
                 }
+                await self?.refreshNotificationStatus()
             }
         }
     }
@@ -458,7 +462,10 @@ public final class AppStore {
             if !isDemoMode && !stageDemoPairing {
                 syncCoordinator?.handleScenePhaseChanged(toForeground: true)
             }
-            Task { await reloadAllData() }
+            Task {
+                await reloadAllData()
+                await refreshNotificationStatus()
+            }
         case .background:
             if !isDemoMode && !stageDemoPairing {
                 syncCoordinator?.handleScenePhaseChanged(toForeground: false)
@@ -686,13 +693,14 @@ public final class AppStore {
     private func processResetNotifications(for subscriptions: [RemoteSubscriptionSnapshotDTO]) async {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let earliestFutureResetMs = subscriptions
-            .filter { $0.usedPercent >= 5.0 }
+            .filter { $0.usedPercent > 0.0 }
             .compactMap(\.resetsAtMs)
             .filter { $0 > nowMs }
             .min()
         syncCoordinator?.updateNextResetHint(earliestResetMs: earliestFutureResetMs)
 
         let events = await resetNotifier.processSubscriptions(subscriptions, nowMs: nowMs)
+        notificationStatus = await resetNotifier.currentStatusSnapshot()
         if let first = events.first {
             latestResetBanner = L10n.trFormat(
                 "notification.quota_reset.banner",
@@ -703,6 +711,28 @@ public final class AppStore {
                 Int64(first.currentPercent.rounded())
             )
         }
+    }
+
+    public func refreshNotificationStatus() async {
+        notificationStatus = await resetNotifier.currentStatusSnapshot()
+    }
+
+    @discardableResult
+    public func requestNotificationPermissionAndReconcile() async -> Bool {
+        let granted = await resetNotifier.requestAuthorizationExplicitly()
+        if granted {
+            let subs = bootstrap?.remoteSubscriptions ?? []
+            await resetNotifier.reconcileScheduleNow(for: subs)
+        }
+        await refreshNotificationStatus()
+        return granted
+    }
+
+    @discardableResult
+    public func sendTestResetNotification() async -> Bool {
+        let sent = await resetNotifier.sendTestNotification(delaySeconds: 3)
+        await refreshNotificationStatus()
+        return sent
     }
 
     public func dismissResetBanner() {
@@ -1018,12 +1048,6 @@ public final class AppStore {
                 bgOpacity: opacity
             )
         )
-    }
-
-    public func updateDeviceDisplayName(_ name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        await applyPreferencesPatch(MobilePreferencesPatchDTO(deviceDisplayName: trimmed))
     }
 
     @discardableResult

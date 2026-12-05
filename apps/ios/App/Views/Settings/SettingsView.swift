@@ -18,6 +18,7 @@ private enum SyncSetupMode: String, CaseIterable, Identifiable {
 }
 
 public struct SettingsView: View {
+    @Environment(\.openURL) private var openURL
     @Bindable var store: AppStore
 
     @State private var setupMode: SyncSetupMode = .connectExisting
@@ -37,7 +38,6 @@ public struct SettingsView: View {
     @State private var completedProvisionURL: String?
 
     // Preferences & Workspace inputs
-    @State private var deviceDisplayName = ""
     @State private var manualExchangeRate = "7.25"
     @State private var autoExchangeRate = true
     @State private var autoSyncPricing = true
@@ -78,6 +78,7 @@ public struct SettingsView: View {
         .onAppear {
             hydrateFromStore()
             resetNotifications = store.resetNotificationsEnabled
+            Task { await store.refreshNotificationStatus() }
             if let message = store.pairingStatusMessage {
                 statusBanner = message
                 store.pairingStatusMessage = nil
@@ -537,29 +538,6 @@ public struct SettingsView: View {
             Text(L10n.tr("settings.prefs.title", default: "偏好与在线目录"))
                 .font(.subheadline.weight(.semibold))
 
-            HStack(spacing: 8) {
-                Text(L10n.tr("settings.prefs.device_name", default: "本机名称"))
-                    .font(.subheadline)
-                Spacer()
-                TextField("iPhone", text: $deviceDisplayName)
-                    .multilineTextAlignment(.trailing)
-                    .font(.subheadline)
-                    .frame(maxWidth: 160)
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-                    )
-                Button(L10n.tr("common.save", default: "保存")) {
-                    Task {
-                        await store.updateDeviceDisplayName(deviceDisplayName)
-                        statusBanner = L10n.tr("settings.prefs.device_saved", default: "设备名称已更新")
-                    }
-                }
-                .font(.caption.weight(.medium))
-            }
-
             HStack {
                 Text(L10n.tr("settings.prefs.currency", default: "币种"))
                     .font(.subheadline)
@@ -783,14 +761,75 @@ public struct SettingsView: View {
                 .onChange(of: resetNotifications) { _, val in
                     store.resetNotificationsEnabled = val
                 }
+
+            if resetNotifications {
+                notificationDiagnosticsRow
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
     }
 
+    @ViewBuilder
+    private var notificationDiagnosticsRow: some View {
+        let status = store.notificationStatus
+        HStack(spacing: 8) {
+            switch status.permission {
+            case .denied:
+                Text(L10n.tr("settings.notifications.permission_denied", default: "系统权限待开启"))
+                    .font(.caption)
+                    .foregroundStyle(SemanticColors.statusWarning)
+                Spacer()
+                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                    Button(L10n.tr("live_activity.open_settings", default: "系统设置")) {
+                        openURL(settingsURL)
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+            case .notDetermined:
+                Text(L10n.tr("settings.notifications.permission_pending", default: "待授权系统通知"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(L10n.tr("settings.notifications.authorize", default: "立即授权")) {
+                    Task { _ = await store.requestNotificationPermissionAndReconcile() }
+                }
+                .font(.caption.weight(.semibold))
+            case .authorized:
+                Group {
+                    if status.pendingCount > 0, let nextMs = status.nextFireAtMs {
+                        Text(
+                            L10n.trFormat(
+                                "settings.notifications.armed",
+                                default: "已预约 %lld 项 · 下次 %@",
+                                Int64(status.pendingCount),
+                                TokenVaneFormatters.formatBucketTimestamp(nextMs, isDateOnly: false)
+                            )
+                        )
+                    } else {
+                        Text(L10n.tr("settings.notifications.waiting", default: "等待活跃配额窗口"))
+                    }
+                }
+                .font(.caption)
+                .tabularMetrics()
+                .foregroundStyle(.secondary)
+                Spacer()
+                Button(L10n.tr("settings.notifications.test", default: "测试通知")) {
+                    Task {
+                        let ok = await store.sendTestResetNotification()
+                        statusBanner = ok
+                            ? L10n.tr("settings.notifications.test_sent", default: "测试通知已预约，3 秒后弹出")
+                            : L10n.tr("settings.notifications.test_denied", default: "请先在系统设置开启通知权限")
+                    }
+                }
+                .font(.caption.weight(.medium))
+            }
+        }
+    }
+
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.5.0"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.5.1"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }
@@ -815,7 +854,6 @@ public struct SettingsView: View {
             autoExchangeRate = boot.preferences.exchangeRateAuto
             autoSyncPricing = boot.preferences.autoSyncPricing
             selectedTheme = boot.preferences.theme
-            deviceDisplayName = boot.preferences.deviceDisplayName
             bgMode = boot.preferences.bgMode
             bgPresetId = boot.preferences.bgPresetId
             bgOpacity = boot.preferences.bgOpacity

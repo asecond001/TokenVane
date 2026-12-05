@@ -1315,17 +1315,22 @@ final class TokenVaneTests: XCTestCase {
             )
         }
 
-        let lowUsage = makeSub(id: "low", used: 2.0, resetsAt: nowMs + 600_000)
+        let zeroUsage = makeSub(id: "zero", used: 0.0, resetsAt: nowMs + 600_000)
+        let lightUsage = makeSub(id: "light", used: 2.0, resetsAt: nowMs + 900_000)
         let pastReset = makeSub(id: "past", used: 50.0, resetsAt: nowMs - 1_000)
         let nilReset = makeSub(id: "nil", used: 50.0, resetsAt: nil)
         let laterReset = makeSub(id: "later", used: 75.0, resetsAt: nowMs + 7_200_000)
         let soonerReset = makeSub(id: "sooner", used: 40.0, resetsAt: nowMs + 1_800_000)
 
         let planned = QuotaResetDetector.planScheduledNotifications(
-            for: [lowUsage, pastReset, nilReset, laterReset, soonerReset],
+            for: [zeroUsage, lightUsage, pastReset, nilReset, laterReset, soonerReset],
             nowMs: nowMs
         )
-        XCTAssertEqual(planned.map(\.subscriptionId), [soonerReset.id, laterReset.id])
+        XCTAssertEqual(planned.map(\.subscriptionId), [lightUsage.id, soonerReset.id, laterReset.id])
+        XCTAssertEqual(
+            planned.first?.id,
+            QuotaResetDetector.scheduledNotificationIdentifier(subscriptionId: lightUsage.id)
+        )
 
         // 3. QuotaResetNotifier schedules upcoming resets, avoids duplicate firing after reset time passes,
         //    and cancels scheduled notifications when disabled.
@@ -1369,7 +1374,15 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(capture.scheduled.last?.count, 1)
         XCTAssertEqual(capture.scheduled.last?.first?.resetsAtMs, nowMs + 3_600_000)
 
-        // When the reset time arrives and the desktop syncs 0%, the scheduled notification already fired -> no duplicate.
+        // When the reset time arrives (even with slight jitter) and the desktop syncs 0%, the scheduled notification already fired -> no duplicate.
+        let jitteredActive = makeSub(
+            id: "active",
+            used: 70.0,
+            resetsAt: nowMs + 3_625_000,
+            updatedAt: nowMs + 60_000
+        )
+        _ = await notifier.processSubscriptions([jitteredActive], nowMs: nowMs + 60_000)
+
         let afterScheduledReset = makeSub(
             id: "active",
             used: 0.0,
@@ -1380,13 +1393,38 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertTrue(dupEvents.isEmpty)
         XCTAssertTrue(capture.delivered.isEmpty)
 
+        // Light usage (1.5% -> 0%) still triggers an immediate reset event when not scheduled.
+        let failScheduleNotifier = QuotaResetNotifier(
+            userDefaults: defaults,
+            installCenterDelegate: false,
+            customDeliver: { events in
+                capture.appendDelivered(events)
+            },
+            customSchedule: { _ in
+                false
+            }
+        )
+        let lightBase = makeSub(id: "light-zero", used: 1.5, resetsAt: nowMs + 5_000_000, updatedAt: nowMs + 3_700_000)
+        _ = await failScheduleNotifier.processSubscriptions([lightBase], nowMs: nowMs + 3_700_000)
+        let lightZeroed = makeSub(id: "light-zero", used: 0.0, resetsAt: nil, updatedAt: nowMs + 5_010_000)
+        let lightEvents = await failScheduleNotifier.processSubscriptions([lightZeroed], nowMs: nowMs + 5_010_000)
+        XCTAssertEqual(lightEvents.count, 1)
+
+        // Cycle rollover with immediate reuse (12% @ T -> 3% @ T+5h) fires without needing a 10% drop.
+        let rolloverBase = makeSub(id: "rollover", used: 12.0, resetsAt: nowMs + 6_000_000, updatedAt: nowMs + 5_100_000)
+        _ = await failScheduleNotifier.processSubscriptions([rolloverBase], nowMs: nowMs + 5_100_000)
+        let rolloverNext = makeSub(id: "rollover", used: 3.0, resetsAt: nowMs + 24_000_000, updatedAt: nowMs + 6_060_000)
+        let rolloverEvents = await failScheduleNotifier.processSubscriptions([rolloverNext], nowMs: nowMs + 6_060_000)
+        XCTAssertEqual(rolloverEvents.count, 1)
+
         // Early bonus drop before scheduled reset still delivers an immediate notification.
-        let bonusBase = makeSub(id: "bonus", used: 80.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 4_000_000)
-        _ = await notifier.processSubscriptions([bonusBase], nowMs: nowMs + 4_000_000)
-        let bonusDrop = makeSub(id: "bonus", used: 25.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 4_100_000)
-        let bonusEvents = await notifier.processSubscriptions([bonusDrop], nowMs: nowMs + 4_100_000)
+        let deliveredBeforeBonus = capture.delivered.count
+        let bonusBase = makeSub(id: "bonus", used: 80.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 7_000_000)
+        _ = await notifier.processSubscriptions([bonusBase], nowMs: nowMs + 7_000_000)
+        let bonusDrop = makeSub(id: "bonus", used: 25.0, resetsAt: nowMs + 10_800_000, updatedAt: nowMs + 7_100_000)
+        let bonusEvents = await notifier.processSubscriptions([bonusDrop], nowMs: nowMs + 7_100_000)
         XCTAssertEqual(bonusEvents.count, 1)
-        XCTAssertEqual(capture.delivered.count, 1)
+        XCTAssertEqual(capture.delivered.count, deliveredBeforeBonus + 1)
 
         // Disabling notifications clears scheduled notifications.
         notifier.notificationsEnabled = false
