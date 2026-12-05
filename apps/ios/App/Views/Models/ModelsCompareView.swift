@@ -470,7 +470,7 @@ public struct ModelsCompareView: View {
             .padding(.top, 14)
 
             if models.isEmpty {
-                emptyPlaceholder(L10n.tr("models.speed.empty", default: "暂无足够有效流式生成样本"))
+                emptyPlaceholder(L10n.tr("models.speed.empty", default: "等待更多有效流式生成样本"))
             } else {
                 Chart(barPoints) { pt in
                     BarMark(
@@ -626,7 +626,7 @@ public struct ModelsCompareView: View {
             HairlineDivider(insetLeading: 16)
 
             if filtered.isEmpty {
-                emptyPlaceholder(L10n.tr("models.catalog.empty", default: "暂无匹配单价条目"))
+                emptyPlaceholder(L10n.tr("models.catalog.empty", default: "可调整搜索词或新增自定义单价"))
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(filtered.prefix(150)) { entry in

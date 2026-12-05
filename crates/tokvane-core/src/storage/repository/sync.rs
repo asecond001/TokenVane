@@ -204,7 +204,7 @@ impl Storage {
                     plan_name: row.get(5)?,
                     window_label: row.get(6)?,
                     used_percent: row.get(7)?,
-                    resets_at_ms: row.get(8)?,
+                    resets_at_ms: row.get::<_, Option<i64>>(8)?.filter(|&ts| ts > 0),
                     source: row.get(9)?,
                     monthly_fee_micro_usd: row.get(10)?,
                     updated_at_ms: row.get(11)?,
@@ -523,7 +523,40 @@ pub(crate) fn merge_remote_envelope_tx(
             "#,
         )?;
 
+        let mut canonical_deltas: BTreeMap<(String, String, i64), SyncHourlyDelta> = BTreeMap::new();
         for delta in &envelope.hourly_deltas {
+            let canonical_model = canonical_model_id(&delta.model_id);
+            let key = (
+                delta.provider_id.clone(),
+                canonical_model.clone(),
+                delta.bucket_start_ms,
+            );
+            canonical_deltas
+                .entry(key)
+                .and_modify(|acc| {
+                    acc.request_count += delta.request_count;
+                    acc.observable_step_count += delta.observable_step_count;
+                    acc.input_tokens += delta.input_tokens;
+                    acc.output_tokens += delta.output_tokens;
+                    acc.cache_read_tokens += delta.cache_read_tokens;
+                    acc.cache_write_tokens += delta.cache_write_tokens;
+                    acc.reasoning_tokens += delta.reasoning_tokens;
+                    acc.estimated_cost_micro_usd += delta.estimated_cost_micro_usd;
+                    acc.cache_saved_micro_usd += delta.cache_saved_micro_usd;
+                    acc.total_duration_ms += delta.total_duration_ms;
+                    acc.tps_sample_count += delta.tps_sample_count;
+                    acc.tps_sum += delta.tps_sum;
+                    acc.max_output_tps = acc.max_output_tps.max(delta.max_output_tps);
+                    acc.updated_at_ms = acc.updated_at_ms.max(delta.updated_at_ms);
+                })
+                .or_insert_with(|| {
+                    let mut cloned = delta.clone();
+                    cloned.model_id = canonical_model;
+                    cloned
+                });
+        }
+
+        for delta in canonical_deltas.values() {
             let changed = hourly_stmt.execute(params![
                 remote_device_id,
                 delta.provider_id,
@@ -577,7 +610,7 @@ pub(crate) fn merge_remote_envelope_tx(
             snap.plan_name,
             snap.window_label,
             snap.used_percent,
-            snap.resets_at_ms,
+            snap.resets_at_ms.filter(|&ts| ts > 0),
             snap.source,
             snap.monthly_fee_micro_usd,
             envelope.generated_at_ms.max(received_at_ms),

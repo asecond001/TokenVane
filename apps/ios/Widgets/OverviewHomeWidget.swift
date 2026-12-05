@@ -41,7 +41,7 @@ public struct DashboardTimelineProvider: TimelineProvider {
 
         var entryDates: [Date] = [now, nextMidnight]
         for quota in base.primaryQuotas {
-            if let resetsAtMs = quota.resetsAtMs {
+            if let resetsAtMs = quota.resetsAtMs, resetsAtMs > 0 {
                 let resetDate = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000.0)
                 if resetDate > now && resetDate <= nextMidnight {
                     entryDates.append(resetDate)

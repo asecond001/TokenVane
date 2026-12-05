@@ -1330,8 +1330,8 @@
     },
     "overview.live_speed.popover_empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No active streaming output in last 3m" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近 3 分钟内暂无活跃流式输出" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for active streaming output (3m)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待近期活跃流式输出" } }
       }
     },
     "overview.live_speed.peak": {
@@ -1528,8 +1528,8 @@
     },
     "analytics.roi.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No paid subscription plans configured yet. Add one in Quotas." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂未配置付费订阅计划，可前往「订阅」页添加" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Add a paid plan in Quotas to calculate ROI" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "前往「订阅」页添加付费计划以计算回本率" } }
       }
     },
     "analytics.ledger.sort": {
@@ -1864,8 +1864,8 @@
     },
     "models.speed.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Insufficient valid streaming speed samples" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无足够有效流式生成样本" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for valid streaming speed samples" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待更多有效流式生成样本" } }
       }
     },
     "models.speed.mean": {
@@ -1900,8 +1900,8 @@
     },
     "models.catalog.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No matching pricing entries" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无匹配单价条目" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Try another search term or add a custom price" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可调整搜索词或新增自定义单价" } }
       }
     },
     "models.override.title": {
@@ -1984,8 +1984,8 @@
     },
     "quotas.payg.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No PAYG accounts yet. Tap Add Account to link an API key or track balance." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无按量计费账户，点击右上角添加 API Key 或手工余额追踪" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tap Add Account to link an API key or track balance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点击右上角添加 API Key 或手工余额追踪" } }
       }
     },
     "quotas.payg.refresh": {
@@ -2002,8 +2002,8 @@
     },
     "payg.error.unsupported_provider": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Official balance endpoint is not available for this provider; use manual balance." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该服务商暂不支持官方余额接口，请使用手动余额" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Use manual balance or monthly budget tracking for this provider" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此服务商采用手动余额或月度预算追踪" } }
       }
     },
     "payg.error.missing_key": {
@@ -2231,7 +2231,7 @@
     "provision.desc": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Deploy SyncHubDO directly to Cloudflare Workers from iOS via API Token." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在手机端直接通过 Cloudflare API Token 部署 SyncHubDO Worker，无需电脑终端。" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在手机端直接通过 Cloudflare API Token 一键部署 SyncHubDO Worker。" } }
       }
     },
     "provision.cf_token": {
@@ -2580,6 +2580,18 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Prepaid Remaining" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "预充剩余" } }
+      }
+    },
+    "quota.new_cycle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "New cycle" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新周期" } }
+      }
+    },
+    "settings.diag.version": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "App Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "客户端版本" } }
       }
     }
   }

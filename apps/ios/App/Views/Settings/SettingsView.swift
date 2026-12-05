@@ -301,7 +301,7 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var provisionCloudflareWorkerFields: some View {
-        Text(L10n.tr("provision.desc", default: "在手机端直接通过 Cloudflare API Token 部署 SyncHubDO Worker，无需电脑终端。"))
+        Text(L10n.tr("provision.desc", default: "在手机端直接通过 Cloudflare API Token 一键部署 SyncHubDO Worker。"))
             .font(.caption)
             .foregroundStyle(.secondary)
 
@@ -468,6 +468,10 @@ public struct SettingsView: View {
             diagnosticRow(
                 title: L10n.tr("settings.diag.last_sync", default: "最近同步"),
                 value: TokenVaneFormatters.formatRelativeSync(atMs: cfg?.lastSyncAtMs)
+            )
+            diagnosticRow(
+                title: L10n.tr("settings.diag.version", default: "客户端版本"),
+                value: appVersionLabel
             )
 
             if let err = store.lastErrorMessage ?? cfg?.lastSyncError {
@@ -782,6 +786,13 @@ public struct SettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
+    }
+
+    private var appVersionLabel: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.5.0"
+        let build = info?["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
     }
 
     private func diagnosticRow(title: String, value: String) -> some View {

@@ -43,13 +43,19 @@ public struct CodingLiveActivityWidget: Widget {
                                 .foregroundStyle(severityColor)
                         }
 
-                        if let resetDate = context.state.resetsAtDate, resetDate > now {
-                            Text(timerInterval: now...resetDate, countsDown: true)
-                                .font(.caption2)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        if let resetDate = context.state.resetsAtDate, resetDate.timeIntervalSince1970 > 0 {
+                            if resetDate > now {
+                                Text(timerInterval: now...resetDate, countsDown: true)
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         } else {
-                            Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
+                            Text(L10n.tr("quota.new_cycle", default: "新周期"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -102,7 +108,9 @@ public struct CodingLiveActivityWidget: Widget {
         if context.isStale {
             return true
         }
-        if let resetDate = context.state.resetsAtDate, resetDate <= now {
+        if let resetDate = context.state.resetsAtDate,
+           resetDate.timeIntervalSince1970 > 0,
+           resetDate <= now {
             return true
         }
         return false
@@ -137,16 +145,22 @@ public struct CodingLiveActivityWidget: Widget {
                             .monospacedDigit()
                             .foregroundStyle(severityColor)
                     }
-                    if let resetDate = context.state.resetsAtDate, resetDate > now {
-                        HStack(spacing: 4) {
-                            Text(L10n.tr("live.reset_label", default: "重置"))
-                            Text(timerInterval: now...resetDate, countsDown: true)
-                                .monospacedDigit()
+                    if let resetDate = context.state.resetsAtDate, resetDate.timeIntervalSince1970 > 0 {
+                        if resetDate > now {
+                            HStack(spacing: 4) {
+                                Text(L10n.tr("live.reset_label", default: "重置"))
+                                Text(timerInterval: now...resetDate, countsDown: true)
+                                    .monospacedDigit()
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.75))
+                        } else {
+                            Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.65))
                         }
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.75))
                     } else {
-                        Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
+                        Text(L10n.tr("quota.new_cycle", default: "新周期"))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.65))
                     }

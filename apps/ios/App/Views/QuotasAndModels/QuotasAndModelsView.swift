@@ -326,10 +326,10 @@ public struct QuotasAndModelsView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 Spacer()
-                HStack(spacing: 2) {
-                    QuotaCountdownText(resetsAtMs: sub.resetsAtMs)
-                    Text(L10n.tr("quota.reset_suffix", default: "后重置"))
-                }
+                QuotaCountdownText(
+                    resetsAtMs: sub.resetsAtMs,
+                    activeSuffix: L10n.tr("quota.reset_suffix", default: "后重置")
+                )
                 .font(.caption2)
                 .tabularMetrics()
                 .foregroundStyle(.secondary)
@@ -481,10 +481,10 @@ public struct QuotasAndModelsView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                HStack(spacing: 2) {
-                                    QuotaCountdownText(resetsAtMs: win.resetsAtMs)
-                                    Text(L10n.tr("quota.reset_suffix", default: "后重置"))
-                                }
+                                QuotaCountdownText(
+                                    resetsAtMs: win.resetsAtMs,
+                                    activeSuffix: L10n.tr("quota.reset_suffix", default: "后重置")
+                                )
                                 .font(.caption2)
                                 .tabularMetrics()
                                 .foregroundStyle(.secondary)
@@ -512,7 +512,7 @@ public struct QuotasAndModelsView: View {
                 .font(.subheadline.weight(.semibold))
 
             if localList.isEmpty && remoteList.isEmpty {
-                Text(L10n.tr("quotas.payg.empty", default: "暂无按量计费账户，点击右上角添加 API Key 或手工余额追踪"))
+                Text(L10n.tr("quotas.payg.empty", default: "点击右上角添加 API Key 或手工余额追踪"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)

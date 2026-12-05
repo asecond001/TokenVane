@@ -255,19 +255,35 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
 
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let adjustedQuotas = primaryQuotas.map { item -> WidgetQuotaWindowItem in
-            if let resetsAtMs = item.resetsAtMs, resetsAtMs <= nowMs {
-                return WidgetQuotaWindowItem(
-                    deviceId: item.deviceId,
-                    deviceDisplayName: item.deviceDisplayName,
-                    planId: item.planId,
-                    providerId: item.providerId,
-                    planName: item.planName,
-                    windowId: item.windowId,
-                    windowLabel: item.windowLabel,
-                    usedPercent: 0.0,
-                    resetsAtMs: nil,
-                    updatedAtMs: item.updatedAtMs
-                )
+            if let resetsAtMs = item.resetsAtMs {
+                if resetsAtMs <= 0 {
+                    return WidgetQuotaWindowItem(
+                        deviceId: item.deviceId,
+                        deviceDisplayName: item.deviceDisplayName,
+                        planId: item.planId,
+                        providerId: item.providerId,
+                        planName: item.planName,
+                        windowId: item.windowId,
+                        windowLabel: item.windowLabel,
+                        usedPercent: item.usedPercent,
+                        resetsAtMs: nil,
+                        updatedAtMs: item.updatedAtMs
+                    )
+                }
+                if resetsAtMs <= nowMs {
+                    return WidgetQuotaWindowItem(
+                        deviceId: item.deviceId,
+                        deviceDisplayName: item.deviceDisplayName,
+                        planId: item.planId,
+                        providerId: item.providerId,
+                        planName: item.planName,
+                        windowId: item.windowId,
+                        windowLabel: item.windowLabel,
+                        usedPercent: 0.0,
+                        resetsAtMs: nil,
+                        updatedAtMs: item.updatedAtMs
+                    )
+                }
             }
             return item
         }

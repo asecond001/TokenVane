@@ -155,10 +155,12 @@ public final class SyncCoordinator {
     public func registerBackgroundTasks() {
         guard !Self.didRegisterBackgroundTasks else { return }
         Self.didRegisterBackgroundTasks = true
+        // `@Sendable` keeps this closure nonisolated: the system calls it on a background queue, and a
+        // MainActor-inferred closure would trip Swift 6's runtime isolation check (dispatch_assert_queue crash).
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: AppGroupPaths.syncRefreshTaskIdentifier,
             using: nil
-        ) { [weak self] task in
+        ) { @Sendable [weak self] task in
             guard let refreshTask = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -499,7 +501,7 @@ public final class SyncCoordinator {
                 userInfo: [
                     NSLocalizedDescriptionKey: L10n.tr(
                         "payg.error.unsupported_provider",
-                        default: "该服务商暂不支持官方余额接口，请使用手动余额"
+                        default: "此服务商采用手动余额或月度预算追踪"
                     )
                 ]
             )
@@ -930,7 +932,9 @@ public final class SyncCoordinator {
     }
 
     private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        // `@Sendable` keeps this handler nonisolated: the system calls it on a background queue, and a
+        // MainActor-inferred closure would trip Swift 6's runtime isolation check (dispatch_assert_queue crash).
+        pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.isForeground else { return }
@@ -977,7 +981,7 @@ public final class SyncCoordinator {
             await self.core.checkpointForSuspend()
             box.value.setTaskCompleted(success: ok)
         }
-        task.expirationHandler = {
+        task.expirationHandler = { @Sendable in
             workTask.cancel()
         }
     }

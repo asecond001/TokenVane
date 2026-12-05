@@ -1452,6 +1452,175 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(rolledOver.paygAccounts.first?.totalBalanceMicro, 42_000_000)
     }
 
+    @MainActor
+    func testIdleQuotaNewCycleCanonicalModelIngestAndEpochZeroNormalization() async throws {
+        // 1. formatCountdown treats nil and <= 0 as "新周期", past positive as "即将重置", and future as countdown.
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let newCycleLabel = L10n.tr("quota.new_cycle", default: "新周期")
+        let resettingSoonLabel = L10n.tr("quota.resetting_soon", default: "即将重置")
+        XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: nil, now: now), newCycleLabel)
+        XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: 0, now: now), newCycleLabel)
+        XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: -500, now: now), newCycleLabel)
+        XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: nowMs - 1_000, now: now), resettingSoonLabel)
+        XCTAssertEqual(TokenVaneFormatters.formatCountdown(untilMs: nowMs + 3_720_000, now: now), "1h 02m")
+
+        // 2. WidgetDashboardSnapshot.effectiveForDisplay preserves usedPercent for epoch-0 resetsAtMs while clearing resetsAtMs to nil,
+        //    and zeroes usedPercent for elapsed positive resetsAtMs.
+        let snap = WidgetDashboardSnapshot(
+            generatedAtMs: nowMs,
+            dayKey: TokenVaneFormatters.formatDayKey(now),
+            currency: "USD",
+            usdToCnyRate: "7.25",
+            todayTokens: 1_000,
+            todayCostMicroUsd: 5_000,
+            todayRequests: 1,
+            monthTokens: 1_000,
+            monthCostMicroUsd: 5_000,
+            activeDeviceCount: 1,
+            latestOutputTps: nil,
+            lastSyncAtMs: nowMs,
+            topProviders: [],
+            primaryQuotas: [
+                WidgetQuotaWindowItem(
+                    deviceId: "ws",
+                    deviceDisplayName: "Workstation",
+                    planId: "auto_antigravity",
+                    providerId: "antigravity",
+                    planName: "Google AI Ultra",
+                    windowId: "3p-5h",
+                    windowLabel: "3P · 5h",
+                    usedPercent: 12.0,
+                    resetsAtMs: 0,
+                    updatedAtMs: nowMs
+                ),
+                WidgetQuotaWindowItem(
+                    deviceId: "ws",
+                    deviceDisplayName: "Workstation",
+                    planId: "claude_pro",
+                    providerId: "claude_code",
+                    planName: "Claude Pro",
+                    windowId: "5h",
+                    windowLabel: "5h",
+                    usedPercent: 80.0,
+                    resetsAtMs: nowMs - 60_000,
+                    updatedAtMs: nowMs
+                )
+            ]
+        )
+        let displayed = snap.effectiveForDisplay(at: now)
+        XCTAssertEqual(displayed.primaryQuotas.count, 2)
+        XCTAssertEqual(displayed.primaryQuotas[0].usedPercent, 12.0, accuracy: 0.001)
+        XCTAssertNil(displayed.primaryQuotas[0].resetsAtMs)
+        XCTAssertEqual(displayed.primaryQuotas[1].usedPercent, 0.0, accuracy: 0.001)
+        XCTAssertNil(displayed.primaryQuotas[1].resetsAtMs)
+
+        // 3. LiveActivityManager.computeStaleDate treats epoch-0 as nil (30 min window).
+        let staleZero = LiveActivityManager.computeStaleDate(resetsAtMs: 0, now: now)
+        XCTAssertEqual(staleZero.timeIntervalSince(now), 1800, accuracy: 1.0)
+
+        // 4. CoreClientActor merges canonical model spellings and normalizes resets_at_ms: 0 to nil.
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("parity-050.sqlite").path,
+            localDeviceName: "iPhone-Parity",
+            snapshotURL: tempDir.appendingPathComponent("widget.json")
+        )
+        let hourMs: Int64 = 3_600_000
+        let bucket = (nowMs / hourMs) * hourMs
+        let pullObj: [String: Any] = [
+            "ok": true,
+            "server_seq_ms": 100,
+            "next_since_ms": 101,
+            "has_more": false,
+            "items": [
+                [
+                    "mode": "plaintext",
+                    "seq_ms": 100,
+                    "device_id": "legacy-ws",
+                    "envelope": [
+                        "schema_version": 1,
+                        "device_id": "legacy-ws",
+                        "device_display_name": "Legacy-WS",
+                        "generated_at_ms": nowMs,
+                        "since_watermark_ms": 0,
+                        "hourly_deltas": [
+                            [
+                                "provider_id": "antigravity",
+                                "model_id": "Gemini 4 Neon (XHigh)",
+                                "bucket_start_ms": bucket,
+                                "request_count": 2,
+                                "observable_step_count": 0,
+                                "input_tokens": 1_000,
+                                "output_tokens": 200,
+                                "cache_read_tokens": 0,
+                                "cache_write_tokens": 0,
+                                "reasoning_tokens": 0,
+                                "estimated_cost_micro_usd": 10_000,
+                                "cache_saved_micro_usd": 0,
+                                "total_duration_ms": 2_000,
+                                "tps_sample_count": 2,
+                                "tps_sum": 100.0,
+                                "max_output_tps": 55.0,
+                                "updated_at_ms": nowMs
+                            ],
+                            [
+                                "provider_id": "antigravity",
+                                "model_id": "gemini-4-neon-xhigh",
+                                "bucket_start_ms": bucket,
+                                "request_count": 3,
+                                "observable_step_count": 0,
+                                "input_tokens": 2_000,
+                                "output_tokens": 400,
+                                "cache_read_tokens": 0,
+                                "cache_write_tokens": 0,
+                                "reasoning_tokens": 0,
+                                "estimated_cost_micro_usd": 20_000,
+                                "cache_saved_micro_usd": 0,
+                                "total_duration_ms": 3_000,
+                                "tps_sample_count": 3,
+                                "tps_sum": 180.0,
+                                "max_output_tps": 72.0,
+                                "updated_at_ms": nowMs
+                            ]
+                        ],
+                        "subscription_snapshots": [
+                            [
+                                "plan_id": "auto_antigravity",
+                                "provider_id": "antigravity",
+                                "plan_name": "Google AI Ultra",
+                                "window_id": "3p-5h",
+                                "window_label": "3P · 5h",
+                                "used_percent": 0.0,
+                                "resets_at_ms": 0,
+                                "source": "official_cli"
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let pullData = try JSONSerialization.data(withJSONObject: pullObj)
+        let pullJSON = String(data: pullData, encoding: .utf8)!
+        _ = try await actor.ingestPullResponse(bodyJSON: pullJSON, e2eePassphrase: nil)
+
+        let boot = try await actor.getBootstrap()
+        XCTAssertEqual(boot.remoteSubscriptions.count, 1)
+        XCTAssertNil(boot.remoteSubscriptions.first?.resetsAtMs)
+
+        let modelsReport = try await actor.queryModelsPricing(
+            filter: AnalyticsFilterDTO(startMs: bucket - hourMs, endMs: nowMs + hourMs)
+        )
+        XCTAssertEqual(modelsReport.rows.count, 1)
+        XCTAssertEqual(modelsReport.rows.first?.modelId, "gemini-4-neon-xhigh")
+        XCTAssertEqual(modelsReport.rows.first?.requests, 5)
+
+        let widgetSnap = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
+        XCTAssertEqual(widgetSnap.primaryQuotas.count, 1)
+        XCTAssertNil(widgetSnap.primaryQuotas.first?.resetsAtMs)
+    }
+
     private func encryptEnvelopeForTest(
         innerEnvelope: [String: Any],
         deviceId: String,

@@ -538,7 +538,7 @@ impl Storage {
                     window_id: row.get(5)?,
                     window_label: row.get(6)?,
                     used_percent: row.get(7)?,
-                    resets_at_ms: row.get(8)?,
+                    resets_at_ms: row.get::<_, Option<i64>>(8)?.filter(|&ts| ts > 0),
                     updated_at_ms: row.get(9)?,
                 })
             })?;
@@ -1027,5 +1027,154 @@ mod tests {
         assert_eq!(bundle.e2ee_passphrase.as_ref().map(String::len), Some(32));
         assert!(bundle.content_type.starts_with("multipart/form-data; boundary="));
         assert!(!bundle.multipart_body_base64.is_empty());
+    }
+
+    #[test]
+    fn remote_ingest_canonicalizes_and_merges_models_and_normalizes_epoch_zero_reset() {
+        let storage = Storage::open_in_memory().expect("open memory");
+        let base_ms = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 4, 8, 0, 0)
+            .single()
+            .expect("ts")
+            .timestamp_millis();
+
+        let pull_resp = SyncPullResponseV1 {
+            ok: true,
+            error: None,
+            server_seq_ms: 42,
+            next_since_ms: 43,
+            has_more: false,
+            items: vec![SyncPullItemV1 {
+                mode: "plaintext".to_string(),
+                seq_ms: 42,
+                device_id: "legacy-desktop".to_string(),
+                envelope: Some(SyncEnvelopeV1 {
+                    schema_version: 1,
+                    device_id: "legacy-desktop".to_string(),
+                    device_display_name: "Legacy-Desktop".to_string(),
+                    generated_at_ms: base_ms + 2_000,
+                    since_watermark_ms: 0,
+                    hourly_deltas: vec![
+                        SyncHourlyDelta {
+                            provider_id: "antigravity".to_string(),
+                            model_id: "Gemini 4 Neon (XHigh)".to_string(),
+                            bucket_start_ms: base_ms,
+                            request_count: 2,
+                            observable_step_count: 0,
+                            input_tokens: 1_000,
+                            output_tokens: 200,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            estimated_cost_micro_usd: 10_000,
+                            cache_saved_micro_usd: 0,
+                            total_duration_ms: 4_000,
+                            tps_sample_count: 2,
+                            tps_sum: 100.0,
+                            max_output_tps: 55.0,
+                            updated_at_ms: base_ms + 1_000,
+                        },
+                        SyncHourlyDelta {
+                            provider_id: "antigravity".to_string(),
+                            model_id: "gemini-4-neon-xhigh".to_string(),
+                            bucket_start_ms: base_ms,
+                            request_count: 3,
+                            observable_step_count: 0,
+                            input_tokens: 2_000,
+                            output_tokens: 400,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            estimated_cost_micro_usd: 20_000,
+                            cache_saved_micro_usd: 0,
+                            total_duration_ms: 6_000,
+                            tps_sample_count: 3,
+                            tps_sum: 180.0,
+                            max_output_tps: 70.0,
+                            updated_at_ms: base_ms + 1_500,
+                        },
+                        SyncHourlyDelta {
+                            provider_id: "kimi_code".to_string(),
+                            model_id: "kimi-code/k3.1-pro".to_string(),
+                            bucket_start_ms: base_ms,
+                            request_count: 1,
+                            observable_step_count: 0,
+                            input_tokens: 500,
+                            output_tokens: 100,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            estimated_cost_micro_usd: 5_000,
+                            cache_saved_micro_usd: 0,
+                            total_duration_ms: 1_000,
+                            tps_sample_count: 1,
+                            tps_sum: 40.0,
+                            max_output_tps: 40.0,
+                            updated_at_ms: base_ms + 1_200,
+                        },
+                    ],
+                    subscription_snapshots: vec![SyncSubscriptionSnapshot {
+                        plan_id: "auto_antigravity".to_string(),
+                        provider_id: "antigravity".to_string(),
+                        plan_name: "Google AI Ultra".to_string(),
+                        window_id: "3p-5h".to_string(),
+                        window_label: "3P · 5h".to_string(),
+                        used_percent: 0.0,
+                        resets_at_ms: Some(0),
+                        source: "official_cli".to_string(),
+                        monthly_fee_micro_usd: 0,
+                    }],
+                    payg_snapshots: vec![],
+                }),
+                encrypted_envelope: None,
+            }],
+        };
+
+        let raw_json = serde_json::to_string(&pull_resp).expect("serialize pull");
+        let report = storage
+            .ingest_sync_pull_payload(&raw_json, None, base_ms + 3_000)
+            .expect("ingest");
+        assert_eq!(report.hourly_buckets_applied, 2);
+
+        storage
+            .with_conn(|conn| {
+                let ag_row: (i64, i64, i64, f64) = conn.query_row(
+                    "SELECT request_count, input_tokens, estimated_cost_micro_usd, max_output_tps FROM usage_hourly_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon-xhigh' AND bucket_start_ms = ?1",
+                    params![base_ms],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                assert_eq!(ag_row.0, 5);
+                assert_eq!(ag_row.1, 3_000);
+                assert_eq!(ag_row.2, 30_000);
+                assert!((ag_row.3 - 70.0).abs() < 1e-6);
+
+                let ag_daily_requests: i64 = conn.query_row(
+                    "SELECT request_count FROM usage_daily_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon-xhigh'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(ag_daily_requests, 5);
+
+                let kimi_model: String = conn.query_row(
+                    "SELECT model_id FROM usage_hourly_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'kimi_code'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(kimi_model, "k3.1-pro");
+                Ok(())
+            })
+            .expect("verify rollups");
+
+        let subs = storage
+            .list_remote_subscription_snapshots()
+            .expect("list subs");
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].resets_at_ms, None);
+
+        let snap = storage
+            .build_mobile_widget_snapshot(base_ms + 3_000, 480)
+            .expect("widget snapshot");
+        assert_eq!(snap.primary_quotas.len(), 1);
+        assert_eq!(snap.primary_quotas[0].resets_at_ms, None);
     }
 }

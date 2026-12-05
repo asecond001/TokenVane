@@ -242,7 +242,9 @@ public enum TokenVaneFormatters {
     }
 
     public static func formatCountdown(untilMs: Int64?, now: Date = Date()) -> String {
-        guard let untilMs else { return "—" }
+        guard let untilMs, untilMs > 0 else {
+            return L10n.tr("quota.new_cycle", default: "新周期")
+        }
         let remainingSec = Int(max(0, Double(untilMs) / 1000.0 - now.timeIntervalSince1970))
         if remainingSec <= 0 {
             return L10n.tr("quota.resetting_soon", default: "即将重置")
@@ -350,25 +352,44 @@ public enum TokenVaneFormatters {
 public struct QuotaCountdownText: View {
     public let resetsAtMs: Int64?
     public let referenceDate: Date
+    public let activePrefix: String?
+    public let activeSuffix: String?
 
-    public init(resetsAtMs: Int64?, referenceDate: Date = Date()) {
+    public init(
+        resetsAtMs: Int64?,
+        referenceDate: Date = Date(),
+        activePrefix: String? = nil,
+        activeSuffix: String? = nil
+    ) {
         self.resetsAtMs = resetsAtMs
         self.referenceDate = referenceDate
+        self.activePrefix = activePrefix
+        self.activeSuffix = activeSuffix
     }
 
     public var body: some View {
-        if let resetsAtMs {
+        if let resetsAtMs, resetsAtMs > 0 {
             let resetDate = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000.0)
             let remaining = resetDate.timeIntervalSince(referenceDate)
             if remaining <= 0 {
                 Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
-            } else if remaining >= 86_400 {
-                Text(TokenVaneFormatters.formatCountdown(untilMs: resetsAtMs, now: referenceDate))
             } else {
-                Text(timerInterval: referenceDate...resetDate, countsDown: true)
+                HStack(spacing: 0) {
+                    if let activePrefix, !activePrefix.isEmpty {
+                        Text(activePrefix)
+                    }
+                    if remaining >= 86_400 {
+                        Text(TokenVaneFormatters.formatCountdown(untilMs: resetsAtMs, now: referenceDate))
+                    } else {
+                        Text(timerInterval: referenceDate...resetDate, countsDown: true)
+                    }
+                    if let activeSuffix, !activeSuffix.isEmpty {
+                        Text(activeSuffix)
+                    }
+                }
             }
         } else {
-            Text("—")
+            Text(L10n.tr("quota.new_cycle", default: "新周期"))
         }
     }
 }

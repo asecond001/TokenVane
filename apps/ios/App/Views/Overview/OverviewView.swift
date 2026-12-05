@@ -104,9 +104,9 @@ public struct OverviewView: View {
         let ov = store.overview
         let rate = store.usdToCnyRate
         let cur = store.currency
-        let liveTps = ov?.latestOutputTps
-        let hasLiveSpeed = (liveTps ?? 0) > 0
         let speeds = ov?.liveModelSpeeds ?? []
+        let hasLiveSpeed = !speeds.isEmpty && (ov?.latestOutputTps ?? 0) > 0
+        let liveTps: Double? = hasLiveSpeed ? ov?.latestOutputTps : nil
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
@@ -198,7 +198,7 @@ public struct OverviewView: View {
             Text(L10n.tr("overview.live_speed.popover_title", default: "近期生成速率 (3m 窗口)"))
                 .font(.caption.weight(.semibold))
             if speeds.isEmpty {
-                Text(L10n.tr("overview.live_speed.popover_empty", default: "近 3 分钟内暂无活跃流式输出"))
+                Text(L10n.tr("overview.live_speed.popover_empty", default: "等待近期活跃流式输出"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else {
@@ -670,10 +670,10 @@ public struct OverviewView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             Spacer()
-                            HStack(spacing: 0) {
-                                Text(L10n.tr("overview.quotas.reset_prefix", default: "重置 · "))
-                                QuotaCountdownText(resetsAtMs: sub.resetsAtMs)
-                            }
+                            QuotaCountdownText(
+                                resetsAtMs: sub.resetsAtMs,
+                                activePrefix: L10n.tr("overview.quotas.reset_prefix", default: "重置 · ")
+                            )
                             .font(.caption2)
                             .tabularMetrics()
                             .foregroundStyle(.secondary)

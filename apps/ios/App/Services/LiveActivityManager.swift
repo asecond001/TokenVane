@@ -19,7 +19,7 @@ public final class LiveActivityManager {
     private init() {}
 
     public static func computeStaleDate(resetsAtMs: Int64?, now: Date = Date()) -> Date {
-        guard let resetsAtMs else {
+        guard let resetsAtMs, resetsAtMs > 0 else {
             return now.addingTimeInterval(1800)
         }
         let resetDate = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000.0)
@@ -58,15 +58,16 @@ public final class LiveActivityManager {
             windowId: subscription.windowId,
             windowLabel: subscription.windowLabel
         )
+        let normalizedResetMs = subscription.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
         let now = Date()
         let state = CodingSessionAttributes.ContentState(
             usedPercent: subscription.usedPercent,
-            resetsAtEpochSeconds: subscription.resetsAtMs.map { TimeInterval($0) / 1000.0 },
+            resetsAtEpochSeconds: normalizedResetMs.map { TimeInterval($0) / 1000.0 },
             todayCostFormatted: todayCostFormatted,
             latestTps: latestTps,
             updatedAtEpochSeconds: now.timeIntervalSince1970
         )
-        let staleDate = Self.computeStaleDate(resetsAtMs: subscription.resetsAtMs, now: now)
+        let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
         let content = ActivityContent(state: state, staleDate: staleDate)
         _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
         return true
@@ -95,14 +96,15 @@ public final class LiveActivityManager {
                 $0.windowId == activity.attributes.windowId
             }
             guard let match else { continue }
+            let normalizedResetMs = match.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
             let updatedState = CodingSessionAttributes.ContentState(
                 usedPercent: match.usedPercent,
-                resetsAtEpochSeconds: match.resetsAtMs.map { TimeInterval($0) / 1000.0 },
+                resetsAtEpochSeconds: normalizedResetMs.map { TimeInterval($0) / 1000.0 },
                 todayCostFormatted: costFormatted,
                 latestTps: snapshot?.latestOutputTps,
                 updatedAtEpochSeconds: now.timeIntervalSince1970
             )
-            let staleDate = Self.computeStaleDate(resetsAtMs: match.resetsAtMs, now: now)
+            let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
             let content = ActivityContent(state: updatedState, staleDate: staleDate)
             await activity.update(content)
         }

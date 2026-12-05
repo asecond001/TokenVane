@@ -126,7 +126,7 @@ public struct AnalyticsView: View {
             stepSec: stepSec
         )
         let scaleEntries = buildScaleEntries(from: report)
-        let colorByKey = Dictionary(uniqueKeysWithValues: scaleEntries.map { ($0.key, $0.color) })
+        let colorByKey = Dictionary(scaleEntries.map { ($0.key, $0.color) }, uniquingKeysWith: { first, _ in first })
         let domainRange = xScaleDomain(buckets: report?.buckets ?? [], stepSec: stepSec)
         let tickDates = sampledTickDates(buckets: report?.buckets ?? [], stepSec: stepSec)
 
@@ -676,7 +676,7 @@ public struct AnalyticsView: View {
                             )
                         }
                     } else {
-                        Text(L10n.tr("analytics.roi.empty", default: "暂未配置付费订阅计划，可前往「订阅」页添加"))
+                        Text(L10n.tr("analytics.roi.empty", default: "前往「订阅」页添加付费计划以计算回本率"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -992,7 +992,7 @@ public struct AnalyticsView: View {
             store.focusedSeriesKey == nil || store.focusedSeriesKey == s.key
         }
         let pointMaps: [[Int64: TrendPointDTO]] = targetSeries.map { s in
-            Dictionary(uniqueKeysWithValues: s.points.map { ($0.bucketStartMs, $0) })
+            Dictionary(s.points.map { ($0.bucketStartMs, $0) }, uniquingKeysWith: { first, _ in first })
         }
 
         let count = min(current.buckets.count, previous.buckets.count)
