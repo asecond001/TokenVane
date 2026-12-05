@@ -34,7 +34,7 @@ const DARK_CHART_THEME: ChartTheme = {
   dashedTrendColor: '#eceff4',
   heatmapEmptyColor: '#161b22',
   heatmapBorderColor: '#0c0d10',
-  heatmapRamp: ['#0e4429', '#006d32', '#26a641', '#39d353'],
+  heatmapRamp: ['#0f3f36', '#0d7a5f', '#22c55e', '#facc15'],
 };
 
 const LIGHT_CHART_THEME: ChartTheme = {
@@ -52,7 +52,7 @@ const LIGHT_CHART_THEME: ChartTheme = {
   dashedTrendColor: '#374151',
   heatmapEmptyColor: '#ebedf0',
   heatmapBorderColor: '#ffffff',
-  heatmapRamp: ['#9be9a8', '#40c463', '#30a14e', '#216e39'],
+  heatmapRamp: ['#99e6be', '#2bb685', '#0e7490', '#312e81'],
 };
 
 export function getChartTheme(resolvedTheme: ResolvedTheme): ChartTheme {

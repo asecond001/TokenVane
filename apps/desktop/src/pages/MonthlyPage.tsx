@@ -54,10 +54,11 @@ export function computeHeatmapIntensityLevels(cells: HeatmapDayCell[]): Map<stri
     return positiveTokens[idx];
   };
 
-  const q25 = pickQuantile(0.25);
-  const q50 = pickQuantile(0.5);
-  const q75 = pickQuantile(0.75);
-  const uniformPositive = positiveTokens.length > 0 && q75 <= q25;
+  const p30 = pickQuantile(0.3);
+  const p65 = pickQuantile(0.65);
+  const p90 = pickQuantile(0.9);
+  const uniformPositive =
+    positiveTokens.length > 0 && positiveTokens[positiveTokens.length - 1] <= positiveTokens[0];
 
   for (const c of cells) {
     if (c.total_tokens <= 0) {
@@ -68,11 +69,11 @@ export function computeHeatmapIntensityLevels(cells: HeatmapDayCell[]): Map<stri
       levels.set(c.date, 3);
       continue;
     }
-    if (c.total_tokens <= q25) {
+    if (c.total_tokens <= p30) {
       levels.set(c.date, 1);
-    } else if (c.total_tokens <= q50) {
+    } else if (c.total_tokens <= p65) {
       levels.set(c.date, 2);
-    } else if (c.total_tokens <= q75) {
+    } else if (c.total_tokens <= p90) {
       levels.set(c.date, 3);
     } else {
       levels.set(c.date, 4);
@@ -265,6 +266,15 @@ export function MonthlyPage() {
           id: 'monthly-heatmap-365d',
           type: 'heatmap',
           coordinateSystem: 'calendar',
+          itemStyle: {
+            borderRadius: 2,
+          },
+          emphasis: {
+            itemStyle: {
+              borderColor: chartTheme.textPrimary,
+              borderWidth: 1.5,
+            },
+          },
           data: seriesData,
         },
       ],
@@ -681,9 +691,18 @@ export function MonthlyPage() {
               aria-label="热力图活跃等级图例"
             >
               <span>少</span>
-              {[chartTheme.heatmapEmptyColor, ...chartTheme.heatmapRamp].map((color, idx) => (
+              {(
+                [
+                  [chartTheme.heatmapEmptyColor, '空闲'],
+                  [chartTheme.heatmapRamp[0], '低活跃'],
+                  [chartTheme.heatmapRamp[1], '中活跃'],
+                  [chartTheme.heatmapRamp[2], '高用量'],
+                  [chartTheme.heatmapRamp[3], '极高用量 (Top 10%)'],
+                ] as const
+              ).map(([color, label], idx) => (
                 <span
                   key={idx}
+                  title={label}
                   className="inline-block w-2.5 h-2.5 rounded-[2px]"
                   style={{
                     backgroundColor: color,

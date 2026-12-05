@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { TitleBar } from '../components/TitleBar';
 import { WorkspaceBackdrop } from '../components/WorkspaceBackdrop';
+import { getChartTheme } from '../lib/chartTheme';
 import { TOKEN_TYPE_COLORS } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import { ModelsPricingPage } from '../pages/ModelsPricingPage';
@@ -397,7 +398,7 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     expect(screen.queryByTestId('time-range-control')).not.toBeInTheDocument();
   });
 
-  it('renders MonthlyPage 365-day heatmap with piecewise dimension=1 and positive quartile levels', async () => {
+  it('renders MonthlyPage 365-day heatmap with piecewise dimension=1, skew-aware P30/P65/P90 levels, and high-contrast L3/L4 ramps', async () => {
     const levels = computeHeatmapIntensityLevels([
       { date: '2026-11-10', total_tokens: 0, cost_micro_usd: 0, requests: 0, top_model: null },
       { date: '2026-11-11', total_tokens: 0, cost_micro_usd: 0, requests: 3, top_model: null },
@@ -410,6 +411,41 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     expect(levels.get('2026-11-11')).toBe(1); // observable_only positive color
     expect(levels.get('2026-11-12')).toBe(1);
     expect(levels.get('2026-11-15')).toBe(4);
+
+    // 10-day right-skewed series: only top-10% (> P90) enters level 4; upper-tier days enter level 3
+    const skewed10 = computeHeatmapIntensityLevels(
+      [100, 200, 300, 500, 800, 1_200, 2_000, 3_500, 10_000, 25_000].map((tok, i) => ({
+        date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+        total_tokens: tok,
+        cost_micro_usd: tok * 10,
+        requests: i + 1,
+        top_model: 'm',
+      }))
+    );
+    expect(skewed10.get('2026-11-08')).toBe(3);
+    expect(skewed10.get('2026-11-09')).toBe(3);
+    expect(skewed10.get('2026-11-10')).toBe(4);
+
+    // 2 distinct positive days must split into [1, 4], whereas equal positive days stay uniform [3, 3]
+    const twoDistinct = computeHeatmapIntensityLevels([
+      { date: '2026-11-01', total_tokens: 1_000, cost_micro_usd: 100, requests: 1, top_model: 'm' },
+      { date: '2026-11-02', total_tokens: 100_000, cost_micro_usd: 1_000, requests: 2, top_model: 'm' },
+    ]);
+    expect(twoDistinct.get('2026-11-01')).toBe(1);
+    expect(twoDistinct.get('2026-11-02')).toBe(4);
+
+    const twoUniform = computeHeatmapIntensityLevels([
+      { date: '2026-11-01', total_tokens: 5_000, cost_micro_usd: 100, requests: 1, top_model: 'm' },
+      { date: '2026-11-02', total_tokens: 5_000, cost_micro_usd: 100, requests: 1, top_model: 'm' },
+    ]);
+    expect(twoUniform.get('2026-11-01')).toBe(3);
+    expect(twoUniform.get('2026-11-02')).toBe(3);
+
+    // Both dark and light themes use distinct level 3 vs level 4 hues
+    const darkTheme = getChartTheme('dark');
+    const lightTheme = getChartTheme('light');
+    expect(darkTheme.heatmapRamp[2]).not.toBe(darkTheme.heatmapRamp[3]);
+    expect(lightTheme.heatmapRamp[2]).not.toBe(lightTheme.heatmapRamp[3]);
 
     vi.spyOn(ipc, 'getMonthly').mockResolvedValue(
       makeMonthlyReport({
@@ -441,6 +477,10 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       expect(parsed.visualMap?.type).toBe('piecewise');
       expect(parsed.visualMap?.dimension).toBe(1);
       expect(parsed.visualMap?.pieces?.map((p) => p.value)).toEqual([0, 1, 2, 3, 4]);
+      expect(parsed.visualMap?.pieces?.map((p) => p.color)).toEqual([
+        darkTheme.heatmapEmptyColor,
+        ...darkTheme.heatmapRamp,
+      ]);
       const seriesData = parsed.series?.[0]?.data as
         | Array<[string, number, number, number, string, number]>
         | undefined;
