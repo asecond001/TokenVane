@@ -24,7 +24,7 @@ public struct CodingLiveActivityWidget: Widget {
                         Text(context.attributes.providerName)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
-                        Text("\(context.attributes.deviceName) · \(context.attributes.windowLabel)")
+                        Text("\(context.attributes.deviceName) · \(TokenVaneFormatters.formatWindowLabel(context.attributes.windowLabel))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -126,7 +126,7 @@ public struct CodingLiveActivityWidget: Widget {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(context.attributes.planName) · \(context.attributes.windowLabel)")
+                    Text("\(context.attributes.planName) · \(TokenVaneFormatters.formatWindowLabel(context.attributes.windowLabel))")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                     Text(context.attributes.deviceName)

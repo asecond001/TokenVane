@@ -183,11 +183,8 @@ public struct AnalyticsView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
-                            .background(
-                                SemanticColors.surfaceSubtle,
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            )
+                            .frame(width: 34, height: 34)
+                            .liquidGlassControl(in: Circle(), interactive: true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("analytics.chartOptionsButton")
@@ -587,77 +584,83 @@ public struct AnalyticsView: View {
         return VStack(alignment: .leading, spacing: 14) {
             // Card 1: Month Navigator + 4 KPI Summary
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await store.shiftMonth(by: -1) }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 28, height: 28)
-                            .background(SemanticColors.surfaceSubtle, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(store.resolvedDateSpanLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .tracking(VaneTypography.Tracking.label)
-                            .tabularMetrics()
-                            .lineLimit(1)
-                        if let mo {
-                            Text(String(format: "%04d-%02d", mo.year, mo.month))
-                                .font(.caption2)
-                                .tabularMetrics()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Button {
-                        Task { await store.shiftMonth(by: 1) }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 28, height: 28)
-                            .background(SemanticColors.surfaceSubtle, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    if mo != nil {
+                LiquidGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
                         Button {
-                            showingShareReceipt = true
+                            Task { await store.shiftMonth(by: -1) }
                         } label: {
-                            Label(L10n.tr("analytics.monthly.receipt", default: "小票"), systemImage: "doc.text.image")
-                                .font(.caption.weight(.medium))
-                                .tracking(VaneTypography.Tracking.label)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 30, height: 30)
+                                .liquidGlassControl(in: Circle(), interactive: true)
                         }
                         .buttonStyle(.plain)
-                    }
 
-                    Menu {
-                        Button(L10n.tr("analytics.monthly.export_csv", default: "导出 CSV")) {
-                            Task {
-                                if let url = await store.generateMonthlyExportFile(format: "csv") {
-                                    exportItem = ExportFileItem(url: url)
-                                }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.resolvedDateSpanLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .tracking(VaneTypography.Tracking.label)
+                                .tabularMetrics()
+                                .lineLimit(1)
+                            if let mo {
+                                Text(String(format: "%04d-%02d", mo.year, mo.month))
+                                    .font(.caption2)
+                                    .tabularMetrics()
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        Button(L10n.tr("analytics.monthly.export_json", default: "导出 JSON")) {
-                            Task {
-                                if let url = await store.generateMonthlyExportFile(format: "json") {
-                                    exportItem = ExportFileItem(url: url)
+
+                        Button {
+                            Task { await store.shiftMonth(by: 1) }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 30, height: 30)
+                                .liquidGlassControl(in: Circle(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        if mo != nil {
+                            Button {
+                                showingShareReceipt = true
+                            } label: {
+                                Label(L10n.tr("analytics.monthly.receipt", default: "小票"), systemImage: "doc.text.image")
+                                    .font(.caption.weight(.medium))
+                                    .tracking(VaneTypography.Tracking.label)
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .liquidGlassControl(interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Menu {
+                            Button(L10n.tr("analytics.monthly.export_csv", default: "导出 CSV")) {
+                                Task {
+                                    if let url = await store.generateMonthlyExportFile(format: "csv") {
+                                        exportItem = ExportFileItem(url: url)
+                                    }
                                 }
                             }
+                            Button(L10n.tr("analytics.monthly.export_json", default: "导出 JSON")) {
+                                Task {
+                                    if let url = await store.generateMonthlyExportFile(format: "json") {
+                                        exportItem = ExportFileItem(url: url)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 32, height: 32)
+                                .liquidGlassControl(in: Circle(), interactive: true)
                         }
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 30, height: 30)
-                            .background(SemanticColors.surfaceSubtle, in: Circle())
                     }
                 }
 

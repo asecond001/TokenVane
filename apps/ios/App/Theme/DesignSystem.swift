@@ -65,39 +65,130 @@ public enum SemanticColors {
 
     public static let statusLive = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.447, green: 0.659, blue: 0.533, alpha: 1.0) // #72A888
-            : UIColor(red: 0.302, green: 0.486, blue: 0.373, alpha: 1.0) // #4D7C5F
+            ? UIColor(red: 0.298, green: 0.761, blue: 0.573, alpha: 1.0) // #4CC292
+            : UIColor(red: 0.141, green: 0.541, blue: 0.384, alpha: 1.0) // #248A62
     })
 
     public static let statusLiveSoft = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.447, green: 0.659, blue: 0.533, alpha: 0.18)
-            : UIColor(red: 0.937, green: 0.965, blue: 0.945, alpha: 1.0) // #EFF6F1
+            ? UIColor(red: 0.298, green: 0.761, blue: 0.573, alpha: 0.18)
+            : UIColor(red: 0.918, green: 0.969, blue: 0.945, alpha: 1.0) // #EAF7F1
     })
 
     public static let statusWarning = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.800, green: 0.627, blue: 0.522, alpha: 1.0) // #CCA085
-            : UIColor(red: 0.690, green: 0.490, blue: 0.384, alpha: 1.0) // #B07D62
+            ? UIColor(red: 0.886, green: 0.620, blue: 0.337, alpha: 1.0) // #E29E56
+            : UIColor(red: 0.788, green: 0.478, blue: 0.169, alpha: 1.0) // #C97A2B
     })
 
     public static let statusWarningSoft = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.800, green: 0.627, blue: 0.522, alpha: 0.18)
-            : UIColor(red: 0.976, green: 0.949, blue: 0.933, alpha: 1.0) // #F9F2EE
+            ? UIColor(red: 0.886, green: 0.620, blue: 0.337, alpha: 0.18)
+            : UIColor(red: 0.988, green: 0.953, blue: 0.910, alpha: 1.0) // #FCF3E8
     })
 
     public static let statusDanger = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.839, green: 0.502, blue: 0.502, alpha: 1.0) // #D68080
-            : UIColor(red: 0.725, green: 0.361, blue: 0.361, alpha: 1.0) // #B95C5C
+            ? UIColor(red: 0.898, green: 0.451, blue: 0.451, alpha: 1.0) // #E57373
+            : UIColor(red: 0.788, green: 0.275, blue: 0.275, alpha: 1.0) // #C94646
     })
 
     public static let statusDangerSoft = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.839, green: 0.502, blue: 0.502, alpha: 0.20)
-            : UIColor(red: 0.992, green: 0.949, blue: 0.949, alpha: 1.0) // #FDF2F2
+            ? UIColor(red: 0.898, green: 0.451, blue: 0.451, alpha: 0.20)
+            : UIColor(red: 0.992, green: 0.933, blue: 0.933, alpha: 1.0) // #FDEEEE
     })
+
+    public static let glassStroke = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.16)
+            : UIColor.white.withAlphaComponent(0.65)
+    })
+}
+
+public struct LiquidGlassContainer<Content: View>: View {
+    private let spacing: CGFloat?
+    private let content: Content
+
+    public init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+
+public struct LiquidGlassControlModifier<S: InsettableShape>: ViewModifier {
+    private let shape: S
+    private let isInteractive: Bool
+    private let tintColor: Color?
+    private let isEnabled: Bool
+
+    public init(shape: S, isInteractive: Bool = true, tintColor: Color? = nil, isEnabled: Bool = true) {
+        self.shape = shape
+        self.isInteractive = isInteractive
+        self.tintColor = tintColor
+        self.isEnabled = isEnabled
+    }
+
+    @ViewBuilder
+    public func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            let base = tintColor.map { Glass.regular.tint($0) } ?? Glass.regular
+            let configured = isInteractive ? base.interactive() : base
+            content.glassEffect(configured, in: shape, isEnabled: isEnabled)
+        } else if isEnabled {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(
+                    shape.strokeBorder(SemanticColors.glassStroke, lineWidth: 0.75)
+                )
+                .shadow(color: SemanticColors.cardShadow, radius: 6, x: 0, y: 2)
+        } else {
+            content
+        }
+    }
+}
+
+public extension View {
+    func liquidGlassControl<S: InsettableShape>(
+        in shape: S,
+        interactive: Bool = true,
+        tint: Color? = nil,
+        isEnabled: Bool = true
+    ) -> some View {
+        modifier(
+            LiquidGlassControlModifier(
+                shape: shape,
+                isInteractive: interactive,
+                tintColor: tint,
+                isEnabled: isEnabled
+            )
+        )
+    }
+
+    func liquidGlassControl(
+        interactive: Bool = true,
+        tint: Color? = nil,
+        isEnabled: Bool = true
+    ) -> some View {
+        modifier(
+            LiquidGlassControlModifier(
+                shape: Capsule(style: .continuous),
+                isInteractive: interactive,
+                tintColor: tint,
+                isEnabled: isEnabled
+            )
+        )
+    }
 }
 
 public struct SurfaceCardModifier: ViewModifier {
@@ -151,36 +242,43 @@ public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
     }
 
     public var body: some View {
-        HStack(spacing: style == .floating ? 6 : 2) {
-            ForEach(options) { option in
-                let active = selection == option
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selection = option
-                    }
-                } label: {
-                    Text(title(option))
-                        .font(.caption.weight(active ? .semibold : .medium))
-                        .tracking(VaneTypography.Tracking.label)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .foregroundStyle(active ? Color.primary : Color.secondary)
-                        .padding(.horizontal, style == .floating ? 13 : 11)
-                        .padding(.vertical, style == .floating ? 7 : 5)
-                        .frame(maxWidth: style == .floating ? .infinity : nil)
-                        .background(
-                            Group {
-                                if active {
-                                    Capsule(style: .continuous)
-                                        .fill(SemanticColors.surfaceCard)
-                                        .shadow(color: SemanticColors.cardShadow, radius: 5, x: 0, y: 1)
-                                } else {
-                                    Color.clear
+        LiquidGlassContainer(spacing: style == .floating ? 6 : 2) {
+            HStack(spacing: style == .floating ? 6 : 2) {
+                ForEach(options) { option in
+                    let active = selection == option
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selection = option
+                        }
+                    } label: {
+                        Text(title(option))
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .tracking(VaneTypography.Tracking.label)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .foregroundStyle(active ? Color.primary : Color.secondary)
+                            .padding(.horizontal, style == .floating ? 13 : 11)
+                            .padding(.vertical, style == .floating ? 7 : 5)
+                            .frame(maxWidth: style == .floating ? .infinity : nil)
+                            .background(
+                                Group {
+                                    if active {
+                                        Capsule(style: .continuous)
+                                            .fill(SemanticColors.surfaceCard.opacity(style == .floating ? 0.92 : 1.0))
+                                            .shadow(color: SemanticColors.cardShadow, radius: 5, x: 0, y: 1)
+                                    } else {
+                                        Color.clear
+                                    }
                                 }
-                            }
-                        )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlassControl(
+                        interactive: true,
+                        tint: nil,
+                        isEnabled: style == .floating && active
+                    )
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(style == .contained ? 3 : 0)
@@ -193,6 +291,10 @@ public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
                     Color.clear
                 }
             }
+        )
+        .liquidGlassControl(
+            interactive: true,
+            isEnabled: style == .contained
         )
     }
 }

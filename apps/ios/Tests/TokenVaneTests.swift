@@ -1702,4 +1702,75 @@ final class TokenVaneTests: XCTestCase {
             "ciphertext_b64": combinedCiphertext.base64EncodedString()
         ]
     }
+
+    @MainActor
+    func testWindowLabelDeduplicationAndSilentPollingStateStability() async throws {
+        // 1. Deduplicate redundant duration + period phrases while preserving standalone labels.
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周限额"), "周限额")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度"), "周额度")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("Gemini 模型池 · 7d 周限额"), "Gemini 模型池 · 周限额")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度窗口"), "周额度")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("5h 滚动窗口"), "5h 滚动窗口")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d"), "7d")
+
+        // 2. Silent background pull preserves .live state without emitting .syncing twitch.
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("sync-silent.sqlite").path,
+            localDeviceName: "iPhone-Silent",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        _ = try await actor.updateSyncConfig(
+            enabled: true,
+            workerURL: "https://mock-silent.tokenvane.local",
+            e2eeEnabled: false
+        )
+        let secrets = InMemorySecretStore(initial: [.syncBearerToken: "tok-silent"])
+        let mockId = "silent-\(UUID().uuidString)"
+        let counter = AtomicCounter()
+
+        MockProtocolRegistry.shared.setHandler(id: mockId) { req in
+            let count = counter.incrementAndGet()
+            let seq = Int64(count * 10)
+            let payload: [String: Any] = [
+                "ok": true,
+                "server_seq_ms": seq,
+                "next_since_ms": seq + 1,
+                "has_more": false,
+                "items": []
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, data)
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+
+        let coordinator = SyncCoordinator(
+            core: actor,
+            secrets: secrets,
+            session: makeMockSession(id: mockId),
+            pollInterval: .seconds(300)
+        )
+        defer { coordinator.stopForegroundPolling() }
+
+        var observedStates: [SyncConnectionState] = []
+        coordinator.onStateChanged = { state in
+            observedStates.append(state)
+        }
+
+        coordinator.handleScenePhaseChanged(toForeground: true)
+        for _ in 0..<100 {
+            if observedStates.last == .live { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(observedStates.last, .live)
+        observedStates.removeAll()
+
+        let silentOk = await coordinator.pullIncremental(silent: true)
+        XCTAssertTrue(silentOk)
+        XCTAssertTrue(observedStates.isEmpty)
+        XCTAssertGreaterThanOrEqual(counter.get(), 2)
+    }
 }

@@ -136,7 +136,7 @@ private struct OverviewHomeWidgetEntryView: View {
             if let quota = snap.primaryQuotas.first {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
+                        Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(TokenVaneFormatters.formatWindowLabel(quota.windowLabel))")
                             .font(.caption2.weight(.medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -239,7 +239,7 @@ private struct OverviewHomeWidgetEntryView: View {
                     ForEach(snap.primaryQuotas.prefix(3)) { quota in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
+                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(TokenVaneFormatters.formatWindowLabel(quota.windowLabel))")
                                     .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
@@ -370,7 +370,7 @@ private struct OverviewHomeWidgetEntryView: View {
                                 Circle()
                                     .fill(TokenVaneFormatters.providerColor(quota.providerId))
                                     .frame(width: 6, height: 6)
-                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(quota.windowLabel)")
+                                Text("\(TokenVaneFormatters.providerDisplayName(quota.providerId)) · \(TokenVaneFormatters.formatWindowLabel(quota.windowLabel))")
                                     .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)

@@ -159,7 +159,7 @@ public struct OverviewView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                        .liquidGlassControl(interactive: true)
                     }
                     .buttonStyle(.plain)
                     .popover(isPresented: $showingSpeedPopover) {
@@ -598,19 +598,24 @@ public struct OverviewView: View {
                     HStack(spacing: 10) {
                         Circle()
                             .fill(TokenVaneFormatters.providerColor(row.providerId))
-                            .frame(width: 7, height: 7)
+                            .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(TokenVaneFormatters.providerDisplayName(row.providerId))
                                     .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
                                 if let label = row.activeWindowLabel, let pct = row.activeWindowUsedPercent {
-                                    Text("\(label) \(TokenVaneFormatters.formatPercent(pct, decimals: 0))")
-                                        .font(.caption2)
+                                    let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: pct)
+                                    Text("\(TokenVaneFormatters.formatWindowLabel(label)) \(TokenVaneFormatters.formatPercent(pct, decimals: 0))")
+                                        .font(.caption2.weight(.medium))
                                         .tabularMetrics()
-                                        .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: pct))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .foregroundStyle(severityColor)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                                        .background(severityColor.opacity(0.11), in: Capsule(style: .continuous))
                                 }
                             }
                             Text("今日 \(TokenVaneFormatters.formatCompactTokens(row.todayTokens)) · 本月 \(TokenVaneFormatters.formatCompactTokens(row.monthTokens))")
@@ -664,7 +669,7 @@ public struct OverviewView: View {
                 ForEach(sorted.prefix(3)) { sub in
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
-                            Text("\(sub.planName) · \(sub.windowLabel)")
+                            Text("\(sub.planName) · \(TokenVaneFormatters.formatWindowLabel(sub.windowLabel))")
                                 .font(.caption.weight(.medium))
                             Text("(\(sub.deviceDisplayName))")
                                 .font(.caption2)

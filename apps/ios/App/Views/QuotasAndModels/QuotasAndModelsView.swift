@@ -334,7 +334,7 @@ public struct QuotasAndModelsView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(sub.windowLabel)
+                Text(TokenVaneFormatters.formatWindowLabel(sub.windowLabel))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -479,7 +479,10 @@ public struct QuotasAndModelsView: View {
                                 } label: {
                                     Text(L10n.tr("quotas.tier.picker", default: "档位"))
                                         .font(.caption2.weight(.medium))
-                                        .foregroundStyle(SemanticColors.accentSlate)
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 3)
+                                        .liquidGlassControl(interactive: true)
                                 }
                             } else {
                                 Button(L10n.tr("models.action.edit", default: "编辑")) {
@@ -500,7 +503,7 @@ public struct QuotasAndModelsView: View {
                         let color = TokenVaneFormatters.quotaSeverityColor(usedPercent: win.usedPercent)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(win.label)
+                                Text(TokenVaneFormatters.formatWindowLabel(win.label))
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
@@ -658,7 +661,7 @@ public struct QuotasAndModelsView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                        .liquidGlassControl(interactive: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(isRefreshing)
@@ -856,7 +859,7 @@ private struct QuotaWindowDetailSheet: View {
                                 .foregroundStyle(severityColor)
                         }
 
-                        Text(subscription.windowLabel)
+                        Text(TokenVaneFormatters.formatWindowLabel(subscription.windowLabel))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
@@ -924,7 +927,7 @@ private struct QuotaWindowDetailSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SemanticColors.surfaceCanvas)
-            .navigationTitle(subscription.windowLabel)
+            .navigationTitle(TokenVaneFormatters.formatWindowLabel(subscription.windowLabel))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

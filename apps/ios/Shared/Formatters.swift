@@ -91,12 +91,12 @@ public enum TokenVaneFormatters {
     private static let cache = FormatterCache()
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
     private static let modelPalette: [Color] = [
-        Color(red: 0.392, green: 0.455, blue: 0.545), // Slate Blue #64748B
-        Color(red: 0.420, green: 0.557, blue: 0.471), // Sage Green #6B8E78
-        Color(red: 0.690, green: 0.490, blue: 0.384), // Warm Terracotta #B07D62
-        Color(red: 0.369, green: 0.541, blue: 0.604), // Muted Teal #5E8A9A
-        Color(red: 0.420, green: 0.471, blue: 0.659), // Soft Indigo Slate #6B78A8
-        Color(red: 0.631, green: 0.455, blue: 0.525)  // Dusty Mauve #A17486
+        Color(red: 0.310, green: 0.420, blue: 0.941), // Crisp Cobalt #4F6BF0
+        Color(red: 0.141, green: 0.608, blue: 0.455), // Emerald #249B74
+        Color(red: 0.851, green: 0.420, blue: 0.263), // Coral Terracotta #D96B43
+        Color(red: 0.106, green: 0.608, blue: 0.710), // Ocean Cyan #1B9BB5
+        Color(red: 0.545, green: 0.361, blue: 0.965), // Soft Violet #8B5CF6
+        Color(red: 0.851, green: 0.569, blue: 0.149)  // Warm Amber #D99126
     ]
 
     public static func validateExchangeRate(_ raw: String) -> Double? {
@@ -304,26 +304,26 @@ public enum TokenVaneFormatters {
 
     public static func providerColor(_ providerId: String) -> Color {
         switch providerId {
-        case "claude_code": return Color(red: 0.690, green: 0.490, blue: 0.384)      // #B07D62
-        case "codex": return Color(red: 0.420, green: 0.557, blue: 0.471)            // #6B8E78
-        case "antigravity": return Color(red: 0.392, green: 0.455, blue: 0.545)      // #64748B
-        case "kimi_code": return Color(red: 0.369, green: 0.541, blue: 0.604)        // #5E8A9A
-        case "deepseek_harness": return Color(red: 0.420, green: 0.482, blue: 0.639) // #6B7BA3
-        case "qcode": return Color(red: 0.710, green: 0.596, blue: 0.404)            // #B59867
-        case "minimax_code": return Color(red: 0.631, green: 0.455, blue: 0.525)     // #A17486
-        case "workbuddy": return Color(red: 0.494, green: 0.467, blue: 0.604)        // #7E779A
-        default: return Color(red: 0.545, green: 0.573, blue: 0.620)                 // #8B929E
+        case "claude_code": return Color(red: 0.851, green: 0.420, blue: 0.263)      // #D96B43
+        case "codex": return Color(red: 0.141, green: 0.608, blue: 0.455)            // #249B74
+        case "antigravity": return Color(red: 0.310, green: 0.420, blue: 0.941)      // #4F6BF0
+        case "kimi_code": return Color(red: 0.106, green: 0.608, blue: 0.710)        // #1B9BB5
+        case "deepseek_harness": return Color(red: 0.231, green: 0.482, blue: 0.910) // #3B7BE8
+        case "qcode": return Color(red: 0.851, green: 0.569, blue: 0.149)            // #D99126
+        case "minimax_code": return Color(red: 0.812, green: 0.310, blue: 0.525)     // #CF4F86
+        case "workbuddy": return Color(red: 0.545, green: 0.361, blue: 0.965)        // #8B5CF6
+        default: return Color(red: 0.392, green: 0.455, blue: 0.545)                 // #64748B
         }
     }
 
     public static func tokenTypeColor(_ key: String) -> Color {
         switch key {
-        case "input": return Color(red: 0.420, green: 0.471, blue: 0.659)            // #6B78A8
-        case "output": return Color(red: 0.549, green: 0.616, blue: 0.710)           // #8C9DB5
-        case "cache_read": return Color(red: 0.420, green: 0.557, blue: 0.471)       // #6B8E78
-        case "cache_write": return Color(red: 0.690, green: 0.490, blue: 0.384)      // #B07D62
-        case "reasoning": return Color(red: 0.541, green: 0.498, blue: 0.620)        // #8A7F9E
-        default: return Color(red: 0.545, green: 0.573, blue: 0.620)                 // #8B929E
+        case "input": return Color(red: 0.310, green: 0.420, blue: 0.941)            // #4F6BF0
+        case "output": return Color(red: 0.141, green: 0.608, blue: 0.455)           // #249B74
+        case "cache_read": return Color(red: 0.106, green: 0.608, blue: 0.710)       // #1B9BB5
+        case "cache_write": return Color(red: 0.851, green: 0.569, blue: 0.149)      // #D99126
+        case "reasoning": return Color(red: 0.851, green: 0.420, blue: 0.263)        // #D96B43
+        default: return Color(red: 0.392, green: 0.455, blue: 0.545)                 // #64748B
         }
     }
 
@@ -340,12 +340,48 @@ public enum TokenVaneFormatters {
 
     public static func quotaSeverityColor(usedPercent: Double) -> Color {
         if usedPercent >= 95.0 {
-            return Color(red: 0.725, green: 0.361, blue: 0.361) // #B95C5C
+            return Color(red: 0.839, green: 0.271, blue: 0.271) // #D64545
         }
         if usedPercent >= 80.0 {
-            return Color(red: 0.690, green: 0.490, blue: 0.384) // #B07D62
+            return Color(red: 0.831, green: 0.533, blue: 0.165) // #D4882A
         }
-        return Color(red: 0.392, green: 0.455, blue: 0.545) // #64748B
+        return Color(red: 0.231, green: 0.482, blue: 0.910) // #3B7BE8
+    }
+
+    /// Removes redundant period tokens like `"7d 周限额"` -> `"周限额"` while preserving
+    /// pool prefixes (`"Gemini 模型池 · 7d 周限额"` -> `"Gemini 模型池 · 周限额"`)
+    /// and standalone durations (`"7d"` -> `"7d"`, `"5h 滚动窗口"` -> `"5h 滚动窗口"`).
+    public static func formatWindowLabel(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return raw }
+
+        let replacements: [(pattern: String, replacement: String)] = [
+            ("7d 周限额窗口", "周限额"),
+            ("7D 周限额窗口", "周限额"),
+            ("7d 周额度窗口", "周额度"),
+            ("7D 周额度窗口", "周额度"),
+            ("7d 周限额", "周限额"),
+            ("7D 周限额", "周限额"),
+            ("7d 周额度", "周额度"),
+            ("7D 周额度", "周额度"),
+            ("7d weekly", "Weekly"),
+            ("7d Weekly", "Weekly"),
+            ("7D Weekly", "Weekly"),
+            ("30d 月度限额", "月限额"),
+            ("30d 月限额", "月限额"),
+            ("30d 月额度", "月额度")
+        ]
+
+        for entry in replacements {
+            if text.contains(entry.pattern) {
+                text = text.replacingOccurrences(of: entry.pattern, with: entry.replacement)
+            }
+        }
+
+        while text.contains("  ") {
+            text = text.replacingOccurrences(of: "  ", with: " ")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

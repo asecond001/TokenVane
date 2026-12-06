@@ -56,7 +56,7 @@ public final class LiveActivityManager {
             planId: subscription.planId,
             planName: subscription.planName,
             windowId: subscription.windowId,
-            windowLabel: subscription.windowLabel
+            windowLabel: TokenVaneFormatters.formatWindowLabel(subscription.windowLabel)
         )
         let normalizedResetMs = subscription.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
         let now = Date()

@@ -50,7 +50,7 @@ private struct QuotaLockScreenEntryView: View {
                     ProgressView(value: min(1.0, max(0.0, primary.usedPercent / 100.0)))
                         .progressViewStyle(.linear)
                     HStack(spacing: 4) {
-                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(primary.windowLabel) \(TokenVaneFormatters.formatPercent(primary.usedPercent, decimals: 0)) ·")
+                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatWindowLabel(primary.windowLabel)) \(TokenVaneFormatters.formatPercent(primary.usedPercent, decimals: 0)) ·")
                         QuotaCountdownText(resetsAtMs: primary.resetsAtMs, referenceDate: entry.date)
                     }
                     .font(.caption2)

@@ -547,7 +547,7 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
                 "notification.quota_reset.body",
                 default: "%@ · %@ %lld%% → %lld%%",
                 event.deviceDisplayName,
-                event.windowLabel,
+                TokenVaneFormatters.formatWindowLabel(event.windowLabel),
                 Int64(event.previousPercent.rounded()),
                 Int64(event.currentPercent.rounded())
             )
@@ -601,7 +601,7 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
                 "notification.quota_reset.scheduled_body",
                 default: "%@ · %@ 已到重置时间（此前已用 %lld%%）",
                 item.deviceDisplayName,
-                item.windowLabel,
+                TokenVaneFormatters.formatWindowLabel(item.windowLabel),
                 Int64(item.usedPercent.rounded())
             )
             content.sound = .default

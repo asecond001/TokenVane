@@ -344,7 +344,9 @@ public final class AppStore {
 
         if let coordinator = self.syncCoordinator {
             coordinator.onStateChanged = { [weak self] state in
-                self?.connectionState = state
+                if self?.connectionState != state {
+                    self?.connectionState = state
+                }
             }
             coordinator.onDataUpdated = { [weak self] in
                 await self?.reloadAllData()
@@ -706,7 +708,7 @@ public final class AppStore {
                 "notification.quota_reset.banner",
                 default: "%@ · %@ 已重置 (%lld%% → %lld%%)",
                 first.planName,
-                first.windowLabel,
+                TokenVaneFormatters.formatWindowLabel(first.windowLabel),
                 Int64(first.previousPercent.rounded()),
                 Int64(first.currentPercent.rounded())
             )

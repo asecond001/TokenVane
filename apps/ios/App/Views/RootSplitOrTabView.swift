@@ -207,8 +207,7 @@ public struct RootSplitOrTabView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(SemanticColors.surfaceCard, in: Capsule(style: .continuous))
-                .shadow(color: SemanticColors.cardShadow, radius: 12, x: 0, y: 4)
+                .liquidGlassControl(interactive: true)
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 20)
@@ -256,48 +255,52 @@ public struct RootSplitOrTabView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                    .liquidGlassControl(interactive: true)
+                    .contentTransition(.identity)
                 }
                 .buttonStyle(.plain)
+                .transaction { $0.animation = nil }
                 .accessibilityIdentifier("global.filterPill")
 
             case .analytics, .models:
-                HStack(spacing: 8) {
-                    Button {
-                        showingTimeRangeSheet = true
-                    } label: {
-                        Text(compactRangeLabel)
-                            .font(.caption.weight(.medium))
-                            .tracking(VaneTypography.Tracking.label)
-                            .tabularMetrics()
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("global.rangePill")
-
-                    Button {
-                        showingFilterSheet = true
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .font(.caption.weight(.semibold))
+                LiquidGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            showingTimeRangeSheet = true
+                        } label: {
+                            Text(compactRangeLabel)
+                                .font(.caption.weight(.medium))
+                                .tracking(VaneTypography.Tracking.label)
+                                .tabularMetrics()
                                 .foregroundStyle(.primary)
-                                .frame(width: 32, height: 32)
-                                .background(SemanticColors.surfaceSubtle, in: Circle())
-                            if hasActiveScopeFilter {
-                                Circle()
-                                    .fill(SemanticColors.statusLive)
-                                    .frame(width: 7, height: 7)
-                                    .offset(x: -1, y: 1)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .liquidGlassControl(interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("global.rangePill")
+
+                        Button {
+                            showingFilterSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "line.3.horizontal.decrease")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 34, height: 34)
+                                    .liquidGlassControl(in: Circle(), interactive: true)
+                                if hasActiveScopeFilter {
+                                    Circle()
+                                        .fill(SemanticColors.statusLive)
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: -1, y: 1)
+                                }
                             }
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("global.filterPill")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("global.filterPill")
                 }
 
             case .settings:
@@ -317,9 +320,11 @@ public struct RootSplitOrTabView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                    .liquidGlassControl(interactive: true)
+                    .contentTransition(.identity)
                 }
                 .buttonStyle(.plain)
+                .transaction { $0.animation = nil }
                 .accessibilityIdentifier("global.settingsSyncPill")
             }
         }

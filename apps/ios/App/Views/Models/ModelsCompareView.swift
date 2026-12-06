@@ -252,7 +252,7 @@ public struct ModelsCompareView: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                    .liquidGlassControl(interactive: true)
                 }
             }
 
@@ -396,7 +396,7 @@ public struct ModelsCompareView: View {
                                 .tracking(VaneTypography.Tracking.label)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
+                                .liquidGlassControl(interactive: true)
                             }
 
                             HStack {
@@ -486,8 +486,8 @@ public struct ModelsCompareView: View {
                         .position(by: .value("Stat", pt.metric))
                     }
                     .chartForegroundStyleScale([
-                        L10n.tr("models.speed.mean", default: "均值"): Color(red: 0.392, green: 0.455, blue: 0.545),
-                        "P95": Color(red: 0.420, green: 0.557, blue: 0.471)
+                        L10n.tr("models.speed.mean", default: "均值"): Color(red: 0.310, green: 0.420, blue: 0.941),
+                        "P95": Color(red: 0.141, green: 0.608, blue: 0.455)
                     ])
                     .chartLegend(position: .bottom, alignment: .leading)
                     .frame(height: CGFloat(max(140, min(320, models.prefix(8).count * 38))))
@@ -600,9 +600,10 @@ public struct ModelsCompareView: View {
                             Label(L10n.tr("models.catalog.sync", default: "同步"), systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.medium))
                                 .tracking(VaneTypography.Tracking.label)
+                                .foregroundStyle(.primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 10)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .liquidGlassControl(interactive: true)
                         }
                     }
                     .disabled(store.isSyncingCatalogs)

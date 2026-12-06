@@ -145,7 +145,7 @@ public struct SettingsView: View {
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -170,9 +170,10 @@ public struct SettingsView: View {
                         } label: {
                             Label(L10n.tr("settings.pair.copy_uri", default: "复制配对链接"), systemImage: "link")
                                 .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
-                                .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                         }
                         .buttonStyle(.plain)
                     }
@@ -468,9 +469,10 @@ public struct SettingsView: View {
                     Text(L10n.tr("settings.diag.test_health", default: "健康检查"))
                         .font(.caption.weight(.medium))
                         .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
                 .buttonStyle(.plain)
 
@@ -483,9 +485,10 @@ public struct SettingsView: View {
                     Text(L10n.tr("settings.sync.now", default: "立即同步"))
                         .font(.caption.weight(.medium))
                         .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -807,7 +810,7 @@ public struct SettingsView: View {
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.0"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.1"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }

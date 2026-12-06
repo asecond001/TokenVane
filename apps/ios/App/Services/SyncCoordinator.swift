@@ -123,14 +123,22 @@ public final class SyncCoordinator {
     private let taskBag = LockedTaskBag()
 
     private var pullRequestedWhileRunning = false
+    private var pullSilentWhileRunning = true
     private static var didRegisterBackgroundTasks = false
     private var isForeground = false
+    private var lastEmittedState: SyncConnectionState = .offline
     private var lastBalanceFetchAtMs: [String: Int64] = [:]
     private var nextResetHintMs: Int64? = nil
 
     public var onStateChanged: ((SyncConnectionState) -> Void)?
     public var onDataUpdated: (() async -> Void)?
     public var onBackgroundSyncCompleted: (() async -> Void)?
+
+    private func emitState(_ next: SyncConnectionState) {
+        guard next != lastEmittedState else { return }
+        lastEmittedState = next
+        onStateChanged?(next)
+    }
 
     public init(
         core: CoreClientActor,
@@ -181,7 +189,7 @@ public final class SyncCoordinator {
         if toForeground {
             Task { [weak self] in
                 guard let self else { return }
-                await self.pullIncremental()
+                await self.pullIncremental(silent: self.lastEmittedState == .live)
                 self.startForegroundPolling()
                 _ = await self.refreshPublicCatalogs(force: false)
             }
@@ -204,7 +212,7 @@ public final class SyncCoordinator {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.isForeground else { break }
-                _ = await self.pullIncremental()
+                _ = await self.pullIncremental(silent: true)
             }
         }
         taskBag.setPollTask(task)
@@ -218,17 +226,21 @@ public final class SyncCoordinator {
     /// pull-to-refresh) share the running pull; a request that arrives mid-flight schedules exactly
     /// one follow-up pass so the newest server state is never missed.
     @discardableResult
-    public func pullIncremental() async -> Bool {
+    public func pullIncremental(silent: Bool = false) async -> Bool {
         if let running = taskBag.getPullTask() {
             pullRequestedWhileRunning = true
+            pullSilentWhileRunning = pullSilentWhileRunning && silent
             return await running.value
         }
         let task = Task { [weak self] () -> Bool in
             guard let self else { return false }
             var ok = false
+            var currentSilent = silent
             repeat {
                 self.pullRequestedWhileRunning = false
-                ok = await self.performPull()
+                self.pullSilentWhileRunning = true
+                ok = await self.performPull(silent: currentSilent)
+                currentSilent = self.pullSilentWhileRunning
             } while self.pullRequestedWhileRunning && !Task.isCancelled
             self.taskBag.setPullTask(nil)
             return ok
@@ -237,7 +249,7 @@ public final class SyncCoordinator {
         return await task.value
     }
 
-    private func performPull() async -> Bool {
+    private func performPull(silent: Bool) async -> Bool {
         do {
             let bootstrap = try await core.getBootstrap()
             guard bootstrap.syncConfig.enabled,
@@ -245,11 +257,13 @@ public final class SyncCoordinator {
                   let baseURL = URL(string: rawURL),
                   let token = try secrets.loadSecret(account: .syncBearerToken),
                   !token.isEmpty else {
-                onStateChanged?(.offline)
+                emitState(.offline)
                 return false
             }
 
-            onStateChanged?(.syncing)
+            if !silent || lastEmittedState != .live {
+                emitState(.syncing)
+            }
             let passphrase = try secrets.loadSecret(account: .e2eePassphrase)
             var sinceMs = bootstrap.syncConfig.lastPullWatermarkMs
             let viewerId = bootstrap.viewerDeviceId
@@ -286,7 +300,7 @@ public final class SyncCoordinator {
                 sinceMs = outcome.nextSinceMs
             }
 
-            onStateChanged?(isForeground ? .live : .offline)
+            emitState(isForeground ? .live : .offline)
             if isForeground {
                 await onDataUpdated?()
             } else {
@@ -294,7 +308,7 @@ public final class SyncCoordinator {
             }
             return true
         } catch {
-            onStateChanged?(.error(error.localizedDescription))
+            emitState(.error(error.localizedDescription))
             return false
         }
     }
@@ -942,7 +956,7 @@ public final class SyncCoordinator {
             guard path.status == .satisfied else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.isForeground else { return }
-                await self.pullIncremental()
+                await self.pullIncremental(silent: true)
             }
         }
         pathMonitor.start(queue: monitorQueue)
