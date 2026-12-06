@@ -142,9 +142,13 @@ public struct LiquidGlassControlModifier<S: InsettableShape>: ViewModifier {
     @ViewBuilder
     public func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            let base = tintColor.map { Glass.regular.tint($0) } ?? Glass.regular
-            let configured = isInteractive ? base.interactive() : base
-            content.glassEffect(configured, in: shape, isEnabled: isEnabled)
+            if isEnabled {
+                let base = tintColor.map { Glass.regular.tint($0) } ?? Glass.regular
+                let configured = isInteractive ? base.interactive() : base
+                content.glassEffect(configured, in: shape)
+            } else {
+                content
+            }
         } else if isEnabled {
             content
                 .background(.ultraThinMaterial, in: shape)
