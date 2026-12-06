@@ -846,7 +846,7 @@ private struct ModelPricingOverrideSheet: View {
             cacheWritePerMMicroUsd: toMicro(draft.cacheWriteUsd),
             reasoningPerMMicroUsd: toMicro(draft.reasoningUsd),
             isUserOverride: true,
-            source: "user_override"
+            effectiveFrom: TokenVaneFormatters.formatDayKey(Date())
         )
         if await onSave(entry) {
             dismiss()
