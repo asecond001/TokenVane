@@ -840,16 +840,17 @@ public struct SettingsView: View {
         if hydratedSyncRevision != store.syncConfigRevision {
             hydratedSyncRevision = store.syncConfigRevision
             syncEnabled = boot.syncConfig.enabled
-            workerURL = boot.syncConfig.workerUrl
+            workerURL = boot.syncConfig.workerUrl ?? ""
             e2eeEnabled = boot.syncConfig.e2eeEnabled
-            bearerToken = store.loadSecretMasked(account: .syncBearer)
+            bearerToken = store.loadSecretMasked(account: .syncBearerToken)
             e2eePassphrase = store.loadSecretMasked(account: .e2eePassphrase)
         }
     }
 
     private func handlePairingRaw(_ raw: String) {
-        if !store.stagePairing(raw: raw) {
-            statusBanner = store.lastErrorMessage ?? L10n.tr("pairing.error.invalid_payload", default: "配对码格式无效")
+        if !store.stagePairing(raw: raw), let message = store.pairingStatusMessage {
+            statusBanner = message
+            store.pairingStatusMessage = nil
         }
     }
 

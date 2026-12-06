@@ -22,6 +22,44 @@ public struct GlobalFilterSheet: View {
     public var body: some View {
         NavigationStack {
             List {
+                Section(L10n.tr("filter.section.currency_sync", default: "展示与同步")) {
+                    Button {
+                        Task { await store.toggleCurrency() }
+                    } label: {
+                        HStack {
+                            Label(L10n.tr("settings.prefs.currency", default: "币种"), systemImage: "dollarsign.arrow.circlepath")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(store.currency == "CNY" ? "CNY (¥)" : "USD ($)")
+                                .font(.subheadline.weight(.semibold))
+                                .tabularMetrics()
+                                .foregroundStyle(SemanticColors.accentSlate)
+                        }
+                    }
+                    .accessibilityIdentifier("global.currencyToggle")
+
+                    Button {
+                        Task { await store.triggerManualSync() }
+                    } label: {
+                        HStack {
+                            Label(L10n.tr("settings.sync.now", default: "立即同步"), systemImage: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(syncIndicatorColor)
+                                    .frame(width: 7, height: 7)
+                                Text(syncIndicatorText)
+                                    .font(.caption)
+                                    .tabularMetrics()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("global.syncPulse")
+                }
+                .listRowBackground(SemanticColors.surfaceCard)
+
                 Section(L10n.tr("filter.section.device", default: "同步设备")) {
                     Button {
                         Task { await store.selectDevice(nil) }
@@ -148,44 +186,6 @@ public struct GlobalFilterSheet: View {
                     }
                     .listRowBackground(SemanticColors.surfaceCard)
                 }
-
-                Section(L10n.tr("filter.section.currency_sync", default: "展示与同步")) {
-                    Button {
-                        Task { await store.toggleCurrency() }
-                    } label: {
-                        HStack {
-                            Label(L10n.tr("settings.prefs.currency", default: "币种"), systemImage: "dollarsign.arrow.circlepath")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(store.currency == "CNY" ? "CNY (¥)" : "USD ($)")
-                                .font(.subheadline.weight(.semibold))
-                                .tabularMetrics()
-                                .foregroundStyle(SemanticColors.accentSlate)
-                        }
-                    }
-                    .accessibilityIdentifier("global.currencyToggle")
-
-                    Button {
-                        Task { await store.triggerManualSync() }
-                    } label: {
-                        HStack {
-                            Label(L10n.tr("settings.sync.now", default: "立即同步"), systemImage: "arrow.triangle.2.circlepath")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(syncIndicatorColor)
-                                    .frame(width: 7, height: 7)
-                                Text(syncIndicatorText)
-                                    .font(.caption)
-                                    .tabularMetrics()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("global.syncPulse")
-                }
-                .listRowBackground(SemanticColors.surfaceCard)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
