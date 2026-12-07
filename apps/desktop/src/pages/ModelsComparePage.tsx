@@ -56,17 +56,14 @@ export function ModelsComparePage() {
   const [view, setView] = useState<CompareView>('compare');
 
   return (
-    <div className="space-y-6">
-      <section
-        className="flex flex-wrap items-center justify-between gap-3 pb-5"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
+    <div className="space-y-4">
+      <section className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-5">
           <h1 className="text-[16px] font-semibold tracking-tight">模型对比</h1>
           <div
-            className="seg-group"
+            className="flex items-center gap-4"
             role="tablist"
-            style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-hairline)' }}
+            style={{ borderBottom: '1px solid var(--border-hairline)' }}
           >
             {VIEWS.map((v) => {
               const active = view === v.id;
@@ -76,13 +73,8 @@ export function ModelsComparePage() {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  data-active={active}
                   onClick={() => setView(v.id)}
-                  className="seg-pill px-2.5 py-0.5 text-[11.5px] cursor-pointer whitespace-nowrap"
-                  style={{
-                    color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
-                    fontWeight: active ? 500 : 400,
-                  }}
+                  className="tab-underline text-[12.5px] cursor-pointer whitespace-nowrap"
                 >
                   {v.label}
                 </button>
@@ -185,6 +177,29 @@ function ComparisonView() {
     return { cheapest, fastest, snappiest, top };
   }, [modelRows]);
 
+  const basisCheapestKey = useMemo(() => {
+    const priced = basisRows.filter(
+      (r) => r.cost_per_m_micro_usd !== null && r.cost_per_m_micro_usd > 0 && r.total_tokens > 0
+    );
+    return sortComparisonRows(priced, 'cost_per_m_micro_usd', false)[0]?.key ?? null;
+  }, [basisRows]);
+
+  const providerExtremes = useMemo(() => {
+    if (providerRows.length <= 1) {
+      return { fastestId: null as string | null, cheapestId: null as string | null };
+    }
+    const fastest = [...providerRows]
+      .filter((p) => p.mean_tps !== null && p.mean_tps > 0)
+      .sort((a, b) => (b.mean_tps ?? 0) - (a.mean_tps ?? 0))[0];
+    const cheapest = [...providerRows]
+      .filter((p) => p.cost_per_m_micro_usd !== null && p.cost_per_m_micro_usd > 0)
+      .sort((a, b) => (a.cost_per_m_micro_usd ?? 0) - (b.cost_per_m_micro_usd ?? 0))[0];
+    return {
+      fastestId: fastest?.provider_id ?? null,
+      cheapestId: cheapest?.provider_id ?? null,
+    };
+  }, [providerRows]);
+
   const loading = (modelsLoading && !models) || (speedLoading && !speed);
   const fmtPerM = (v: number | null) => (v === null ? '—' : formatCost(v, currency, usdToCnyRate));
   const toggleSort = (key: ComparisonSortKey) => {
@@ -212,9 +227,9 @@ function ComparisonView() {
   }
 
   return (
-    <div className="space-y-7" data-testid="models-compare-view">
-      {/* Highlights */}
-      <section className="surface-tonal-band px-5 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-y-3">
+    <div className="space-y-4" data-testid="models-compare-view">
+      {/* Highlights: 4 Equal-Width White Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         {(
           [
             { label: '主力模型', row: bestValue.top, value: bestValue.top ? formatCost(bestValue.top.cost_micro_usd, currency, usdToCnyRate) : '—' },
@@ -222,12 +237,8 @@ function ComparisonView() {
             { label: '速率最快', row: bestValue.fastest, value: formatTps(bestValue.fastest?.mean_tps) },
             { label: '首字最快', row: bestValue.snappiest, value: formatDurationMs(bestValue.snappiest?.avg_ttft_ms) },
           ] as const
-        ).map((item, idx) => (
-          <div
-            key={item.label}
-            className={idx === 0 ? 'lg:pr-5' : idx === 3 ? 'lg:pl-5' : 'lg:px-5'}
-            style={idx === 0 ? undefined : { borderLeft: '1px solid var(--border-hairline)' }}
-          >
+        ).map((item) => (
+          <div key={item.label} className="surface-card px-5 py-3.5">
             <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               {item.label}
             </div>
@@ -244,7 +255,7 @@ function ComparisonView() {
       </section>
 
       {/* Provider comparison */}
-      <section>
+      <section className="surface-card p-5">
         <h2 className="text-[13.5px] font-semibold mb-3">提供商对比</h2>
         <div className="overflow-x-auto">
           <table className="workspace-table w-full border-collapse text-left" data-testid="provider-compare-table">
@@ -264,7 +275,10 @@ function ComparisonView() {
               </tr>
             </thead>
             <tbody>
-              {providerRows.map((p) => (
+              {providerRows.map((p) => {
+                const isFastestProvider = providerExtremes.fastestId === p.provider_id;
+                const isCheapestProvider = providerExtremes.cheapestId === p.provider_id;
+                return (
                 <tr key={p.provider_id} className="row-interactive" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
                   <td className="py-2.5 pr-4 font-medium">
                     <div className="flex items-center gap-2">
@@ -284,27 +298,51 @@ function ComparisonView() {
                     </div>
                   </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{formatTokens(p.total_tokens)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{fmtPerM(p.cost_per_m_micro_usd)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">
+                    {isCheapestProvider ? (
+                      <span
+                        className="inline-block px-1.5 py-0.5 rounded font-semibold"
+                        style={{ backgroundColor: 'rgba(92, 141, 118, 0.13)', color: 'var(--accent-emerald)' }}
+                        title="最低单价"
+                      >
+                        {fmtPerM(p.cost_per_m_micro_usd)}
+                      </span>
+                    ) : (
+                      fmtPerM(p.cost_per_m_micro_usd)
+                    )}
+                  </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{p.cache_hit_ratio === null ? '—' : formatPercent(p.cache_hit_ratio, true)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--accent-sky)' }}>{formatTps(p.mean_tps)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                    {isFastestProvider ? (
+                      <span
+                        className="inline-block px-1.5 py-0.5 rounded font-semibold"
+                        style={{ backgroundColor: 'rgba(91, 124, 153, 0.12)', color: 'var(--text-primary)' }}
+                        title="最快速率"
+                      >
+                        {formatTps(p.mean_tps)}
+                      </span>
+                    ) : (
+                      formatTps(p.mean_tps)
+                    )}
+                  </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{formatTps(p.p95_tps)}</td>
                   <td className="py-2.5 pl-3 pr-5 text-right tabular-nums">{formatDurationMs(p.avg_ttft_ms)}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       </section>
 
       {/* Model comparison */}
-      <section>
+      <section className="surface-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <h2 className="text-[13.5px] font-semibold">模型对比</h2>
             <div
               className="seg-group"
               role="radiogroup"
               aria-label="价格口径"
-              style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-hairline)' }}
             >
               {PRICE_BASIS_OPTIONS.map((o) => {
                 const active = priceBasis === o.id;
@@ -351,7 +389,10 @@ function ComparisonView() {
               </tr>
             </thead>
             <tbody>
-              {sortedModels.map((r) => (
+              {sortedModels.map((r) => {
+                const isFastest = sortedModels.length > 1 && r.key === bestValue.fastest?.key;
+                const isCheapest = sortedModels.length > 1 && r.key === basisCheapestKey;
+                return (
                 <tr key={r.key} className="row-interactive" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
                   <td className="py-2.5 pr-4">
                     <div className="flex items-center gap-2 min-w-0">
@@ -371,14 +412,37 @@ function ComparisonView() {
                     style={r.price_fallback ? { color: 'var(--text-muted)' } : undefined}
                     title={r.price_fallback ? 'API 实付' : undefined}
                   >
-                    {fmtPerM(r.cost_per_m_micro_usd)}
+                    {isCheapest && !r.price_fallback ? (
+                      <span
+                        className="inline-block px-1.5 py-0.5 rounded font-semibold"
+                        style={{ backgroundColor: 'rgba(92, 141, 118, 0.13)', color: 'var(--accent-emerald)' }}
+                        title="最低单价"
+                      >
+                        {fmtPerM(r.cost_per_m_micro_usd)}
+                      </span>
+                    ) : (
+                      fmtPerM(r.cost_per_m_micro_usd)
+                    )}
                   </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{r.cache_hit_ratio === null ? '—' : formatPercent(r.cache_hit_ratio, true)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--accent-sky)' }}>{formatTps(r.mean_tps)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                    {isFastest ? (
+                      <span
+                        className="inline-block px-1.5 py-0.5 rounded font-semibold"
+                        style={{ backgroundColor: 'rgba(91, 124, 153, 0.12)', color: 'var(--text-primary)' }}
+                        title="最快速率"
+                      >
+                        {formatTps(r.mean_tps)}
+                      </span>
+                    ) : (
+                      formatTps(r.mean_tps)
+                    )}
+                  </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{formatDurationMs(r.avg_ttft_ms)}</td>
                   <td className="py-2.5 pl-3 pr-5 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>{fmtPerM(r.output_price_per_m_micro_usd)}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

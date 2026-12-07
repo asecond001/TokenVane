@@ -60,11 +60,8 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     renderWithQuery(<TrendsPage />);
 
     expect(await screen.findByText('自动: 天')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '自动' })).toHaveAttribute('data-active', 'true');
-    expect(screen.getByRole('button', { name: '按模型提供商' })).toHaveAttribute(
-      'data-active',
-      'true'
-    );
+    expect(screen.getByLabelText('时间粒度')).toHaveValue('auto');
+    expect(screen.getByLabelText('分组维度')).toHaveValue('provider');
     await waitFor(() =>
       expect(screen.getByTestId('echart-stub')).toHaveAttribute(
         'data-series-names',
@@ -78,6 +75,17 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
         filter: expect.objectContaining({ all_time: false }),
       })
     );
+
+    fireEvent.change(screen.getByLabelText('时间粒度'), { target: { value: 'hourly' } });
+    fireEvent.change(screen.getByLabelText('分组维度'), { target: { value: 'model' } });
+    await waitFor(() => {
+      expect(trendsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          granularity: 'hourly',
+          dimension: 'model',
+        })
+      );
+    });
     expect(screen.getByText('区间增量变化对比')).toBeInTheDocument();
     expect(screen.getByText('上一周期 Token')).toBeInTheDocument();
     expect(screen.getByText('Token 环比')).toBeInTheDocument();

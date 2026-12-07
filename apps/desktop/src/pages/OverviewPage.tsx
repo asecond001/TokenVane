@@ -158,7 +158,7 @@ export function OverviewPage() {
         itemWidth: 10,
         itemHeight: 6,
       },
-      grid: { top: 28, right: 12, bottom: 22, left: 48, containLabel: false },
+      grid: { top: 32, right: 16, bottom: 24, left: 52, containLabel: false },
       xAxis: {
         type: 'category',
         data: xLabels,
@@ -181,12 +181,12 @@ export function OverviewPage() {
         type: 'bar' as const,
         stack: 'today-hourly',
         barMaxWidth: 20,
-        barCategoryGap: '26%',
+        barCategoryGap: '28%',
         itemStyle: {
           color: entry.color,
           borderColor: chartTheme.canvasBg,
           borderWidth: 1,
-          borderRadius: [2, 2, 0, 0],
+          borderRadius: [4, 4, 0, 0],
         },
         data: entry.values,
       })),
@@ -210,7 +210,7 @@ export function OverviewPage() {
       : (data?.cost_delta_pct ?? null);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Compact Header Strip */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -218,8 +218,8 @@ export function OverviewPage() {
           <span
             className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
             style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--surface-card-border)',
               color: 'var(--text-secondary)',
             }}
           >
@@ -231,8 +231,8 @@ export function OverviewPage() {
           onClick={() => setActivePage('trends')}
           className="btn-interactive px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap"
           style={{
-            backgroundColor: 'var(--bg-elevated)',
-            border: '1px solid var(--border-subtle)',
+            backgroundColor: 'var(--bg-surface)',
+            border: '1px solid var(--surface-card-border)',
             color: 'var(--text-secondary)',
           }}
         >
@@ -240,9 +240,9 @@ export function OverviewPage() {
         </button>
       </div>
 
-      {/* Top Tonal 4-Metric Strip (Today Live Pulse Only) */}
-      <section className="surface-tonal-band px-5 py-4 grid grid-cols-2 lg:grid-cols-4 gap-y-4">
-        <div className="lg:pr-5">
+      {/* Top 4 Independent KPI Cards (Today Live Pulse Only) */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             今日 API 等效费用 ({currency})
           </div>
@@ -264,10 +264,7 @@ export function OverviewPage() {
           </div>
         </div>
 
-        <div
-          className="lg:px-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             今日 Token 消耗
           </div>
@@ -286,10 +283,7 @@ export function OverviewPage() {
           </div>
         </div>
 
-        <div
-          className="lg:px-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             今日缓存命中率
           </div>
@@ -302,15 +296,12 @@ export function OverviewPage() {
               )}
             </span>
           </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+          <div className="mt-1 text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
             今日节省 {formatCost(todayCacheSaved, currency, usdToCnyRate)}
           </div>
         </div>
 
-        <div
-          className="lg:pl-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             实时生成速率
           </div>
@@ -327,7 +318,7 @@ export function OverviewPage() {
                   data-testid="overview-live-tps"
                   className="text-[23px] font-semibold tracking-tight tabular-nums"
                   style={{
-                    color: breakdown.primaryTps !== null ? 'var(--accent-sky)' : 'var(--text-muted)',
+                    color: breakdown.primaryTps !== null ? 'var(--text-primary)' : 'var(--text-muted)',
                   }}
                 >
                   {breakdown.primaryTps !== null ? formatTps(breakdown.primaryTps) : '空闲'}
@@ -342,15 +333,9 @@ export function OverviewPage() {
       </section>
 
       {/* Mid 2-Column Live Breakdown: Today Provider/Model Share + 15m Active Sessions */}
-      <section
-        className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Today Token Share Table & Top 3 Models */}
-        <div
-          className="lg:col-span-5 lg:pr-6 space-y-4 lg:border-r"
-          style={{ borderColor: 'var(--border-hairline)' }}
-        >
+        <div className="lg:col-span-5 surface-card p-5 space-y-4">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[12px]">
               <span className="font-semibold">今日 Token 占比</span>
@@ -465,15 +450,22 @@ export function OverviewPage() {
         </div>
 
         {/* Right: Active & Recent Sessions (15m Window) */}
-        <div className="lg:col-span-7 flex flex-col min-w-0">
+        <div className="lg:col-span-7 surface-card p-5 flex flex-col min-w-0">
           <div className="flex items-center justify-between gap-3 pb-2.5">
             <div className="flex items-center gap-2">
+              {activeCount > 0 && (
+                <span
+                  className="inline-block w-2 h-2 rounded-full shrink-0 collector-dot-live"
+                  style={{ backgroundColor: 'var(--accent-emerald)' }}
+                  aria-hidden="true"
+                />
+              )}
               <span className="text-[12.5px] font-semibold">活跃与近期会话（15m）</span>
               <span
                 className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums"
                 style={{
-                  backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                  color: 'var(--accent-emerald)',
+                  backgroundColor: 'var(--bg-hover)',
+                  color: 'var(--text-secondary)',
                 }}
               >
                 {activeCount} 活跃
@@ -483,7 +475,7 @@ export function OverviewPage() {
                   className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums"
                   style={{
                     backgroundColor: 'var(--bg-hover)',
-                    color: 'var(--text-secondary)',
+                    color: 'var(--text-muted)',
                   }}
                 >
                   {recentCount} 近期
@@ -501,9 +493,12 @@ export function OverviewPage() {
               {(breakdown) => (
                 <span
                   className="text-[11.5px] font-medium"
-                  style={{ color: 'var(--accent-sky)' }}
+                  style={{ color: 'var(--text-secondary)' }}
                 >
-                  实时速率 {formatTps(breakdown.primaryTps)}
+                  实时速率{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {formatTps(breakdown.primaryTps)}
+                  </strong>
                   {breakdown.isMultiModel ? ` (${breakdown.items.length} 模型均值)` : ''}
                 </span>
               )}
@@ -538,11 +533,9 @@ export function OverviewPage() {
                           <span
                             className="text-[10px] px-1.5 py-0.2 rounded-md shrink-0"
                             style={{
-                              backgroundColor: isLive
-                                ? 'rgba(16, 185, 129, 0.14)'
-                                : 'var(--bg-hover)',
+                              backgroundColor: 'var(--bg-hover)',
                               color: isLive
-                                ? 'var(--accent-emerald)'
+                                ? 'var(--text-secondary)'
                                 : 'var(--text-muted)',
                             }}
                           >
@@ -599,18 +592,14 @@ export function OverviewPage() {
       </section>
 
       {/* Today 24h Intraday Pulse */}
-      <section
-        className="pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
-        <div className="flex items-center justify-between gap-3 mb-2.5">
+      <section className="surface-card p-5">
+        <div className="flex items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-[13.5px] font-semibold">今日 24h 分时活跃度</h2>
             <span
               className="px-1.5 py-0.5 text-[10.5px] rounded-md tabular-nums"
               style={{
-                backgroundColor: 'var(--bg-sidebar)',
-                border: '1px solid var(--border-hairline)',
+                backgroundColor: 'var(--bg-hover)',
                 color: 'var(--text-muted)',
               }}
             >
@@ -621,14 +610,14 @@ export function OverviewPage() {
             type="button"
             onClick={() => setActivePage('trends')}
             className="btn-interactive px-2 py-0.5 rounded-md text-[11px] cursor-pointer whitespace-nowrap"
-            style={{ color: 'var(--accent-primary)' }}
+            style={{ color: 'var(--text-secondary)' }}
           >
             跨日趋势对比 →
           </button>
         </div>
 
         {hasPulseData ? (
-          <EChartBox option={pulseChartOption} height={148} />
+          <EChartBox option={pulseChartOption} height={164} />
         ) : (
           <div
             className="h-[140px] flex flex-col items-center justify-center text-[12px] gap-2"
@@ -639,7 +628,7 @@ export function OverviewPage() {
               type="button"
               onClick={() => setActivePage('sources')}
               className="btn-interactive px-2.5 py-1 rounded-lg text-[11.5px] underline cursor-pointer"
-              style={{ color: 'var(--accent-primary)' }}
+              style={{ color: 'var(--text-secondary)' }}
             >
               前往数据源与合规
             </button>
@@ -648,7 +637,7 @@ export function OverviewPage() {
       </section>
 
       {/* Bottom Flat Provider Summary Table */}
-      <section>
+      <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[13.5px] font-semibold">模型提供商运行与消耗</h2>
         </div>

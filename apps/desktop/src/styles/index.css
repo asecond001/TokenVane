@@ -1,37 +1,41 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #0b0d12;
-  --bg-sidebar: #10131a;
-  --bg-elevated: #151924;
-  --bg-hover: #1d2230;
-  --bg-active: #252b3b;
-  --bg-input: #0f1219;
-  --bg-translucent-chrome: rgba(15, 18, 26, 0.74);
-  --surface-tonal-1: rgba(99, 102, 241, 0.05);
-  --surface-tonal-2: rgba(99, 102, 241, 0.09);
-  --surface-tonal-hover: rgba(129, 140, 248, 0.11);
-  --surface-glass: rgba(19, 23, 34, 0.68);
-  --surface-glass-chrome: rgba(14, 17, 25, 0.74);
-  --surface-glass-elevated: rgba(18, 22, 32, 0.84);
-  --accent-tonal-bg: rgba(99, 102, 241, 0.16);
-  --accent-tonal-text: #a5b4fc;
-  --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --shadow-liquid: 0 14px 36px -12px rgba(0, 0, 0, 0.56);
-  --ambient-mesh:
-    radial-gradient(62% 48% at 14% -6%, rgba(99, 102, 241, 0.12) 0%, transparent 65%),
-    radial-gradient(52% 44% at 88% 4%, rgba(56, 189, 248, 0.08) 0%, transparent 60%);
-  --border-subtle: rgba(148, 163, 184, 0.15);
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text-primary: #eef1f7;
-  --text-secondary: #9aa5b8;
-  --text-muted: #6c768a;
-  --accent-primary: #6366f1;
-  --accent-emerald: #10b981;
-  --accent-amber: #f59e0b;
-  --accent-rose: #f43f5e;
-  --accent-sky: #38bdf8;
+  --bg-canvas: #0D1014;
+  --bg-surface: #151921;
+  --bg-sidebar: #11141B;
+  --bg-elevated: #1A1F29;
+  --bg-hover: #212734;
+  --bg-active: #2A3142;
+  --bg-input: #11141B;
+  --bg-translucent-chrome: rgba(17, 20, 27, 0.82);
+  --surface-card-border: rgba(255, 255, 255, 0.06);
+  --surface-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --surface-tonal-1: #151921;
+  --surface-tonal-2: rgba(148, 163, 184, 0.08);
+  --surface-tonal-hover: rgba(148, 163, 184, 0.07);
+  --surface-glass: rgba(21, 25, 33, 0.84);
+  --surface-glass-chrome: #11141B;
+  --surface-glass-elevated: rgba(24, 29, 39, 0.94);
+  --accent-tonal-bg: #232A36;
+  --accent-tonal-text: #F3F4F6;
+  --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-liquid: 0 12px 30px -12px rgba(0, 0, 0, 0.52);
+  --ambient-mesh: none;
+  --border-subtle: rgba(148, 163, 184, 0.13);
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #EDF0F5;
+  --text-secondary: #9CA3AF;
+  --text-muted: #6B7280;
+  --accent-primary: #476480;
+  --accent-emerald: #74A88F;
+  --accent-amber: #D19D72;
+  --accent-rose: #D97C84;
+  --accent-sky: #7FA2BF;
+  --seg-track-bg: #11141B;
+  --seg-pill-active-bg: #232A36;
+  --seg-pill-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   --radius-badge: 6px;
   --radius-control: 8px;
   --radius-group: 10px;
@@ -41,37 +45,41 @@
 
 :root[data-theme="light"],
 [data-theme="light"] {
-  --bg-canvas: #f7f8fc;
-  --bg-sidebar: #eff2f8;
-  --bg-elevated: #ffffff;
-  --bg-hover: #e8ecf5;
-  --bg-active: #dde3f0;
-  --bg-input: #ffffff;
-  --bg-translucent-chrome: rgba(244, 246, 252, 0.78);
-  --surface-tonal-1: rgba(79, 70, 229, 0.045);
-  --surface-tonal-2: rgba(79, 70, 229, 0.08);
-  --surface-tonal-hover: rgba(79, 70, 229, 0.09);
-  --surface-glass: rgba(255, 255, 255, 0.74);
-  --surface-glass-chrome: rgba(245, 247, 252, 0.80);
-  --surface-glass-elevated: rgba(255, 255, 255, 0.88);
-  --accent-tonal-bg: rgba(79, 70, 229, 0.12);
-  --accent-tonal-text: #4338ca;
-  --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  --shadow-liquid: 0 12px 30px -12px rgba(15, 23, 42, 0.16);
-  --ambient-mesh:
-    radial-gradient(62% 48% at 14% -6%, rgba(79, 70, 229, 0.08) 0%, transparent 65%),
-    radial-gradient(52% 44% at 88% 4%, rgba(2, 132, 199, 0.06) 0%, transparent 60%);
-  --border-subtle: rgba(15, 23, 42, 0.11);
-  --border-hairline: rgba(17, 24, 39, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.20);
-  --text-primary: #11141c;
-  --text-secondary: #475467;
-  --text-muted: #667085;
-  --accent-primary: #4f46e5;
-  --accent-emerald: #059669;
-  --accent-amber: #d97706;
-  --accent-rose: #e11d48;
-  --accent-sky: #0284c7;
+  --bg-canvas: #F4F5F7;
+  --bg-surface: #FFFFFF;
+  --bg-sidebar: #F4F5F7;
+  --bg-elevated: #FFFFFF;
+  --bg-hover: #EBEEF2;
+  --bg-active: #E2E6EC;
+  --bg-input: #FFFFFF;
+  --bg-translucent-chrome: rgba(244, 245, 247, 0.82);
+  --surface-card-border: rgba(0, 0, 0, 0.045);
+  --surface-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --surface-tonal-1: #FFFFFF;
+  --surface-tonal-2: #F0F2F5;
+  --surface-tonal-hover: #F3F4F6;
+  --surface-glass: rgba(255, 255, 255, 0.86);
+  --surface-glass-chrome: #F4F5F7;
+  --surface-glass-elevated: rgba(255, 255, 255, 0.94);
+  --accent-tonal-bg: #EBEEF2;
+  --accent-tonal-text: #111827;
+  --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-liquid: 0 10px 26px -10px rgba(15, 23, 42, 0.14);
+  --ambient-mesh: none;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-hairline: rgba(15, 23, 42, 0.06);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #111827;
+  --text-secondary: #4B5563;
+  --text-muted: #6B7280;
+  --accent-primary: #1F2937;
+  --accent-emerald: #4A7862;
+  --accent-amber: #A87143;
+  --accent-rose: #B8565E;
+  --accent-sky: #5B7C99;
+  --seg-track-bg: #EBEEF2;
+  --seg-pill-active-bg: #FFFFFF;
+  --seg-pill-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   color-scheme: light;
 }
 
@@ -185,11 +193,18 @@ select optgroup {
   box-shadow: var(--border-specular);
 }
 
-.surface-tonal-band {
-  background-color: var(--surface-tonal-1);
-  border: 1px solid var(--border-hairline);
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--surface-card-border);
   border-radius: var(--radius-surface);
-  box-shadow: var(--border-specular);
+  box-shadow: var(--surface-card-shadow);
+}
+
+.surface-tonal-band {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--surface-card-border);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--surface-card-shadow);
 }
 
 .liquid-drawer {
@@ -272,8 +287,8 @@ select optgroup {
 
 .btn-primary {
   border-radius: var(--radius-control);
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 12px -4px rgba(99, 102, 241, 0.45);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 6px -2px rgba(15, 23, 42, 0.18);
   transition:
     background-color 280ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 280ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -283,15 +298,15 @@ select optgroup {
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -4px rgba(99, 102, 241, 0.56);
-  transform: translateY(-1.5px) scale(1.015);
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 14px -4px rgba(15, 23, 42, 0.24);
+  transform: translateY(-1px) scale(1.01);
 }
 
 .btn-primary:active:not(:disabled) {
-  filter: brightness(0.95);
-  box-shadow: 0 2px 6px -2px rgba(99, 102, 241, 0.35);
-  transform: translateY(0.5px) scale(0.955);
+  filter: brightness(0.96);
+  box-shadow: 0 1px 4px -1px rgba(15, 23, 42, 0.16);
+  transform: translateY(0.5px) scale(0.96);
   transition-duration: 120ms;
 }
 
@@ -320,8 +335,8 @@ select optgroup {
   padding: 2px;
   gap: 2px;
   border-radius: var(--radius-group);
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-subtle);
+  background-color: var(--seg-track-bg);
+  border: 1px solid var(--border-hairline);
 }
 
 .seg-pill {
@@ -346,11 +361,30 @@ select optgroup {
 }
 
 .seg-pill[data-active="true"] {
-  background-color: var(--accent-tonal-bg);
+  background-color: var(--seg-pill-active-bg);
   color: var(--accent-tonal-text);
-  box-shadow:
-    var(--border-specular),
-    inset 0 0 0 1px var(--border-strong);
+  box-shadow: var(--seg-pill-active-shadow);
+}
+
+.tab-underline {
+  position: relative;
+  padding: 6px 2px;
+  color: var(--text-secondary);
+  font-weight: 400;
+  border-bottom: 2px solid transparent;
+  transition:
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-underline:hover {
+  color: var(--text-primary);
+}
+
+.tab-underline[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+  border-bottom-color: var(--text-primary);
 }
 
 .nav-item {
@@ -471,4 +505,86 @@ select optgroup {
 
 .hud-burst-badge {
   animation: hud-burst-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Accessible popup menu: anchored placement + reduced-motion transition */
+[popover]:has(> [focusgroup~="menu"]) {
+  margin: 0;
+  padding: 4px;
+  min-width: 148px;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-liquid);
+}
+
+@supports (position-area: block-end) {
+  [popover]:has(> [focusgroup~="menu"]) {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    inset: auto;
+    margin-block-start: 6px;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover]:has(> [focusgroup~="menu"]) {
+    position: fixed;
+    inset: auto;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover]:has(> [focusgroup~="menu"]) {
+    opacity: 0;
+    transition: opacity, display, overlay;
+    transition-duration: 0.14s;
+    transition-behavior: allow-discrete;
+  }
+  [popover]:has(> [focusgroup~="menu"]):popover-open {
+    opacity: 1;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+[focusgroup~="menu"] > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-badge);
+  font-size: 12px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+[focusgroup~="menu"] > button:hover,
+[focusgroup~="menu"] > button:focus-visible {
+  background-color: var(--bg-hover);
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .surface-card,
+  .surface-tonal-band {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .btn-primary {
+    border: 1px solid ButtonText;
+    background-color: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .seg-pill[data-active="true"] {
+    outline: 2px solid Highlight;
+  }
+  .tab-underline[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
 }

@@ -196,7 +196,7 @@ export function LiveSpeedBadge({
             </span>
             <span
               className="font-semibold tabular-nums"
-              style={{ color: 'var(--accent-sky)' }}
+              style={{ color: 'var(--text-primary)' }}
             >
               {formatTps(breakdown.primaryTps)}
             </span>
@@ -226,7 +226,7 @@ export function LiveSpeedBadge({
                   </div>
                   <span
                     className="font-semibold shrink-0"
-                    style={{ color: 'var(--accent-sky)' }}
+                    style={{ color: 'var(--text-primary)' }}
                   >
                     {formatTps(item.output_tps)}
                   </span>

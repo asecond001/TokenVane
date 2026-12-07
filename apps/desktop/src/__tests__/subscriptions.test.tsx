@@ -376,7 +376,8 @@ describe('Bug fixes verification: Overview today shares, Kimi QUOTA display & Li
       );
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '已启用' }));
+    expect(screen.queryByText('已启用')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '暂停监测' }));
     await waitFor(() => {
       expect(enableSpy).toHaveBeenCalledWith('auto_kimi_code', false);
     });
@@ -802,7 +803,7 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
     expect(screen.getAllByText('官方 CLI 实时').length).toBe(2);
     expect(screen.getByText('已用 36.5%')).toBeInTheDocument();
     expect(screen.getByText('已用 0.5%')).toBeInTheDocument();
-    // Right column keeps a single reset countdown line per window, nothing else.
+    // Each window keeps its inline reset countdown right beside its progress readout.
     const resetLines = screen.getAllByTestId('quota-reset-line');
     expect(resetLines.length).toBe(2);
     for (const line of resetLines) {
@@ -940,9 +941,10 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
     renderWithQuery(<SubscriptionsPage />);
 
     expect(await screen.findByText('Claude Pro')).toBeInTheDocument();
+    expect(screen.queryByText('已启用')).not.toBeInTheDocument();
     const lines = screen.getAllByTestId('quota-reset-line');
-    expect(lines[0].textContent).toBe('5h · 新周期');
-    expect(lines[1].textContent).toMatch(/7d · .* 后重置$/);
+    expect(lines[0].textContent).toBe('新周期');
+    expect(lines[1].textContent).toMatch(/后重置$/);
 
     cleanup();
 

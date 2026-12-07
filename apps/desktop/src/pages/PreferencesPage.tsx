@@ -899,20 +899,16 @@ export function PreferencesPage({
   const envelopeJson = syncEnvelope ? JSON.stringify(syncEnvelope, null, 2) : null;
 
   return (
-    <div className="space-y-6">
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-4"
-        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-      >
+    <div className="space-y-4">
+      <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <h1 className="text-[16px] font-semibold tracking-tight">偏好设置</h1>
           <span
             className="px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums"
             style={{
-              backgroundColor: 'var(--accent-tonal-bg)',
-              boxShadow: 'var(--border-specular)',
-              border: '1px solid var(--border-hairline)',
-              color: 'var(--accent-tonal-text)',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--surface-card-border)',
+              color: 'var(--text-secondary)',
             }}
           >
             v{APP_VERSION}
@@ -937,7 +933,7 @@ export function PreferencesPage({
       <ActionNotice text={notice?.text ?? null} kind={notice?.kind} onClose={clearNotice} />
 
       {/* 1. 外观 */}
-      <section className="space-y-1">
+      <section className="surface-card p-5 space-y-1">
         <div
           className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
           style={{
@@ -1194,7 +1190,7 @@ export function PreferencesPage({
       </section>
 
       {/* 2. 桌面与悬浮窗 */}
-      <section className="space-y-1">
+      <section className="surface-card p-5 space-y-1">
         <div
           className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
           style={{
@@ -1335,7 +1331,7 @@ export function PreferencesPage({
       </section>
 
       {/* 3. 货币与定价 */}
-      <section className="space-y-1">
+      <section className="surface-card p-5 space-y-1">
         <div
           className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
           style={{
@@ -1469,7 +1465,7 @@ export function PreferencesPage({
       </section>
 
       {/* 4. 系统与更新 */}
-      <section className="space-y-1">
+      <section className="surface-card p-5 space-y-1">
         <div
           className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
           style={{
@@ -1608,7 +1604,7 @@ export function PreferencesPage({
       </section>
 
       {/* 5. 云端同步 */}
-      <section className="space-y-4 pb-6">
+      <section className="surface-card p-5 space-y-4">
         <div
           className="flex flex-wrap items-center justify-between gap-3 pb-2"
           style={{ borderBottom: '1px solid var(--border-subtle)' }}

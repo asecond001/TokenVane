@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
+import { ActionMenu } from '../components/ActionMenu';
 import { ShareReceiptDialog } from '../components/ShareReceiptDialog';
 import { ActionNotice } from '../components/ActionNotice';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -403,20 +404,17 @@ export function MonthlyPage() {
   );
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-4">
       {/* Header + Month Picker + Export */}
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-5"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+      <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-[16px] font-semibold tracking-tight">统计</h1>
           <span
             data-testid="stats-date-span"
             className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
             style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--surface-card-border)',
               color: 'var(--text-secondary)',
             }}
           >
@@ -433,7 +431,8 @@ export function MonthlyPage() {
             disabled={!data}
             className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
             style={{
-              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
           >
@@ -441,30 +440,22 @@ export function MonthlyPage() {
             分享账单
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleExport('csv')}
-            className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg cursor-pointer"
-            style={{
-              border: '1px solid var(--border-hairline)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出 CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExport('json')}
-            className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg cursor-pointer"
-            style={{
-              border: '1px solid var(--border-hairline)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出 JSON
-          </button>
+          <ActionMenu
+            label="导出"
+            icon={<Download className="w-3.5 h-3.5" />}
+            items={[
+              {
+                id: 'export-csv',
+                label: '导出 CSV',
+                onSelect: () => void handleExport('csv'),
+              },
+              {
+                id: 'export-json',
+                label: '导出 JSON',
+                onSelect: () => void handleExport('json'),
+              },
+            ]}
+          />
         </div>
       </section>
 
@@ -479,12 +470,9 @@ export function MonthlyPage() {
         />
       )}
 
-      {/* Objective Top 4-Metric Strip (Zero-Assumption: No Subscription Fee / ROI Prominence Here) */}
-      <section
-        className="grid grid-cols-2 lg:grid-cols-4 gap-y-4 pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
-        <div className="lg:pr-5">
+      {/* Top 4 Equal-Width White KPI Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             API 等效价值 ({currency})
           </div>
@@ -503,10 +491,7 @@ export function MonthlyPage() {
           </div>
         </div>
 
-        <div
-          className="lg:px-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             总 Token
           </div>
@@ -522,16 +507,13 @@ export function MonthlyPage() {
           </div>
         </div>
 
-        <div
-          className="lg:px-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             缓存节省金额 ({currency})
           </div>
           <div
             className="mt-1.5 text-[24px] font-semibold tracking-tight tabular-nums"
-            style={{ color: 'var(--accent-emerald)' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {isLoading && !data ? (
               '…'
@@ -542,15 +524,12 @@ export function MonthlyPage() {
               />
             )}
           </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          <div className="mt-1 text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
             缓存减免比例 {cacheSaveRatio.toFixed(1)}%
           </div>
         </div>
 
-        <div
-          className="lg:pl-5"
-          style={{ borderLeft: '1px solid var(--border-hairline)' }}
-        >
+        <div className="surface-card px-5 py-4">
           <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
             有效请求数
           </div>
@@ -571,10 +550,7 @@ export function MonthlyPage() {
       </section>
 
       {/* Monthly Cost Composition: Provider & Top 5 Models */}
-      <section
-        className="pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+      <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[13.5px] font-semibold">账单构成</h2>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -677,10 +653,7 @@ export function MonthlyPage() {
       </section>
 
       {/* 365-Day Calendar Activity Heatmap */}
-      <section
-        className="pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+      <section className="surface-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-3">
             <h2 className="text-[13.5px] font-semibold">365 天活跃度热力图</h2>
@@ -722,7 +695,7 @@ export function MonthlyPage() {
       </section>
 
       {/* Daily Ledger TanStack Table */}
-      <section>
+      <section className="surface-card p-5">
         <h2 className="text-[13.5px] font-semibold mb-3">按日账单明细</h2>
         {(data?.daily_ledger.length ?? 0) === 0 ? (
           <div className="py-10 text-center text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -791,10 +764,7 @@ export function MonthlyPage() {
 
       {/* Secondary Collapsible Subscription ROI Reference (Only When User Configured Monthly Fee > 0) */}
       {hasUserSubscriptionFee && (
-        <section
-          className="pt-5"
-          style={{ borderTop: '1px solid var(--border-hairline)' }}
-        >
+        <section className="surface-card p-5">
           <button
             type="button"
             onClick={() => setRoiExpanded((prev) => !prev)}

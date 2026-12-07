@@ -409,7 +409,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
       colHelper.accessor('avg_output_tps', {
         header: '平均速率',
         cell: (info) => (
-          <span className="tabular-nums" style={{ color: 'var(--accent-sky)' }}>
+          <span className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
             {info.getValue() > 0 ? formatTps(info.getValue()) : '—'}
           </span>
         ),
@@ -522,7 +522,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             type: 'bar',
             stack: 'cost-eff',
             barMaxWidth: 16,
-            itemStyle: { color: 'var(--accent-primary)' },
+            itemStyle: { color: '#5B7C99' },
             data: ordered.map((r) => r.estimated_cost_micro_usd),
           },
           {
@@ -531,7 +531,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             type: 'bar',
             stack: 'cost-eff',
             barMaxWidth: 16,
-            itemStyle: { color: 'var(--accent-emerald)' },
+            itemStyle: { color: '#5C8D76' },
             data: ordered.map((r) => r.cache_saved_micro_usd),
           },
         ],
@@ -682,11 +682,8 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
   }, [data, catalogSearch, catalogProvider]);
 
   return (
-    <div className="relative space-y-6">
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-5"
-        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-      >
+    <div className="relative space-y-4">
+      <section className="surface-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2.5">
           {!embedded && (
             <h1 className="text-[16px] font-semibold tracking-tight">模型开销统计</h1>
@@ -793,8 +790,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
           {topEfficiencyModels.length > 0 && (
             <section
               data-testid="models-efficiency-chart"
-              className="pb-5"
-              style={{ borderBottom: '1px solid var(--border-hairline)' }}
+              className="surface-card p-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
                 <div className="flex items-center gap-2">
@@ -840,7 +836,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
           )}
 
           {/* Sortable High-Density Model Table */}
-          <section>
+          <section className="surface-card p-5">
             {isLoading ? (
               <div className="py-12 text-center" style={{ color: 'var(--text-muted)' }}>
                 加载模型用量数据…
@@ -911,7 +907,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
           </section>
         </>
       ) : (
-        <section className="space-y-4">
+        <section className="surface-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="relative">

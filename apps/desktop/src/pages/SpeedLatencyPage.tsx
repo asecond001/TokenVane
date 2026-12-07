@@ -265,7 +265,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
             barGap: '28%',
             universalTransition: true,
             itemStyle: {
-              color: '#0ea5e9',
+              color: '#5B7C99',
               borderRadius: [0, 3, 3, 0],
             },
             data: chartItems.map((item) => Math.round(item.avgTtftMs ?? 0)),
@@ -277,7 +277,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
             barWidth: 7,
             universalTransition: true,
             itemStyle: {
-              color: '#f59e0b',
+              color: '#C48B5C',
               borderRadius: [0, 3, 3, 0],
             },
             data: chartItems.map((item) => Math.round(item.avgDurationMs)),
@@ -496,12 +496,9 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
       : Math.max(220, chartItems.length * 42 + 60);
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-4">
       {!embedded && (
-        <section
-          className="flex flex-wrap items-center justify-between gap-3 pb-5"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
-        >
+        <section className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[16px] font-semibold tracking-tight">速度监测</h1>
           </div>
@@ -519,9 +516,9 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
         </div>
       ) : (
         <>
-          {/* Module 0: 4-Metric Global Speed & Latency Summary Strip */}
-          <section className="surface-tonal-band px-5 py-4 grid grid-cols-2 lg:grid-cols-4 gap-y-3">
-            <div className="lg:pr-5">
+          {/* Module 0: 4 Equal-Width White Summary Cards */}
+          <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="surface-card px-5 py-4">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 全局加权均值
               </div>
@@ -533,13 +530,13 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
               </div>
             </div>
 
-            <div className="lg:px-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
+            <div className="surface-card px-5 py-4">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 最快模型 P95
               </div>
               <div
                 className="mt-1 text-[22px] font-semibold tracking-tight tabular-nums"
-                style={{ color: 'var(--accent-sky)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {summaryStats.fastestModel
                   ? formatTps(summaryStats.fastestModel.p95_tps)
@@ -554,7 +551,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
               </div>
             </div>
 
-            <div className="lg:px-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
+            <div className="surface-card px-5 py-4">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 全局平均首字延迟
               </div>
@@ -569,7 +566,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
               </div>
             </div>
 
-            <div className="lg:pl-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
+            <div className="surface-card px-5 py-4">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 有效测速样本
               </div>
@@ -586,10 +583,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           </section>
 
           {/* Module 1: Provider Speed & Latency Overview Strip */}
-          <section
-            className="pb-6"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
-          >
+          <section className="surface-card p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <h2 className="text-[13.5px] font-semibold">模型提供商维度速度与延迟总览</h2>
@@ -662,10 +656,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           </section>
 
           {/* Module 2: Model × Provider Grouped Speed Comparison Chart */}
-          <section
-            className="pb-6"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
-          >
+          <section className="surface-card p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div>
                 <h2 className="text-[13.5px] font-semibold">模型 × 模型提供商速率对比</h2>
@@ -761,7 +752,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           </section>
 
           {/* Module 3: Model × Provider High-Density Sortable Table */}
-          <section>
+          <section className="surface-card p-5">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-[13.5px] font-semibold">模型 × 模型提供商速度与耗时明细表</h2>
               <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>

@@ -730,7 +730,7 @@ describe('v0.3.0 Analytics Differentiation, Sync Pairing QR, TZ & UX Fixes', () 
 
     // Switch metric to 缓存命中率 -> keeps 柱状 / 折线 switcher visible, grouped (unstacked) bars, and switches cleanly back to line
     fireEvent.click(screen.getByRole('button', { name: '缓存命中率' }));
-    expect(screen.getByRole('button', { name: '按 Token 类型' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: '按 Token 类型' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '折线' })).toHaveAttribute('data-active', 'true');
     fireEvent.click(screen.getByRole('button', { name: '柱状' }));
 

@@ -56,7 +56,7 @@ export function Sidebar({ traySummary, hasBackdrop = false }: SidebarProps) {
         <Icon
           className="w-4 h-4 shrink-0"
           style={{
-            color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+            color: active ? 'var(--accent-tonal-text)' : 'var(--text-muted)',
           }}
         />
         <span>{item.label}</span>
@@ -97,7 +97,7 @@ export function Sidebar({ traySummary, hasBackdrop = false }: SidebarProps) {
                   onClick={() => setActivePage('preferences')}
                   className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium normal-case tracking-normal cursor-pointer hover:opacity-90 tabular-nums"
                   style={{
-                    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                    backgroundColor: 'rgba(92, 141, 118, 0.14)',
                     color: 'var(--accent-emerald)',
                   }}
                   title={`发现新版本 v${availableUpdate.version}，点击前往偏好设置安装`}

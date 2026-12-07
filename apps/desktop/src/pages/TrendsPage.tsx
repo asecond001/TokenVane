@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
+import { BarChart2, LineChart } from 'lucide-react';
 import { EChartBox } from '../components/EChartBox';
 import { TimeRangeControl } from '../components/TimeRangeControl';
 import { useChartTheme } from '../lib/chartTheme';
@@ -56,7 +57,7 @@ const METRICS: Array<{ id: TrendMetric; label: string }> = [
   { id: 'requests', label: '请求频次' },
 ];
 
-const PALETTE = ['#0ea5e9', '#10b981', '#f59e0b', '#f43f5e', '#a855f7', '#14b8a6', '#6366f1'];
+const PALETTE = ['#5B7C99', '#5C8D76', '#C48B5C', '#8C7A8E', '#6D9297', '#B57D82', '#7E8A97'];
 
 function resolveSeriesColor(dimension: StackDimension, key: string, index: number): string {
   if (dimension === 'provider') {
@@ -295,7 +296,12 @@ export function TrendsPage() {
       showSymbol: false,
       z: 1,
       universalTransition: true,
-      lineStyle: { width: 1.5, type: 'dashed' as const, color: chartTheme.dashedTrendColor, opacity: 0.55 },
+      lineStyle: {
+        width: 1.5,
+        type: 'dashed' as const,
+        color: chartTheme.dashedTrendColor,
+        opacity: chartTheme.isLight ? 0.95 : 0.75,
+      },
       itemStyle: { color: chartTheme.dashedTrendColor },
       data: values,
     };
@@ -442,20 +448,17 @@ export function TrendsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Control Strip */}
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-5"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+    <div className="space-y-4">
+      {/* Layer 1: Page Header with Time Range on Right (Aligned with 统计 / 模型对比) */}
+      <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-[16px] font-semibold tracking-tight">趋势分析</h1>
           {data?.effective_granularity && (
             <span
               className="px-1.5 py-0.5 text-[10.5px] rounded-md tabular-nums"
               style={{
-                backgroundColor: 'var(--bg-hover)',
-                border: '1px solid var(--border-hairline)',
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--surface-card-border)',
                 color: 'var(--text-secondary)',
               }}
             >
@@ -468,8 +471,8 @@ export function TrendsPage() {
             data-testid="trends-date-span"
             className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
             style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--surface-card-border)',
               color: 'var(--text-secondary)',
             }}
           >
@@ -477,17 +480,70 @@ export function TrendsPage() {
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <TimeRangeControl />
+        <TimeRangeControl />
+      </section>
 
-          {/* Metric Switcher */}
-          <div
-            className="seg-group"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
+      {/* Period Summary Strip: 4 Equal-Width White Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="surface-card px-5 py-3.5">
+          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            区间总 Token
+          </div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-[20px] font-semibold tabular-nums">
+              {formatTokens(periodSummary.totalTokens)}
+            </span>
+            {periodSummary.tokensDeltaPct !== null && (
+              <span className="text-[11.5px] tabular-nums" data-testid="trends-tokens-delta">
+                <DeltaCell pct={periodSummary.tokensDeltaPct} />
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="surface-card px-5 py-3.5">
+          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            区间等效费用 ({currency})
+          </div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-[20px] font-semibold tabular-nums">
+              {formatCost(periodSummary.totalCostMicro, currency, usdToCnyRate)}
+            </span>
+            {periodSummary.costDeltaPct !== null && (
+              <span className="text-[11.5px] tabular-nums" data-testid="trends-cost-delta">
+                <DeltaCell pct={periodSummary.costDeltaPct} />
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="surface-card px-5 py-3.5">
+          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            日均 Token / 费用
+          </div>
+          <div className="mt-1 text-[18px] font-semibold tabular-nums">
+            {formatTokens(periodSummary.avgDailyTokens)}{' '}
+            <span className="text-[12.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
+              / {formatCost(periodSummary.avgDailyCostMicro, currency, usdToCnyRate)}
+            </span>
+          </div>
+        </div>
+        <div className="surface-card px-5 py-3.5">
+          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            峰值时段
+          </div>
+          <div className="mt-1 text-[16px] font-semibold tabular-nums truncate">
+            {periodSummary.peakBucketLabel}{' '}
+            <span className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
+              {periodSummary.peakBucketTokens > 0 ? formatTokens(periodSummary.peakBucketTokens) : ''}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Layer 2: Unified Chart Card (Toolbar + Interactive Legend + ECharts) */}
+      <section className="surface-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Core Metric Segmented Switch */}
+          <div className="seg-group">
             {METRICS.map((m) => {
               const active = metric === m.id;
               return (
@@ -508,229 +564,149 @@ export function TrendsPage() {
             })}
           </div>
 
-          {/* Granularity Switcher */}
-          <div
-            className="seg-group"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            {GRANULARITIES.map((g) => {
-              const active = granularity === g.id;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  data-active={active}
-                  onClick={() => setGranularity(g.id)}
-                  className="seg-pill px-2.5 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontWeight: active ? 500 : 400,
-                  }}
-                >
-                  {g.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Stack Dimension Switcher */}
-          <div
-            className="seg-group"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            {DIMENSIONS.map((d) => {
-              const active = dimension === d.id;
-              const disabledForCacheHit = metric === 'cache_hit' && d.id === 'token_type';
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  data-active={active}
-                  disabled={disabledForCacheHit}
-                  onClick={() => handleDimensionChange(d.id)}
-                  className="seg-pill px-2.5 py-1 text-[11.5px] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontWeight: active ? 500 : 400,
-                  }}
-                >
-                  {d.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Bar / Line Toggle */}
-          <div
-            className="seg-group"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border-hairline)',
-            }}
-          >
-            {(
-              [
-                { id: 'line', label: '折线' },
-                { id: 'bar', label: '柱状' },
-              ] as const
-            ).map((kind) => {
-              const active = chartStyle === kind.id;
-              return (
-                <button
-                  key={kind.id}
-                  type="button"
-                  data-active={active}
-                  onClick={() => setChartStyle(kind.id)}
-                  className="seg-pill px-2.5 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontWeight: active ? 500 : 400,
-                  }}
-                >
-                  {kind.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {!isAllTime && (
-            <button
-              type="button"
-              aria-pressed={comparePrevious}
-              onClick={() => setComparePrevious((v) => !v)}
-              className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap"
+          {/* Compact Selectors & Icon Toggles */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="时间粒度"
+              value={granularity}
+              onChange={(e) => setGranularity(e.target.value as TrendGranularity)}
+              className="px-2 py-1 text-[11.5px] rounded-lg outline-none cursor-pointer"
               style={{
-                border: '1px solid var(--border-hairline)',
-                backgroundColor: comparePrevious ? 'var(--bg-hover)' : 'transparent',
-                color: comparePrevious ? 'var(--text-primary)' : 'var(--text-secondary)',
+                backgroundColor: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-primary)',
               }}
             >
-              <span
-                aria-hidden="true"
-                className="inline-block w-3.5 border-t border-dashed"
-                style={{ borderColor: comparePrevious ? 'var(--text-primary)' : 'var(--text-muted)' }}
-              />
-              对比上一周期
-            </button>
-          )}
-        </div>
-      </section>
+              {GRANULARITIES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  粒度: {g.label}
+                </option>
+              ))}
+            </select>
 
-      {/* Period Summary Strip */}
-      <section className="surface-tonal-band px-5 py-3.5 grid grid-cols-2 lg:grid-cols-4 gap-y-3">
-        <div className="lg:pr-5">
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            区间总 Token
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[20px] font-semibold tabular-nums">
-              {formatTokens(periodSummary.totalTokens)}
-            </span>
-            {periodSummary.tokensDeltaPct !== null && (
-              <span className="text-[11.5px] tabular-nums" data-testid="trends-tokens-delta">
-                <DeltaCell pct={periodSummary.tokensDeltaPct} />
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="lg:px-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            区间等效费用 ({currency})
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[20px] font-semibold tabular-nums">
-              {formatCost(periodSummary.totalCostMicro, currency, usdToCnyRate)}
-            </span>
-            {periodSummary.costDeltaPct !== null && (
-              <span className="text-[11.5px] tabular-nums" data-testid="trends-cost-delta">
-                <DeltaCell pct={periodSummary.costDeltaPct} />
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="lg:px-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            日均 Token / 费用
-          </div>
-          <div className="mt-1 text-[18px] font-semibold tabular-nums">
-            {formatTokens(periodSummary.avgDailyTokens)}{' '}
-            <span className="text-[12.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
-              / {formatCost(periodSummary.avgDailyCostMicro, currency, usdToCnyRate)}
-            </span>
-          </div>
-        </div>
-        <div className="lg:pl-5" style={{ borderLeft: '1px solid var(--border-hairline)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            峰值时段
-          </div>
-          <div className="mt-1 text-[16px] font-semibold tabular-nums truncate">
-            {periodSummary.peakBucketLabel}{' '}
-            <span className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-              {periodSummary.peakBucketTokens > 0 ? formatTokens(periodSummary.peakBucketTokens) : ''}
-            </span>
-          </div>
-        </div>
-      </section>
+            <select
+              aria-label="分组维度"
+              value={dimension}
+              onChange={(e) => handleDimensionChange(e.target.value as StackDimension)}
+              className="px-2 py-1 text-[11.5px] rounded-lg outline-none cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {DIMENSIONS.map((d) => (
+                <option
+                  key={d.id}
+                  value={d.id}
+                  disabled={metric === 'cache_hit' && d.id === 'token_type'}
+                >
+                  {d.label}
+                </option>
+              ))}
+            </select>
 
-      {/* Interactive Legend Bar */}
-      {nonZeroSeries.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setFocusedKey(null)}
-            className="btn-interactive px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer"
-            style={{
-              backgroundColor: activeFocusedKey === null ? 'var(--bg-hover)' : 'transparent',
-              border: '1px solid var(--border-hairline)',
-              color: activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-secondary)',
-            }}
-          >
-            显示全部
-          </button>
-          {nonZeroSeries.map((s, idx) => {
-            const active = activeFocusedKey === s.key;
-            const color =
-              seriesColorMap.get(s.key) ?? resolveSeriesColor(dimension, s.key, idx);
-            return (
+            <div className="seg-group" aria-label="图表样式">
+              {(
+                [
+                  { id: 'line', label: '折线', Icon: LineChart },
+                  { id: 'bar', label: '柱状', Icon: BarChart2 },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = chartStyle === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-label={label}
+                    title={label}
+                    data-active={active}
+                    onClick={() => setChartStyle(id)}
+                    className="seg-pill inline-flex items-center gap-1 px-2 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
+                    style={{
+                      color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
+                      fontWeight: active ? 500 : 400,
+                    }}
+                  >
+                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isAllTime && (
               <button
-                key={s.key}
                 type="button"
-                onClick={() => setFocusedKey(active ? null : s.key)}
-                className="btn-interactive inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer tabular-nums"
+                aria-pressed={comparePrevious}
+                onClick={() => setComparePrevious((v) => !v)}
+                className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap"
                 style={{
-                  backgroundColor: active ? 'var(--bg-hover)' : 'transparent',
-                  border: '1px solid var(--border-hairline)',
-                  color:
-                    active || activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-muted)',
+                  border: '1px solid var(--border-subtle)',
+                  backgroundColor: comparePrevious ? 'var(--bg-hover)' : 'transparent',
+                  color: comparePrevious ? 'var(--text-primary)' : 'var(--text-secondary)',
                 }}
               >
                 <span
-                  className="inline-block w-2 h-2 rounded-full"
-                  style={{ backgroundColor: color }}
+                  aria-hidden="true"
+                  className="inline-block w-3.5 border-t border-dashed"
+                  style={{ borderColor: comparePrevious ? 'var(--text-primary)' : 'var(--text-muted)' }}
                 />
-                <span>{s.label}</span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {metric === 'cost'
-                    ? formatCost(s.total_cost_micro_usd, currency, usdToCnyRate)
-                    : formatTokens(s.total_tokens)}
-                </span>
+                对比上一周期
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
-      )}
 
-      {/* Full-Width Chart */}
-      <section
-        className="pb-6"
-        style={{ borderBottom: '1px solid var(--border-hairline)' }}
-      >
+        {/* Interactive Legend Bar */}
+        {nonZeroSeries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFocusedKey(null)}
+              className="btn-interactive px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer"
+              style={{
+                backgroundColor: activeFocusedKey === null ? 'var(--bg-hover)' : 'transparent',
+                border: '1px solid var(--border-hairline)',
+                color: activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              显示全部
+            </button>
+            {nonZeroSeries.map((s, idx) => {
+              const active = activeFocusedKey === s.key;
+              const color =
+                seriesColorMap.get(s.key) ?? resolveSeriesColor(dimension, s.key, idx);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setFocusedKey(active ? null : s.key)}
+                  className="btn-interactive inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer tabular-nums"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-hover)' : 'transparent',
+                    border: '1px solid var(--border-hairline)',
+                    color:
+                      active || activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  <span
+                    className="inline-block w-2 h-2 rounded-full"
+                    style={{ backgroundColor: color }}
+                  />
+                  <span>{s.label}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {metric === 'cost'
+                      ? formatCost(s.total_cost_micro_usd, currency, usdToCnyRate)
+                      : formatTokens(s.total_tokens)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Full-Width Chart */}
         {isLoading && !data ? (
           <div className="h-[280px] flex items-center justify-center" style={{ color: 'var(--text-muted)' }}>
             加载趋势数据…
@@ -740,12 +716,12 @@ export function TrendsPage() {
             当前区间等待事件数据
           </div>
         ) : (
-          <EChartBox option={chartOption} height={290} />
+          <EChartBox option={chartOption} height={300} />
         )}
       </section>
 
       {/* Period Delta / Summary Table */}
-      <section>
+      <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[13.5px] font-semibold">
             {isAllTime ? '全周期累计分布汇总' : '区间增量变化对比'}

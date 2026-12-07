@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipc } from '../lib/ipc';
 import { MonthlyPage } from '../pages/MonthlyPage';
@@ -10,7 +10,7 @@ import {
   resetWorkspaceState,
 } from './testUtils';
 
-describe('MonthlyPage ROI reference visibility', () => {
+describe('MonthlyPage ROI reference visibility and export menu', () => {
   beforeEach(() => {
     resetWorkspaceState();
   });
@@ -18,6 +18,52 @@ describe('MonthlyPage ROI reference visibility', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it('merges CSV and JSON export into an accessible dropdown menu', async () => {
+    vi.spyOn(ipc, 'getMonthly').mockResolvedValue(makeMonthlyReport());
+    const exportSpy = vi
+      .spyOn(ipc, 'exportMonthlyReport')
+      .mockResolvedValue({ path: 'report.csv', content: 'date,tokens\n', bytes: 12 });
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-report');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      renderWithQuery(<MonthlyPage />);
+
+      const trigger = await screen.findByRole('button', { name: '导出' });
+      expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+      const csvItem = screen.getByRole('menuitem', { name: '导出 CSV' });
+      const jsonItem = screen.getByRole('menuitem', { name: '导出 JSON' });
+      expect(csvItem).toBeVisible();
+      expect(jsonItem).toBeVisible();
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole('menuitem', { name: '导出 CSV' }));
+
+      await waitFor(() => {
+        expect(exportSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ year: expect.any(Number) }),
+          'csv',
+          null
+        );
+      });
+      expect(await screen.findByText(/已生成 tokenvane-.*12 bytes/)).toBeInTheDocument();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 
   it('completely hides subscription fee and ROI section when monthly fee is 0', async () => {

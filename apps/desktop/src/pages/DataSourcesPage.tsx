@@ -429,12 +429,9 @@ export function DataSourcesPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header & Compliance Declaration Strip */}
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-5"
-        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-      >
+      <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4" style={{ color: 'var(--accent-emerald)' }} />
           <h1 className="text-[16px] font-semibold tracking-tight">
@@ -463,15 +460,15 @@ export function DataSourcesPage() {
       <ActionNotice text={errorMsg} kind="error" onClose={clearErrorMsg} />
 
       {/* Section 1: Provider Data Sources */}
-      <section className="space-y-2">
+      <section className="space-y-3">
         <h2
-          className="text-[11px] font-semibold uppercase tracking-wider"
+          className="text-[11px] font-semibold uppercase tracking-wider px-0.5"
           style={{ color: 'var(--text-muted)' }}
         >
           采集适配器
         </h2>
 
-        <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="space-y-3">
           {providers.map((cfg) => {
             const supportsOrgUsageApi =
               cfg.provider_id === 'claude_code' || cfg.provider_id === 'codex';
@@ -484,8 +481,7 @@ export function DataSourcesPage() {
             return (
               <div
                 key={cfg.provider_id}
-                className="py-5 space-y-3.5"
-                style={{ borderBottom: '1px solid var(--border-subtle)' }}
+                className="surface-card p-5 space-y-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -949,10 +945,7 @@ export function DataSourcesPage() {
       </section>
 
       {/* Section 2: Loopback-Only OTLP Receiver */}
-      <section
-        className="py-5 space-y-3"
-        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-      >
+      <section className="surface-card p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -1052,10 +1045,7 @@ export function DataSourcesPage() {
       </section>
 
       {/* Section 3: Custom Compatible & Declarative JSONL Rules */}
-      <section
-        className="pt-5 space-y-4"
-        style={{ borderTop: '1px solid var(--border-subtle)' }}
-      >
+      <section className="surface-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2
@@ -1461,7 +1451,7 @@ export function DataSourcesPage() {
       </section>
 
       {/* Section 4: Ingestion Cursors High-Density Table */}
-      <section className="space-y-3 pb-4">
+      <section className="surface-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-[13px] font-semibold">读取游标</h2>

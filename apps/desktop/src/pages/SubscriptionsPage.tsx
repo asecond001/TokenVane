@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink, Info, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, ExternalLink, Info, Pause, Pencil, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import {
   formatCost,
@@ -811,12 +811,9 @@ export function SubscriptionsPage() {
     hasAnyQuotaSection || paygAccounts.length > 0 || remoteDeviceGroups.length > 0;
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-4">
       {/* Header */}
-      <section
-        className="flex flex-wrap items-center justify-between gap-4 pb-5"
-        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-      >
+      <section className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-[16px] font-semibold tracking-tight">用量</h1>
 
         <button
@@ -840,58 +837,64 @@ export function SubscriptionsPage() {
           加载中…
         </div>
       ) : !hasAnyContent ? (
-        <div className="surface-tonal-band py-6 px-5 flex items-center gap-2.5 text-[13px]">
-          <Info className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+        <div className="surface-card py-6 px-5 flex items-center gap-2.5 text-[13px]">
+          <Info className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} />
           <span>添加账户以同步配额与余额</span>
         </div>
       ) : (
         <>
-          {/* Compact Account Hub Summary Strip */}
-          <section className="surface-tonal-band px-4 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] tabular-nums">
-            <div>
+          {/* Compact Account Hub Summary Strip: 4 Equal-Width White Cards */}
+          <section className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 text-[12px] tabular-nums">
+            <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 配额监测窗口
               </div>
-              <div className="mt-0.5 text-[16px] font-semibold">
+              <div className="mt-0.5 text-[17px] font-semibold">
                 {quotaAccounts.reduce((acc, s) => acc + s.windows.length, 0) +
                   unboundObservedGroups.reduce((acc, g) => acc + g.windows.length, 0)}
               </div>
             </div>
-            <div style={{ borderLeft: '1px solid var(--border-hairline)', paddingLeft: '1rem' }}>
+            <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 按量余额账户
               </div>
-              <div className="mt-0.5 text-[16px] font-semibold">{paygAccounts.length}</div>
+              <div className="mt-0.5 text-[17px] font-semibold">{paygAccounts.length}</div>
             </div>
-            <div style={{ borderLeft: '1px solid var(--border-hairline)', paddingLeft: '1rem' }}>
+            <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 同步设备
               </div>
-              <div className="mt-0.5 text-[16px] font-semibold">{remoteDeviceGroups.length}</div>
+              <div className="mt-0.5 text-[17px] font-semibold">{remoteDeviceGroups.length}</div>
             </div>
-            <div style={{ borderLeft: '1px solid var(--border-hairline)', paddingLeft: '1rem' }}>
+            <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 最高占用
               </div>
-              <div
-                className="mt-0.5 text-[16px] font-semibold"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                {(() => {
-                  const pcts = [
-                    ...quotaAccounts.flatMap((s) => s.windows.map((w) => w.used_percent)),
-                    ...unboundObservedGroups.flatMap((g) => g.windows.map((o) => o.used_percent)),
-                  ].filter((v) => Number.isFinite(v));
-                  return pcts.length > 0 ? `${Math.max(...pcts).toFixed(1)}%` : '—';
-                })()}
-              </div>
+              {(() => {
+                const pcts = [
+                  ...quotaAccounts.flatMap((s) => s.windows.map((w) => w.used_percent)),
+                  ...unboundObservedGroups.flatMap((g) => g.windows.map((o) => o.used_percent)),
+                ].filter((v) => Number.isFinite(v));
+                const maxPct = pcts.length > 0 ? Math.max(...pcts) : null;
+                const peakColor =
+                  maxPct !== null && maxPct >= 95
+                    ? 'var(--accent-rose)'
+                    : maxPct !== null && maxPct >= 80
+                      ? 'var(--accent-amber)'
+                      : 'var(--text-primary)';
+                return (
+                  <div className="mt-0.5 text-[17px] font-semibold" style={{ color: peakColor }}>
+                    {maxPct !== null ? `${maxPct.toFixed(1)}%` : '—'}
+                  </div>
+                );
+              })()}
             </div>
           </section>
 
           {/* Section 1: Authoritative Quota Windows (CLI / Official API / Official Log Snapshot) */}
           {hasAnyQuotaSection && (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
+            <section className="space-y-3">
+              <div className="flex items-center justify-between px-0.5">
                 <h2
                   className="text-[11px] font-semibold uppercase tracking-wider"
                   style={{ color: 'var(--text-muted)' }}
@@ -903,10 +906,10 @@ export function SubscriptionsPage() {
                 </span>
               </div>
 
-              <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="space-y-3">
                 {quotaAccounts.map((status) => {
                   const { plan, windows } = status;
-                                    const autoBadge = autoSourceBadge(plan.auto_source);
+                  const autoBadge = autoSourceBadge(plan.auto_source);
                   const tierOptions = templatesByProvider.get(plan.provider_id.toLowerCase()) ?? [];
                   const selectedTier = tierOptions.find(
                     (tpl) =>
@@ -917,95 +920,98 @@ export function SubscriptionsPage() {
                   return (
                     <div
                       key={plan.plan_id}
-                      className="row-interactive py-5 px-4 grid grid-cols-12 gap-5 items-center"
+                      className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                       style={{
-                        borderBottom: '1px solid var(--border-hairline)',
-                        opacity: plan.enabled ? 1 : 0.58,
+                        opacity: plan.enabled ? 1 : 0.62,
                       }}
                     >
-                      {/* Left Column: Provider + Identity */}
-                      <div className="col-span-12 lg:col-span-3 space-y-1.5">
+                      {/* Left Column: Provider + Account Tier */}
+                      <div className="col-span-12 lg:col-span-3 space-y-2">
                         <div className="flex items-center gap-2">
                           <span
                             className="inline-block w-2 h-2 rounded-full shrink-0"
                             style={{ backgroundColor: providerAccentColor(plan.provider_id) }}
                           />
                           <span
-                            className="text-[11px] uppercase tracking-wider"
+                            className="text-[11px] font-medium uppercase tracking-wider"
                             style={{ color: 'var(--text-muted)' }}
                           >
                             {providerDisplayName(plan.provider_id)}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[14px] font-semibold">{plan.plan_name}</span>
-                          {autoBadge && (
+                          <span className="text-[14.5px] font-semibold">{plan.plan_name}</span>
+                          {!plan.enabled && (
                             <span
                               className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
                               style={{
-                                backgroundColor: 'var(--bg-elevated)',
-                                border: '1px solid var(--border-hairline)',
-                                color: autoBadge.color,
+                                backgroundColor: 'var(--bg-hover)',
+                                color: 'var(--text-muted)',
                               }}
                             >
-                              {autoBadge.label}
+                              已停用
                             </span>
                           )}
                         </div>
+                        {autoBadge && (
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {autoBadge.label}
+                          </div>
+                        )}
                         <div
-                          className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums"
+                          className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums pt-0.5"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <span>
                             {resolveSubscriptionTierLabel(plan, currency, usdToCnyRate, true)}
                           </span>
                           <select
-                              aria-label={`${plan.plan_name} 订阅档位`}
-                              value={
-                                customFeeDraft?.planId === plan.plan_id
-                                  ? CUSTOM_TIER_VALUE
-                                  : (selectedTier?.template_id ?? CURRENT_TIER_VALUE)
+                            aria-label={`${plan.plan_name} 订阅档位`}
+                            value={
+                              customFeeDraft?.planId === plan.plan_id
+                                ? CUSTOM_TIER_VALUE
+                                : (selectedTier?.template_id ?? CURRENT_TIER_VALUE)
+                            }
+                            disabled={applyTierMutation.isPending || applyCustomFeeMutation.isPending}
+                            onChange={(e) => {
+                              if (e.target.value === CUSTOM_TIER_VALUE) {
+                                setCustomFeeDraft({
+                                  planId: plan.plan_id,
+                                  value: String(plan.monthly_fee_micro_usd / 1_000_000),
+                                });
+                                return;
                               }
-                              disabled={applyTierMutation.isPending || applyCustomFeeMutation.isPending}
-                              onChange={(e) => {
-                                if (e.target.value === CUSTOM_TIER_VALUE) {
-                                  setCustomFeeDraft({
-                                    planId: plan.plan_id,
-                                    value: String(plan.monthly_fee_micro_usd / 1_000_000),
-                                  });
-                                  return;
-                                }
-                                setCustomFeeDraft(null);
-                                const tpl = tierOptions.find(
-                                  (t) => t.template_id === e.target.value
-                                );
-                                if (tpl) {
-                                  applyTierMutation.mutate({ status, tpl });
-                                }
-                              }}
-                              className="px-1.5 py-0.5 text-[11px] rounded-lg outline-none cursor-pointer tabular-nums disabled:opacity-50"
-                              style={{
-                                backgroundColor: 'var(--bg-input)',
-                                border: '1px solid var(--border-subtle)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              {!selectedTier && (
-                                <option value={CURRENT_TIER_VALUE} disabled>
-                                  {plan.monthly_fee_micro_usd > 0
-                                    ? `${plan.plan_name} · ${formatCost(plan.monthly_fee_micro_usd, currency, usdToCnyRate)}`
-                                    : plan.plan_name}
-                                </option>
-                              )}
-                              {tierOptions.map((tpl) => (
-                                <option key={tpl.template_id} value={tpl.template_id}>
-                                  {tpl.monthly_fee_micro_usd > 0
-                                    ? `${tpl.plan_name} · ${formatCost(tpl.monthly_fee_micro_usd, currency, usdToCnyRate)}`
-                                    : tpl.plan_name}
-                                </option>
-                              ))}
-                              <option value={CUSTOM_TIER_VALUE}>自定义月费…</option>
-                            </select>
+                              setCustomFeeDraft(null);
+                              const tpl = tierOptions.find(
+                                (t) => t.template_id === e.target.value
+                              );
+                              if (tpl) {
+                                applyTierMutation.mutate({ status, tpl });
+                              }
+                            }}
+                            className="px-1.5 py-0.5 text-[11px] rounded-lg outline-none cursor-pointer tabular-nums disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--bg-input)',
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            {!selectedTier && (
+                              <option value={CURRENT_TIER_VALUE} disabled>
+                                {plan.monthly_fee_micro_usd > 0
+                                  ? `${plan.plan_name} · ${formatCost(plan.monthly_fee_micro_usd, currency, usdToCnyRate)}`
+                                  : plan.plan_name}
+                              </option>
+                            )}
+                            {tierOptions.map((tpl) => (
+                              <option key={tpl.template_id} value={tpl.template_id}>
+                                {tpl.monthly_fee_micro_usd > 0
+                                  ? `${tpl.plan_name} · ${formatCost(tpl.monthly_fee_micro_usd, currency, usdToCnyRate)}`
+                                  : tpl.plan_name}
+                              </option>
+                            ))}
+                            <option value={CUSTOM_TIER_VALUE}>自定义月费…</option>
+                          </select>
                           {customFeeDraft?.planId === plan.plan_id && (
                             <label className="inline-flex items-center gap-1">
                               <span>USD</span>
@@ -1033,23 +1039,11 @@ export function SubscriptionsPage() {
                               />
                             </label>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => toggleQuotaMutation.mutate(status)}
-                            disabled={toggleQuotaMutation.isPending}
-                            className="btn-interactive bg-[var(--bg-elevated)] px-2 py-0.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50"
-                            style={{
-                              border: '1px solid var(--border-hairline)',
-                              color: plan.enabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
-                            }}
-                          >
-                            {plan.enabled ? '已启用' : '已停用'}
-                          </button>
                         </div>
                       </div>
 
-                      {/* Center Column: Official Windows + Factual Spend Summary */}
-                      <div className="col-span-12 lg:col-span-6 space-y-3">
+                      {/* Middle Column: Quota Bars with Inline Top-Right Reset Countdown */}
+                      <div className="col-span-12 lg:col-span-7 space-y-3">
                         {windows.map((w) => {
                           const isPercentOnlyWindow =
                             w.source === 'official_cli' ||
@@ -1063,30 +1057,46 @@ export function SubscriptionsPage() {
                               ? formatCost(w.limit_value, currency, usdToCnyRate)
                               : formatTokens(w.limit_value);
                           const srcBadge = windowSourceBadge(w.source);
+                          const hasReset = w.resets_at_ms !== null || w.resets_in_seconds > 0;
                           return (
-                            <div key={w.window_id} className="space-y-1">
-                              <div className="flex items-center justify-between gap-2 text-[12px] tabular-nums">
-                                <div className="flex items-center gap-2 min-w-0">
+                            <div key={w.window_id} className="space-y-1.5">
+                              <div className="flex flex-wrap items-baseline justify-between gap-2 text-[12px] tabular-nums">
+                                <div className="flex items-baseline gap-2 min-w-0">
                                   <span className="font-medium truncate" title={w.label}>{w.label}</span>
                                   <span
-                                    className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
-                                    style={{
-                                      backgroundColor: 'var(--bg-elevated)',
-                                      border: '1px solid var(--border-hairline)',
-                                      color: srcBadge.color,
-                                    }}
+                                    className="text-[10.5px] shrink-0"
+                                    style={{ color: 'var(--text-muted)' }}
                                   >
                                     {srcBadge.label}
                                   </span>
                                 </div>
-                                <div className="shrink-0">
+                                <div className="flex items-center gap-1.5 shrink-0">
                                   {!isPercentOnlyWindow && (
-                                    <span className="mr-2" style={{ color: 'var(--text-secondary)' }}>
+                                    <span className="mr-1" style={{ color: 'var(--text-secondary)' }}>
                                       {usedStr} / {limitStr}
                                     </span>
                                   )}
                                   <span className="font-semibold">
                                     已用 {w.used_percent.toFixed(1)}%
+                                  </span>
+                                  <span style={{ color: 'var(--text-muted)' }}>·</span>
+                                  <span
+                                    data-testid="quota-reset-line"
+                                    className="text-[11.5px] whitespace-nowrap"
+                                    style={{ color: 'var(--text-muted)' }}
+                                  >
+                                    {hasReset ? (
+                                      <>
+                                        <strong style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                                          {formatCountdown(
+                                            computeLiveResetSeconds(w, plansUpdatedAt, nowMs)
+                                          )}
+                                        </strong>{' '}
+                                        后重置
+                                      </>
+                                    ) : (
+                                      '新周期'
+                                    )}
                                   </span>
                                 </div>
                               </div>
@@ -1117,36 +1127,26 @@ export function SubscriptionsPage() {
                         </div>
                       </div>
 
-                      {/* Right Column: Reset Countdown & Actions */}
-                      <div className="col-span-12 lg:col-span-3 flex items-center justify-between gap-3">
-                        <div className="space-y-1 text-[11.5px] tabular-nums">
-                          {windows.map((w) => {
-                            const hasReset = w.resets_at_ms !== null || w.resets_in_seconds > 0;
-                            return (
-                              <div
-                                key={w.window_id}
-                                data-testid="quota-reset-line"
-                                className="whitespace-nowrap"
-                                style={{ color: 'var(--text-muted)' }}
-                              >
-                                {windows.length > 1 ? `${w.window_id} · ` : ''}
-                                {hasReset ? (
-                                  <>
-                                    <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                                      {formatCountdown(
-                                        computeLiveResetSeconds(w, plansUpdatedAt, nowMs)
-                                      )}
-                                    </strong>{' '}
-                                    后重置
-                                  </>
-                                ) : (
-                                  <span>新周期</span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-
+                      {/* Right Column: Compact Card Actions Only */}
+                      <div className="col-span-12 lg:col-span-2 flex items-start justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleQuotaMutation.mutate(status)}
+                          disabled={toggleQuotaMutation.isPending}
+                          aria-label={plan.enabled ? '暂停监测' : '恢复监测'}
+                          title={plan.enabled ? '暂停监测' : '恢复监测'}
+                          className="btn-interactive bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+                          style={{
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {plan.enabled ? (
+                            <Pause className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                         {renderQuotaRowActions({
                           planId: plan.plan_id,
                           providerId: plan.provider_id,
@@ -1160,8 +1160,7 @@ export function SubscriptionsPage() {
                 {unboundObservedGroups.map((group) => (
                   <div
                     key={group.provider_id}
-                    className="row-interactive py-5 px-4 grid grid-cols-12 gap-5 items-center"
-                    style={{ borderBottom: '1px solid var(--border-hairline)' }}
+                    className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                   >
                     <div className="col-span-12 lg:col-span-3 space-y-1.5">
                       <div className="flex items-center gap-2">
@@ -1169,37 +1168,51 @@ export function SubscriptionsPage() {
                           className="inline-block w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: providerAccentColor(group.provider_id) }}
                         />
-                        <span className="text-[14px] font-semibold">
+                        <span className="text-[14.5px] font-semibold">
                           {providerDisplayName(group.provider_id)}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            border: '1px solid var(--border-hairline)',
-                            color: 'var(--accent-emerald)',
-                          }}
-                        >
-                          {group.windows[0]?.plan_hint
-                            ? `识别档位 · ${group.windows[0].plan_hint}`
-                            : '官方实时限额'}
-                        </span>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {group.windows[0]?.plan_hint
+                          ? `识别档位 · ${group.windows[0].plan_hint}`
+                          : '官方实时限额'}
                       </div>
                     </div>
 
-                    <div className="col-span-12 lg:col-span-6 space-y-3">
+                    <div className="col-span-12 lg:col-span-7 space-y-3">
                       {group.windows.map((obs) => {
                         const pct = Number.isFinite(obs.used_percent)
                           ? Math.max(0, Math.min(100, obs.used_percent))
                           : 0;
                         const label = formatObservedWindowLabel(obs);
+                        const resetSecs =
+                          obs.resets_at_ms !== null
+                            ? Math.max(0, Math.floor((obs.resets_at_ms - nowMs) / 1000))
+                            : null;
                         return (
-                          <div key={`${obs.provider_id}-${obs.window_name}`} className="space-y-1">
-                            <div className="flex items-center justify-between text-[12px] tabular-nums">
+                          <div key={`${obs.provider_id}-${obs.window_name}`} className="space-y-1.5">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2 text-[12px] tabular-nums">
                               <span className="font-medium">{label}</span>
-                              <span className="font-semibold">已用 {pct.toFixed(1)}%</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="font-semibold">已用 {pct.toFixed(1)}%</span>
+                                <span style={{ color: 'var(--text-muted)' }}>·</span>
+                                <span
+                                  data-testid="quota-reset-line"
+                                  className="text-[11.5px] whitespace-nowrap"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  {resetSecs !== null ? (
+                                    <>
+                                      <strong style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                                        {formatCountdown(resetSecs)}
+                                      </strong>{' '}
+                                      后重置
+                                    </>
+                                  ) : (
+                                    '待刷新'
+                                  )}
+                                </span>
+                              </div>
                             </div>
                             <InlineProgressBar percent={pct} heightPx={6} />
                           </div>
@@ -1207,42 +1220,12 @@ export function SubscriptionsPage() {
                       })}
                     </div>
 
-                    <div className="col-span-12 lg:col-span-3 flex items-center justify-between gap-3">
-                    <div className="space-y-1 text-[11.5px] tabular-nums">
-                      {group.windows.map((obs) => {
-                        const resetSecs =
-                          obs.resets_at_ms !== null
-                            ? Math.max(0, Math.floor((obs.resets_at_ms - nowMs) / 1000))
-                            : null;
-                        return (
-                          <div
-                            key={`${obs.provider_id}-${obs.window_name}-reset`}
-                            data-testid="quota-reset-line"
-                            className="whitespace-nowrap"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {group.windows.length > 1
-                              ? `${formatObservedWindowLabel(obs).replace(' 官方限额', '')} · `
-                              : ''}
-                            {resetSecs !== null ? (
-                              <>
-                                <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                                  {formatCountdown(resetSecs)}
-                                </strong>{' '}
-                                后重置
-                              </>
-                            ) : (
-                              '待刷新'
-                            )}
-                          </div>
-                        );
+                    <div className="col-span-12 lg:col-span-2 flex items-start justify-end">
+                      {renderQuotaRowActions({
+                        planId: `auto_${group.provider_id}`,
+                        providerId: group.provider_id,
+                        name: providerDisplayName(group.provider_id),
                       })}
-                    </div>
-                    {renderQuotaRowActions({
-                      planId: `auto_${group.provider_id}`,
-                      providerId: group.provider_id,
-                      name: providerDisplayName(group.provider_id),
-                    })}
                     </div>
                   </div>
                 ))}
@@ -1252,8 +1235,8 @@ export function SubscriptionsPage() {
 
           {/* Section 2: Official Balances, Credits & Pay-As-You-Go Accounts */}
           {paygAccounts.length > 0 && (
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between">
+            <section className="space-y-3">
+              <div className="flex items-center justify-between px-0.5">
                 <h2
                   className="text-[11px] font-semibold uppercase tracking-wider"
                   style={{ color: 'var(--text-muted)' }}
@@ -1265,7 +1248,7 @@ export function SubscriptionsPage() {
                 </span>
               </div>
 
-              <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="space-y-3">
                 {paygAccounts.map((status) => {
                   const acc = status.account;
                   const offBal = status.official_balance;
@@ -1283,10 +1266,9 @@ export function SubscriptionsPage() {
                   return (
                     <div
                       key={acc.account_id}
-                      className="row-interactive py-4 px-4 grid grid-cols-12 gap-5 items-center"
+                      className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                       style={{
-                        borderBottom: '1px solid var(--border-hairline)',
-                        opacity: acc.enabled ? 1 : 0.58,
+                        opacity: acc.enabled ? 1 : 0.62,
                       }}
                     >
                       {/* Left: Provider & Account Identity */}
@@ -1297,51 +1279,37 @@ export function SubscriptionsPage() {
                             style={{ backgroundColor: providerAccentColor(acc.provider_id) }}
                           />
                           <span
-                            className="text-[11px] uppercase tracking-wider"
+                            className="text-[11px] font-medium uppercase tracking-wider"
                             style={{ color: 'var(--text-muted)' }}
                           >
                             {providerDisplayName(acc.provider_id)}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[14px] font-semibold">{acc.account_name}</span>
-                          <span
-                            className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              border: '1px solid var(--border-hairline)',
-                              color: offBal
-                                ? 'var(--accent-emerald)'
-                                : acc.is_auto
-                                  ? 'var(--accent-sky)'
-                                  : 'var(--text-secondary)',
-                            }}
-                          >
-                            {offBal
-                              ? acc.provider_id === 'codex'
-                                ? '本地日志 Credits'
-                                : '官方 API 余额'
-                              : '按量预算追踪'}
-                          </span>
+                          <span className="text-[14.5px] font-semibold">{acc.account_name}</span>
+                          {!acc.enabled && (
+                            <span
+                              className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
+                              style={{
+                                backgroundColor: 'var(--bg-hover)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              已停用
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => togglePaygEnabled(status)}
-                            disabled={saveAccountMutation.isPending}
-                            className="btn-interactive bg-[var(--bg-elevated)] px-2 py-0.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50"
-                            style={{
-                              border: '1px solid var(--border-hairline)',
-                              color: acc.enabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
-                            }}
-                          >
-                            {acc.enabled ? '已启用' : '已停用'}
-                          </button>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {offBal
+                            ? acc.provider_id === 'codex'
+                              ? '本地日志 Credits'
+                              : '官方 API 余额'
+                            : '按量预算追踪'}
                         </div>
                       </div>
 
                       {/* Center: Balance / Credits & Spend */}
-                      <div className="col-span-12 lg:col-span-6 space-y-2.5 tabular-nums">
+                      <div className="col-span-12 lg:col-span-7 space-y-2.5 tabular-nums">
                         {offBal && (
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <div className="flex flex-wrap items-baseline gap-2.5">
@@ -1443,29 +1411,12 @@ export function SubscriptionsPage() {
                         )}
                       </div>
 
-                      {/* Right: Timestamp, Refresh Balance, Edit & Delete */}
-                      <div className="col-span-12 lg:col-span-3 flex items-center justify-between gap-3">
-                        <div className="space-y-1.5 text-[11.5px] tabular-nums">
-                          <div style={{ color: 'var(--text-muted)' }}>
-                            {offBal
-                              ? `快照于 ${formatRelativeTime(offBal.fetched_at_ms)}`
-                              : `更新于 ${formatRelativeTime(acc.updated_at_ms)}`}
-                          </div>
-                          {supportsBalanceRefresh && hasCredentialForProvider(acc.provider_id) && (
-                            <button
-                              type="button"
-                              disabled={refreshPaygBalanceMutation.isPending}
-                              onClick={() => refreshPaygBalanceMutation.mutate(acc.provider_id)}
-                              className="btn-tonal inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50"
-                            >
-                              <RefreshCw
-                                className={`w-3 h-3 ${
-                                  refreshPaygBalanceMutation.isPending ? 'animate-spin' : ''
-                                }`}
-                              />
-                              <span>刷新余额</span>
-                            </button>
-                          )}
+                      {/* Right: Timestamp, Refresh Balance, Pause, Edit & Delete */}
+                      <div className="col-span-12 lg:col-span-2 flex flex-col items-end justify-between gap-2">
+                        <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          {offBal
+                            ? `快照于 ${formatRelativeTime(offBal.fetched_at_ms)}`
+                            : `更新于 ${formatRelativeTime(acc.updated_at_ms)}`}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1498,6 +1449,44 @@ export function SubscriptionsPage() {
                             </div>
                           ) : (
                             <>
+                              {supportsBalanceRefresh && hasCredentialForProvider(acc.provider_id) && (
+                                <button
+                                  type="button"
+                                  disabled={refreshPaygBalanceMutation.isPending}
+                                  onClick={() => refreshPaygBalanceMutation.mutate(acc.provider_id)}
+                                  className="btn-interactive bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+                                  style={{
+                                    border: '1px solid var(--border-subtle)',
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                  title={`刷新 ${acc.account_name} 余额`}
+                                  aria-label={`刷新 ${acc.account_name} 余额`}
+                                >
+                                  <RefreshCw
+                                    className={`w-3.5 h-3.5 ${
+                                      refreshPaygBalanceMutation.isPending ? 'animate-spin' : ''
+                                    }`}
+                                  />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => togglePaygEnabled(status)}
+                                disabled={saveAccountMutation.isPending}
+                                className="btn-interactive bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+                                style={{
+                                  border: '1px solid var(--border-subtle)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                                title={acc.enabled ? '暂停账户' : '启用账户'}
+                                aria-label={acc.enabled ? '暂停账户' : '启用账户'}
+                              >
+                                {acc.enabled ? (
+                                  <Pause className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5" />
+                                )}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openEditAccountDrawer(status)}
@@ -1537,40 +1526,26 @@ export function SubscriptionsPage() {
 
           {/* Section 3: Cross-Device Synced Remote Quota Snapshots (Read-only) */}
           {remoteDeviceGroups.length > 0 && (
-            <section className="space-y-2">
+            <section className="space-y-3">
               <h2
-                className="text-[11px] font-semibold uppercase tracking-wider"
+                className="text-[11px] font-semibold uppercase tracking-wider px-0.5"
                 style={{ color: 'var(--text-muted)' }}
               >
                 其他设备配额
               </h2>
 
-              <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="space-y-3">
                 {remoteDeviceGroups.map((devGroup) => (
                   <div
                     key={devGroup.device_id}
-                    className="py-5 px-4 grid grid-cols-12 gap-5 items-start"
-                    style={{ borderBottom: '1px solid var(--border-hairline)' }}
+                    className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                   >
                     <div className="col-span-12 lg:col-span-3 space-y-1">
-                      <div className="text-[14px] font-semibold">{devGroup.device_display_name}</div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            border: '1px solid var(--border-hairline)',
-                            color: 'var(--accent-sky)',
-                          }}
-                        >
-                          只读远端快照
-                        </span>
-                        <span
-                          className="text-[10.5px] font-mono"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {devGroup.device_id.slice(0, 8)}
-                        </span>
+                      <div className="text-[14.5px] font-semibold">{devGroup.device_display_name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        <span>只读远端快照</span>
+                        <span>·</span>
+                        <span className="font-mono">{devGroup.device_id.slice(0, 8)}</span>
                       </div>
                     </div>
 

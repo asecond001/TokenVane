@@ -498,7 +498,7 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       pulseChart.getAttribute('data-option-json') || '{}'
     ) as EChartMockOption;
     expect(pulseOption.series?.[0]?.itemStyle?.color).toBe(TOKEN_TYPE_COLORS.input);
-    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#3b82f6');
+    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#5B7C99');
     cleanup();
 
     vi.spyOn(ipc, 'getTrends').mockResolvedValue(

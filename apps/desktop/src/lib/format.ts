@@ -140,38 +140,38 @@ export function providerDisplayName(providerId: string): string {
 export function providerAccentColor(providerId: string): string {
   switch (providerId) {
     case 'claude_code':
-      return '#f59e0b';
+      return '#C48B5C';
     case 'codex':
-      return '#10b981';
+      return '#5C8D76';
     case 'antigravity':
-      return '#6366f1';
+      return '#5B7C99';
     case 'kimi_code':
-      return '#38bdf8';
+      return '#7A8CA5';
     case 'workbuddy':
-      return '#ec4899';
+      return '#B57D82';
     case 'deepseek_harness':
-      return '#3b82f6';
+      return '#6E7F91';
     case 'qcode':
-      return '#2dd4bf';
+      return '#6B938C';
     case 'minimax_code':
-      return '#a855f7';
+      return '#8F8399';
     case 'cursor':
-      return '#22d3ee';
+      return '#6A8E9B';
     case 'github_copilot':
-      return '#6e7681';
+      return '#78828E';
     case 'windsurf':
-      return '#06b6d4';
+      return '#7C9A92';
     default:
-      return providerId.startsWith('custom_') ? '#8b5cf6' : '#60a5fa';
+      return '#8592A2';
   }
 }
 
 export const TOKEN_TYPE_COLORS: Record<string, string> = {
-  input: '#3b82f6',
-  output: '#10b981',
-  cache_read: '#8b5cf6',
-  cache_write: '#f59e0b',
-  reasoning: '#ec4899',
+  input: '#5B7C99',
+  output: '#5C8D76',
+  cache_read: '#8FA8BE',
+  cache_write: '#C48B5C',
+  reasoning: '#A38B94',
 };
 
 export function formatSessionDisplayName(session: {
