@@ -447,8 +447,8 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         center.removePendingNotificationRequests(withIdentifiers: [QuotaResetDetector.testNotificationIdentifier])
 
         let content = UNMutableNotificationContent()
-        content.title = L10n.tr("notification.test.title", default: "TokenVane 通知通道正常")
-        content.body = L10n.tr("notification.test.body", default: "配额窗口重置时将在此收到提醒。")
+        content.title = L10n.tr("notification.test.title", default: "TokenVane 通知已就绪")
+        content.body = L10n.tr("notification.test.body", default: "配额重置时将在此收到提醒。")
         content.sound = .default
         content.interruptionLevel = .active
         content.relevanceScore = 0.9

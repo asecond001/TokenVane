@@ -1705,11 +1705,14 @@ final class TokenVaneTests: XCTestCase {
 
     @MainActor
     func testWindowLabelDeduplicationAndSilentPollingStateStability() async throws {
-        // 1. Deduplicate redundant duration + period phrases while preserving standalone labels.
+        // 1. Deduplicate redundant duration prefixes and unify 周额度/周限额 -> 周限额.
         XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周限额"), "周限额")
-        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度"), "周额度")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度"), "周限额")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("周额度"), "周限额")
         XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("Gemini 模型池 · 7d 周限额"), "Gemini 模型池 · 周限额")
-        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度窗口"), "周额度")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("Gemini 模型池 · 7d 周额度"), "Gemini 模型池 · 周限额")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d 周额度窗口"), "周限额")
+        XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("30d 月额度"), "月限额")
         XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("5h 滚动窗口"), "5h 滚动窗口")
         XCTAssertEqual(TokenVaneFormatters.formatWindowLabel("7d"), "7d")
 

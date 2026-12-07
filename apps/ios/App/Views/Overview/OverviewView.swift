@@ -65,7 +65,7 @@ public struct OverviewView: View {
 
     private var unpairedEmptyBanner: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(L10n.tr("overview.empty.title", default: "连接同步中枢"))
+            Text(L10n.tr("overview.empty.title", default: "连接云同步"))
                 .font(.title3.weight(.semibold))
                 .tracking(VaneTypography.Tracking.title)
             Button {
@@ -79,7 +79,7 @@ public struct OverviewView: View {
                     .padding(.vertical, 11)
                     .background(SemanticColors.accentPrimary, in: Capsule(style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             .accessibilityIdentifier("overview.pairActionButton")
         }
         .surfaceCard(padding: 20)
@@ -161,7 +161,7 @@ public struct OverviewView: View {
                         .padding(.vertical, 5)
                         .liquidGlassControl(interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                     .popover(isPresented: $showingSpeedPopover) {
                         liveSpeedPopoverContent(speeds: speeds, ov: ov)
                     }
@@ -193,11 +193,11 @@ public struct OverviewView: View {
     @ViewBuilder
     private func liveSpeedPopoverContent(speeds: [LiveModelSpeedDTO], ov: OverviewReportDTO?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.tr("overview.live_speed.popover_title", default: "近期生成速率 (3m 窗口)"))
+            Text(L10n.tr("overview.live_speed.popover_title", default: "近期生成速率"))
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
             if speeds.isEmpty {
-                Text(L10n.tr("overview.live_speed.popover_empty", default: "等待近期活跃流式输出"))
+                Text(L10n.tr("overview.live_speed.popover_empty", default: "等待活跃生成"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else {
@@ -315,7 +315,7 @@ public struct OverviewView: View {
         let activeProviders = (ov?.providers ?? []).filter { $0.todayTokens > 0 || $0.periodTokens > 0 }.count
         let devicesCount = store.bootstrap?.syncedDevices.count ?? 0
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.tr("overview.metric.channels", default: "活跃通道"))
+            Text(L10n.tr("overview.metric.channels", default: "活跃服务"))
                 .font(.caption2)
                 .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
@@ -343,7 +343,7 @@ public struct OverviewView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(L10n.tr("overview.pulse.title", default: "今日实时脉冲 (24h)"))
+                Text(L10n.tr("overview.pulse.title", default: "今日每小时用量"))
                     .font(.subheadline.weight(.semibold))
                     .tracking(VaneTypography.Tracking.title)
                 Spacer()
@@ -354,7 +354,7 @@ public struct OverviewView: View {
             }
 
             if segments.isEmpty {
-                Text(L10n.tr("overview.pulse.waiting", default: "今日等待第一笔脉冲"))
+                Text(L10n.tr("overview.pulse.waiting", default: "今日等待新记录"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 12)

@@ -222,12 +222,29 @@ public extension View {
     }
 }
 
+public struct LiquidPressButtonStyle: ButtonStyle {
+    public let pressedScale: CGFloat
+
+    public init(pressedScale: CGFloat = 0.96) {
+        self.pressedScale = pressedScale
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
 public enum CapsuleSegmentedStyle {
     case contained
     case floating
 }
 
 public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var indicatorNamespace
     public let options: [Option]
     @Binding public var selection: Option
     public let style: CapsuleSegmentedStyle
@@ -246,64 +263,53 @@ public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
     }
 
     public var body: some View {
-        LiquidGlassContainer(spacing: style == .floating ? 6 : 2) {
-            HStack(spacing: style == .floating ? 6 : 2) {
+        let isFloating = (style == .floating)
+        let trackPadding: CGFloat = isFloating ? 4 : 3
+        let itemMinHeight: CGFloat = isFloating ? 36 : 26
+        let activeFill = colorScheme == .dark
+            ? Color.white.opacity(0.18)
+            : Color.primary.opacity(0.085)
+
+        LiquidGlassContainer(spacing: 0) {
+            HStack(spacing: isFloating ? 2 : 1) {
                 ForEach(options) { option in
                     let active = selection == option
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        guard selection != option else { return }
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                             selection = option
                         }
                     } label: {
                         Text(title(option))
-                            .font(.caption.weight(active ? .semibold : .medium))
+                            .font(isFloating ? .subheadline.weight(active ? .semibold : .medium) : .caption.weight(active ? .semibold : .medium))
                             .tracking(VaneTypography.Tracking.label)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                             .foregroundStyle(active ? Color.primary : Color.secondary)
-                            .padding(.horizontal, style == .floating ? 13 : 11)
-                            .padding(.vertical, style == .floating ? 7 : 5)
-                            .frame(maxWidth: style == .floating ? .infinity : nil)
-                            .background(
-                                Group {
-                                    if active {
-                                        Capsule(style: .continuous)
-                                            .fill(SemanticColors.surfaceCard.opacity(style == .floating ? 0.92 : 1.0))
-                                            .shadow(color: SemanticColors.cardShadow, radius: 5, x: 0, y: 1)
-                                    } else {
-                                        Color.clear
-                                    }
+                            .padding(.horizontal, isFloating ? 12 : 10)
+                            .frame(minHeight: itemMinHeight)
+                            .frame(maxWidth: isFloating ? .infinity : nil)
+                            .background {
+                                if active {
+                                    Capsule(style: .continuous)
+                                        .fill(activeFill)
+                                        .matchedGeometryEffect(id: "activeSegment", in: indicatorNamespace)
                                 }
-                            )
+                            }
+                            .contentShape(Capsule(style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .liquidGlassControl(
-                        interactive: true,
-                        tint: nil,
-                        isEnabled: style == .floating && active
-                    )
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                 }
             }
+            .padding(trackPadding)
+            .liquidGlassControl(in: Capsule(style: .continuous), interactive: true, isEnabled: true)
         }
-        .padding(style == .contained ? 3 : 0)
-        .background(
-            Group {
-                if style == .contained {
-                    Capsule(style: .continuous)
-                        .fill(SemanticColors.surfaceSubtle)
-                } else {
-                    Color.clear
-                }
-            }
-        )
-        .liquidGlassControl(
-            interactive: true,
-            isEnabled: style == .contained
-        )
+        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 
 public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
+    @Namespace private var underlineNamespace
     public let options: [Option]
     @Binding public var selection: Option
     public let title: (Option) -> String
@@ -323,7 +329,8 @@ public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
             ForEach(options) { option in
                 let active = selection == option
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    guard selection != option else { return }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
                         selection = option
                     }
                 } label: {
@@ -333,16 +340,25 @@ public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
                             .tracking(VaneTypography.Tracking.label)
                             .foregroundStyle(active ? Color.primary : Color.secondary)
                             .lineLimit(1)
-                        Rectangle()
-                            .fill(active ? SemanticColors.accentPrimary : Color.clear)
-                            .frame(height: 2)
-                            .clipShape(Capsule())
+                        ZStack {
+                            Capsule(style: .continuous)
+                                .fill(Color.clear)
+                                .frame(height: 2)
+                            if active {
+                                Capsule(style: .continuous)
+                                    .fill(SemanticColors.accentPrimary)
+                                    .frame(height: 2)
+                                    .matchedGeometryEffect(id: "activeUnderline", in: underlineNamespace)
+                            }
+                        }
                     }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             }
             Spacer(minLength: 0)
         }
+        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 

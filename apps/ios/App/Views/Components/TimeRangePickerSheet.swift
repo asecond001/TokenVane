@@ -46,7 +46,7 @@ public struct TimeRangePickerSheet: View {
     public var body: some View {
         NavigationStack {
             Form {
-                Section(L10n.tr("range.sheet.quick_precise", default: "实时短窗（精确到分钟）")) {
+                Section(L10n.tr("range.sheet.quick_precise", default: "最近时段")) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 8)], spacing: 8) {
                         ForEach(quickWindows, id: \.label) { win in
                             Button {
@@ -63,7 +63,7 @@ public struct TimeRangePickerSheet: View {
                                     .padding(.vertical, 7)
                                     .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                         }
                     }
                     .padding(.vertical, 4)
@@ -95,7 +95,7 @@ public struct TimeRangePickerSheet: View {
                             selection: $preciseStart,
                             displayedComponents: [.date, .hourAndMinute]
                         )
-                        Toggle(L10n.tr("range.sheet.follow_now", default: "结束时刻锚定现在"), isOn: $followNow)
+                        Toggle(L10n.tr("range.sheet.follow_now", default: "跟随当前时间"), isOn: $followNow)
                         if !followNow {
                             DatePicker(
                                 L10n.tr("range.sheet.end_time", default: "结束时刻"),

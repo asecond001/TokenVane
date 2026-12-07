@@ -77,21 +77,21 @@ public struct AnalyticsView: View {
     public var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    CapsuleSegmentedControl(
-                        options: AnalyticsSubMode.allCases,
-                        selection: $subMode,
-                        style: .contained
-                    ) { $0.title }
-                    .accessibilityIdentifier("analytics.subModePicker")
-                    Spacer(minLength: 0)
-                }
+                CapsuleSegmentedControl(
+                    options: AnalyticsSubMode.allCases,
+                    selection: $subMode,
+                    style: .floating
+                ) { $0.title }
+                .accessibilityIdentifier("analytics.subModePicker")
 
-                if subMode == .trends {
-                    trendsSection
-                } else {
-                    monthlySection
+                Group {
+                    if subMode == .trends {
+                        trendsSection
+                    } else {
+                        monthlySection
+                    }
                 }
+                .animation(.snappy(duration: 0.24), value: subMode)
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -186,7 +186,7 @@ public struct AnalyticsView: View {
                             .frame(width: 34, height: 34)
                             .liquidGlassControl(in: Circle(), interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
                     .accessibilityIdentifier("analytics.chartOptionsButton")
                     .popover(isPresented: $showingChartOptions) {
                         chartOptionsPopoverContent(scaleEntries: scaleEntries)
@@ -342,10 +342,10 @@ public struct AnalyticsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.tr("analytics.granularity", default: "粒度"))
+                Text(L10n.tr("analytics.granularity", default: "统计间隔"))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                Picker(L10n.tr("analytics.granularity", default: "粒度"), selection: $store.trendGranularity) {
+                Picker(L10n.tr("analytics.granularity", default: "统计间隔"), selection: $store.trendGranularity) {
                     ForEach(TrendGranularityDTO.allCases, id: \.self) { gran in
                         Text(gran.label).tag(gran)
                     }
@@ -383,7 +383,7 @@ public struct AnalyticsView: View {
 
             if !scaleEntries.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.tr("trends.series.focus", default: "系列聚焦"))
+                    Text(L10n.tr("trends.series.focus", default: "聚焦显示"))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -391,7 +391,7 @@ public struct AnalyticsView: View {
                             Button {
                                 store.focusedSeriesKey = nil
                             } label: {
-                                Text(L10n.tr("trends.series.all", default: "全部系列"))
+                                Text(L10n.tr("trends.series.all", default: "全部显示"))
                                     .font(.caption2.weight(store.focusedSeriesKey == nil ? .semibold : .regular))
                                     .foregroundStyle(store.focusedSeriesKey == nil ? SemanticColors.accentButtonForeground : .primary)
                                     .padding(.horizontal, 9)
@@ -595,7 +595,7 @@ public struct AnalyticsView: View {
                                 .frame(width: 30, height: 30)
                                 .liquidGlassControl(in: Circle(), interactive: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.resolvedDateSpanLabel)
@@ -620,7 +620,7 @@ public struct AnalyticsView: View {
                                 .frame(width: 30, height: 30)
                                 .liquidGlassControl(in: Circle(), interactive: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
 
                         Spacer()
 
@@ -636,7 +636,7 @@ public struct AnalyticsView: View {
                                     .padding(.vertical, 6)
                                     .liquidGlassControl(interactive: true)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                         }
 
                         Menu {
@@ -729,7 +729,7 @@ public struct AnalyticsView: View {
                     roiExpanded.toggle()
                 } label: {
                     HStack {
-                        Text(L10n.tr("analytics.roi.title", default: "订阅 ROI 测算"))
+                        Text(L10n.tr("analytics.roi.title", default: "订阅回本分析"))
                             .font(.subheadline.weight(.semibold))
                             .tracking(VaneTypography.Tracking.title)
                             .foregroundStyle(.primary)
@@ -745,7 +745,7 @@ public struct AnalyticsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.98))
 
                 if roiExpanded {
                     if feeMicro > 0 {
@@ -754,11 +754,11 @@ public struct AnalyticsView: View {
                             spacing: 12
                         ) {
                             monthlySummaryCell(
-                                title: L10n.tr("analytics.roi.period_fee", default: "周期订阅实付"),
+                                title: L10n.tr("analytics.roi.period_fee", default: "周期订阅费"),
                                 value: TokenVaneFormatters.formatCurrency(feeMicro, currency: store.currency, rateString: store.usdToCnyRate)
                             )
                             monthlySummaryCell(
-                                title: L10n.tr("analytics.roi.net_saved", default: "净等效盈余"),
+                                title: L10n.tr("analytics.roi.net_saved", default: "净节省"),
                                 value: TokenVaneFormatters.formatCurrency(netSavedMicro, currency: store.currency, rateString: store.usdToCnyRate)
                             )
                         }

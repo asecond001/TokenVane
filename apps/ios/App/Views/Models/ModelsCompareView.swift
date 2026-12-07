@@ -52,16 +52,19 @@ public struct ModelsCompareView: View {
                 ) { $0.title }
                 .accessibilityIdentifier("models.subTabPicker")
 
-                switch subTab {
-                case .compare:
-                    compareSection
-                case .cost:
-                    costSection
-                case .speed:
-                    speedSection
-                case .catalog:
-                    catalogSection
+                Group {
+                    switch subTab {
+                    case .compare:
+                        compareSection
+                    case .cost:
+                        costSection
+                    case .speed:
+                        speedSection
+                    case .catalog:
+                        catalogSection
+                    }
                 }
+                .animation(.snappy(duration: 0.24), value: subTab)
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -315,7 +318,7 @@ public struct ModelsCompareView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.tr("models.cost.total", default: "周期等效花费"))
+                    Text(L10n.tr("models.cost.total", default: "周期折算花费"))
                         .font(.caption2)
                         .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
@@ -341,7 +344,7 @@ public struct ModelsCompareView: View {
 
             if !allocations.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.tr("models.cost.subscription_allocations", default: "订阅摊销"))
+                    Text(L10n.tr("models.cost.subscription_allocations", default: "订阅分摊"))
                         .font(.subheadline.weight(.semibold))
                         .tracking(VaneTypography.Tracking.title)
                     ForEach(allocations) { alloc in
@@ -397,6 +400,7 @@ public struct ModelsCompareView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .liquidGlassControl(interactive: true)
+                                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
                             }
 
                             HStack {
@@ -420,7 +424,7 @@ public struct ModelsCompareView: View {
                                     Text(
                                         L10n.trFormat(
                                             "models.cost.sub_share_value",
-                                            default: "摊销 %@",
+                                            default: "分摊 %@",
                                             TokenVaneFormatters.formatCurrency(subCost, currency: store.currency, rateString: store.usdToCnyRate)
                                         )
                                     )
@@ -461,7 +465,7 @@ public struct ModelsCompareView: View {
                         .tracking(VaneTypography.Tracking.title)
                     Spacer()
                     if fromRollups {
-                        Text(L10n.tr("models.rollups_badge", default: "小时聚合"))
+                        Text(L10n.tr("models.rollups_badge", default: "按小时统计"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
@@ -510,8 +514,8 @@ public struct ModelsCompareView: View {
                                 if let basis = item.speedBasis {
                                     Text(
                                         basis == .decode
-                                            ? L10n.tr("models.speed.basis_decode", default: "解码窗")
-                                            : L10n.tr("models.speed.basis_end_to_end", default: "端到端")
+                                            ? L10n.tr("models.speed.basis_decode", default: "生成速度")
+                                            : L10n.tr("models.speed.basis_end_to_end", default: "全程速度")
                                     )
                                     .font(.caption2)
                                     .foregroundStyle(basis == .decode ? SemanticColors.accentSlate : .secondary)
@@ -606,6 +610,7 @@ public struct ModelsCompareView: View {
                                 .liquidGlassControl(interactive: true)
                         }
                     }
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                     .disabled(store.isSyncingCatalogs)
                 }
 

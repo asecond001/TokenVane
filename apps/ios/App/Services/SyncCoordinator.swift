@@ -32,9 +32,9 @@ public enum CloudSyncProvisionStep: String, CaseIterable, Sendable {
         switch self {
         case .preparing: return L10n.tr("provision.step.preparing", default: "生成配置与脚本包")
         case .resolvingAccount: return L10n.tr("provision.step.resolving_account", default: "解析 Cloudflare 账户")
-        case .deploying: return L10n.tr("provision.step.deploying", default: "上传 Worker 与存储引擎")
+        case .deploying: return L10n.tr("provision.step.deploying", default: "部署云同步服务")
         case .enablingSubdomain: return L10n.tr("provision.step.enabling_subdomain", default: "启用 workers.dev 访问域")
-        case .initialSync: return L10n.tr("provision.step.initial_sync", default: "写入凭据并测试同步")
+        case .initialSync: return L10n.tr("provision.step.initial_sync", default: "保存配置并测试同步")
         }
     }
 }

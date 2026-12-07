@@ -11,8 +11,8 @@ private enum SyncSetupMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .connectExisting: return L10n.tr("settings.sync.mode.connect", default: "连接已有 Worker")
-        case .provisionNew: return L10n.tr("settings.sync.mode.provision", default: "一键部署 Worker")
+        case .connectExisting: return L10n.tr("settings.sync.mode.connect", default: "连接已有服务")
+        case .provisionNew: return L10n.tr("settings.sync.mode.provision", default: "一键部署")
         }
     }
 }
@@ -104,14 +104,14 @@ public struct SettingsView: View {
         }
         .alert(L10n.tr("settings.sync.reset_title", default: "确认重置本地缓存？"), isPresented: $showingResetAlert) {
             Button(L10n.tr("pairing.alert.cancel", default: "取消"), role: .cancel) {}
-            Button(L10n.tr("settings.sync.reset_confirm", default: "清空并重拉"), role: .destructive) {
+            Button(L10n.tr("settings.sync.reset_confirm", default: "清空并重新同步"), role: .destructive) {
                 Task {
                     await store.resetSyncCache()
                     statusBanner = L10n.tr("settings.sync.reset_done", default: "已重置本地缓存")
                 }
             }
         } message: {
-            Text(L10n.tr("settings.sync.reset_message", default: "将清除已同步设备记录并从头拉取。"))
+            Text(L10n.tr("settings.sync.reset_message", default: "将清除本地同步记录并重新获取数据。"))
         }
     }
 
@@ -129,7 +129,7 @@ public struct SettingsView: View {
                         .padding(.vertical, 10)
                         .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                 .accessibilityIdentifier("settings.scanQRButton")
 
                 Button {
@@ -147,7 +147,7 @@ public struct SettingsView: View {
                         .padding(.vertical, 10)
                         .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             }
             .padding(.vertical, 2)
 
@@ -175,11 +175,11 @@ public struct SettingsView: View {
                                 .padding(.vertical, 8)
                                 .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                     }
                     .padding(.vertical, 6)
                 } label: {
-                    Label(L10n.tr("settings.pair.share_qr", default: "导出本端配对二维码（供其他设备扫码）"), systemImage: "qrcode")
+                    Label(L10n.tr("settings.pair.share_qr", default: "显示配对二维码"), systemImage: "qrcode")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -227,7 +227,7 @@ public struct SettingsView: View {
             .font(.subheadline.weight(.medium))
 
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.tr("settings.sync.worker_url", default: "Worker URL"))
+            Text(L10n.tr("settings.sync.worker_url", default: "服务地址"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             TextField("https://tokenvane-sync.workers.dev", text: $workerURL)
@@ -241,10 +241,10 @@ public struct SettingsView: View {
         .padding(.vertical, 2)
 
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.tr("settings.sync.token", default: "Sync Token（Keychain）"))
+            Text(L10n.tr("settings.sync.token", default: "访问令牌"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            SecureField(L10n.tr("settings.sync.token_placeholder", default: "输入 Sync Token"), text: $bearerToken)
+            SecureField(L10n.tr("settings.sync.token_placeholder", default: "输入访问令牌"), text: $bearerToken)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
@@ -257,7 +257,7 @@ public struct SettingsView: View {
 
         if e2eeEnabled {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.tr("settings.sync.e2ee_passphrase", default: "E2EE 口令（Keychain）"))
+                Text(L10n.tr("settings.sync.e2ee_passphrase", default: "加密口令"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 SecureField(L10n.tr("settings.sync.e2ee_placeholder", default: "输入解密口令"), text: $e2eePassphrase)
@@ -291,13 +291,13 @@ public struct SettingsView: View {
                 .padding(.vertical, 11)
                 .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.97))
         .padding(.vertical, 4)
     }
 
     @ViewBuilder
     private var provisionCloudflareWorkerRows: some View {
-        Text(L10n.tr("provision.desc", default: "在手机端直接通过 Cloudflare API Token 一键部署 SyncHubDO Worker。"))
+        Text(L10n.tr("provision.desc", default: "输入 Cloudflare API Token 即可在手机端一键部署云同步服务。"))
             .font(.caption)
             .foregroundStyle(.secondary)
 
@@ -432,11 +432,7 @@ public struct SettingsView: View {
 
         return Section {
             diagnosticRow(
-                title: L10n.tr("settings.diag.watermark", default: "同步水位"),
-                value: TokenVaneFormatters.formatWatermarkTimestamp(cfg?.lastPullWatermarkMs)
-            )
-            diagnosticRow(
-                title: L10n.tr("settings.diag.devices", default: "已同步终端"),
+                title: L10n.tr("settings.diag.devices", default: "已同步设备"),
                 value: L10n.trFormat("overview.devices.count", default: "%lld 台", Int64(syncedCount))
             )
             diagnosticRow(
@@ -460,13 +456,13 @@ public struct SettingsView: View {
                         let res = await store.testWorkerHealth(url: workerURL, token: bearerToken)
                         switch res {
                         case .success(let txt):
-                            statusBanner = L10n.trFormat("settings.diag.health_ok", default: "/healthz 正常: %@", txt)
+                            statusBanner = L10n.trFormat("settings.diag.health_ok", default: "连接正常：%@", txt)
                         case .failure(let err):
-                            statusBanner = L10n.trFormat("settings.diag.health_fail", default: "/healthz 异常: %@", err.localizedDescription)
+                            statusBanner = L10n.trFormat("settings.diag.health_fail", default: "连接失败：%@", err.localizedDescription)
                         }
                     }
                 } label: {
-                    Text(L10n.tr("settings.diag.test_health", default: "健康检查"))
+                    Text(L10n.tr("settings.diag.test_health", default: "测试连接"))
                         .font(.caption.weight(.medium))
                         .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.primary)
@@ -474,7 +470,7 @@ public struct SettingsView: View {
                         .padding(.vertical, 9)
                         .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
 
                 Button {
                     Task {
@@ -490,7 +486,7 @@ public struct SettingsView: View {
                         .padding(.vertical, 9)
                         .liquidGlassControl(in: RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             }
             .padding(.vertical, 2)
 
@@ -528,7 +524,7 @@ public struct SettingsView: View {
                 .frame(maxWidth: 180)
             }
 
-            Toggle(L10n.tr("settings.prefs.auto_rate", default: "自动汇率 (12h)"), isOn: $autoExchangeRate)
+            Toggle(L10n.tr("settings.prefs.auto_rate", default: "自动更新汇率"), isOn: $autoExchangeRate)
                 .font(.subheadline)
                 .onChange(of: autoExchangeRate) { _, val in
                     guard val != store.bootstrap?.preferences.exchangeRateAuto else { return }
@@ -588,7 +584,7 @@ public struct SettingsView: View {
                 }
             }
 
-            Toggle(L10n.tr("settings.prefs.auto_catalogs", default: "自动同步模型单价与订阅目录 (12h)"), isOn: $autoSyncPricing)
+            Toggle(L10n.tr("settings.prefs.auto_catalogs", default: "自动更新单价与订阅目录"), isOn: $autoSyncPricing)
                 .font(.subheadline)
                 .onChange(of: autoSyncPricing) { _, val in
                     guard val != store.bootstrap?.preferences.autoSyncPricing else { return }
@@ -615,7 +611,7 @@ public struct SettingsView: View {
                         Image(systemName: "arrow.clockwise.circle")
                             .font(.caption)
                     }
-                    Text(L10n.tr("settings.catalogs.sync_now", default: "立即刷新汇率、模型单价与订阅目录"))
+                    Text(L10n.tr("settings.catalogs.sync_now", default: "立即更新汇率与目录"))
                         .font(.caption.weight(.medium))
                         .tracking(VaneTypography.Tracking.label)
                 }
@@ -623,10 +619,10 @@ public struct SettingsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             .disabled(store.isSyncingCatalogs)
         } header: {
-            Text(L10n.tr("settings.prefs.title", default: "偏好与在线目录"))
+            Text(L10n.tr("settings.prefs.title", default: "货币与目录"))
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
@@ -741,7 +737,7 @@ public struct SettingsView: View {
                 notificationDiagnosticsRow
             }
         } header: {
-            Text(L10n.tr("settings.appearance.title", default: "外观与背景氛围"))
+            Text(L10n.tr("settings.appearance.title", default: "外观与通知"))
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
@@ -777,17 +773,16 @@ public struct SettingsView: View {
                 .foregroundStyle(SemanticColors.accentSlate)
             case .authorized:
                 Group {
-                    if status.pendingCount > 0, let nextMs = status.nextFireAtMs {
+                    if let nextMs = status.nextFireAtMs {
                         Text(
                             L10n.trFormat(
-                                "settings.notifications.armed",
-                                default: "已预约 %lld 项 · 下次 %@",
-                                Int64(status.pendingCount),
+                                "settings.notifications.next_alert",
+                                default: "下次提醒 %@",
                                 TokenVaneFormatters.formatBucketTimestamp(nextMs, isDateOnly: false)
                             )
                         )
                     } else {
-                        Text(L10n.tr("settings.notifications.waiting", default: "等待活跃配额窗口"))
+                        Text(L10n.tr("settings.notifications.waiting", default: "等待配额重置"))
                     }
                 }
                 .font(.caption)
@@ -798,7 +793,7 @@ public struct SettingsView: View {
                     Task {
                         let ok = await store.sendTestResetNotification()
                         statusBanner = ok
-                            ? L10n.tr("settings.notifications.test_sent", default: "测试通知已预约，3 秒后弹出")
+                            ? L10n.tr("settings.notifications.test_sent", default: "测试通知将于 3 秒后弹出")
                             : L10n.tr("settings.notifications.test_denied", default: "请先在系统设置开启通知权限")
                     }
                 }
@@ -810,7 +805,7 @@ public struct SettingsView: View {
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.1"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.2"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }

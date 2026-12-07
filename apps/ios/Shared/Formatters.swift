@@ -348,7 +348,8 @@ public enum TokenVaneFormatters {
         return Color(red: 0.231, green: 0.482, blue: 0.910) // #3B7BE8
     }
 
-    /// Removes redundant period tokens like `"7d 周限额"` -> `"周限额"` while preserving
+    /// Removes redundant period tokens like `"7d 周限额"` / `"7d 周额度"` -> `"周限额"` and unifies
+    /// weekly/monthly naming (`周额度` -> `周限额`, `月额度` -> `月限额`), while preserving
     /// pool prefixes (`"Gemini 模型池 · 7d 周限额"` -> `"Gemini 模型池 · 周限额"`)
     /// and standalone durations (`"7d"` -> `"7d"`, `"5h 滚动窗口"` -> `"5h 滚动窗口"`).
     public static func formatWindowLabel(_ raw: String) -> String {
@@ -358,18 +359,26 @@ public enum TokenVaneFormatters {
         let replacements: [(pattern: String, replacement: String)] = [
             ("7d 周限额窗口", "周限额"),
             ("7D 周限额窗口", "周限额"),
-            ("7d 周额度窗口", "周额度"),
-            ("7D 周额度窗口", "周额度"),
+            ("7d 周额度窗口", "周限额"),
+            ("7D 周额度窗口", "周限额"),
             ("7d 周限额", "周限额"),
             ("7D 周限额", "周限额"),
-            ("7d 周额度", "周额度"),
-            ("7D 周额度", "周额度"),
+            ("7d 周额度", "周限额"),
+            ("7D 周额度", "周限额"),
+            ("周限额窗口", "周限额"),
+            ("周额度窗口", "周限额"),
+            ("周额度", "周限额"),
             ("7d weekly", "Weekly"),
             ("7d Weekly", "Weekly"),
             ("7D Weekly", "Weekly"),
             ("30d 月度限额", "月限额"),
+            ("30d 月度额度", "月限额"),
             ("30d 月限额", "月限额"),
-            ("30d 月额度", "月额度")
+            ("30d 月额度", "月限额"),
+            ("月限额窗口", "月限额"),
+            ("月额度窗口", "月限额"),
+            ("月度额度", "月限额"),
+            ("月额度", "月限额")
         ]
 
         for entry in replacements {

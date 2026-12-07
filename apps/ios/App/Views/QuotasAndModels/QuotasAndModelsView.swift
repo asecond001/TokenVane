@@ -89,7 +89,7 @@ public struct QuotasAndModelsView: View {
                                     Label(
                                         isPinned
                                             ? L10n.tr("quota.unpin_live_activity", default: "停止")
-                                            : L10n.tr("quota.pin_live_activity", default: "盯盘"),
+                                            : L10n.tr("quota.pin_live_activity", default: "追踪"),
                                         systemImage: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
                                     )
                                 }
@@ -340,7 +340,7 @@ public struct QuotasAndModelsView: View {
                     .lineLimit(1)
 
                 if isPinned {
-                    Label(L10n.tr("quota.pinned_badge", default: "盯盘中"), systemImage: "dot.radiowaves.left.and.right")
+                    Label(L10n.tr("quota.pinned_badge", default: "追踪中"), systemImage: "dot.radiowaves.left.and.right")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(SemanticColors.statusLive)
                         .padding(.horizontal, 7)
@@ -663,7 +663,7 @@ public struct QuotasAndModelsView: View {
                         .padding(.vertical, 4)
                         .liquidGlassControl(interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                     .disabled(isRefreshing)
                 }
 
@@ -698,10 +698,10 @@ public struct QuotasAndModelsView: View {
         let badgeLabel: String = {
             if hasOfficialBalance {
                 return remote.providerId == "codex"
-                    ? L10n.tr("quotas.payg.badge.credits", default: "本地日志 Credits")
+                    ? L10n.tr("quotas.payg.badge.credits", default: "本地记录余额")
                     : L10n.tr("quotas.payg.badge.official", default: "官方 API 余额")
             }
-            return L10n.tr("quotas.payg.badge.budget", default: "按量预算追踪")
+            return L10n.tr("quotas.payg.badge.budget", default: "月度预算")
         }()
 
         let budgetMicro = remote.monthlyBudgetMicroUsd
@@ -910,8 +910,8 @@ private struct QuotaWindowDetailSheet: View {
                             Spacer()
                             Label(
                                 isPinned
-                                    ? L10n.tr("quota.detail.stop_watch", default: "结束灵动岛实时盯盘")
-                                    : L10n.tr("quota.detail.start_watch", default: "加入灵动岛实时盯盘"),
+                                    ? L10n.tr("quota.detail.stop_watch", default: "停止灵动岛显示")
+                                    : L10n.tr("quota.detail.start_watch", default: "在灵动岛实时显示"),
                                 systemImage: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
                             )
                             .font(.subheadline.weight(.semibold))
@@ -1038,7 +1038,7 @@ private struct AccountEditorSheet: View {
             unit: "micro_usd",
             limitValue: 5_000_000
         )
-        _windowLabel = State(initialValue: firstWin.label)
+        _windowLabel = State(initialValue: TokenVaneFormatters.formatWindowLabel(firstWin.label))
         _windowHours = State(initialValue: String(firstWin.durationHours))
         _windowUnit = State(initialValue: firstWin.unit)
         if firstWin.unit == "micro_usd" {
@@ -1139,7 +1139,7 @@ private struct AccountEditorSheet: View {
     @ViewBuilder
     private var subscriptionFormSections: some View {
         if !isEditing && !store.subscriptionTemplates.isEmpty {
-            Section(L10n.tr("accounts.sub.section.template", default: "目录套餐预设")) {
+            Section(L10n.tr("accounts.sub.section.template", default: "常用套餐")) {
                 Picker(L10n.tr("accounts.sub.template_picker", default: "选择模板"), selection: $selectedTemplateId) {
                     Text(L10n.tr("accounts.sub.template_custom", default: "自定义方案")).tag("__custom__")
                     ForEach(store.subscriptionTemplates) { tpl in
@@ -1171,8 +1171,8 @@ private struct AccountEditorSheet: View {
             Toggle(L10n.tr("accounts.editor.enabled", default: "启用监控"), isOn: $planEnabled)
         }
 
-        Section(L10n.tr("accounts.sub.section.window", default: "主配额周期规则")) {
-            TextField(L10n.tr("accounts.sub.window_label", default: "窗口标签"), text: $windowLabel)
+        Section(L10n.tr("accounts.sub.section.window", default: "配额周期")) {
+            TextField(L10n.tr("accounts.sub.window_label", default: "周期名称"), text: $windowLabel)
             HStack {
                 Text(L10n.tr("accounts.sub.window_hours", default: "周期时长 (小时)"))
                 Spacer()
@@ -1204,7 +1204,7 @@ private struct AccountEditorSheet: View {
         let feeUsd = Double(tpl.monthlyFeeMicroUsd) / 1_000_000.0
         planMonthlyFeeUsd = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), feeUsd)
         if let first = tpl.windows.first {
-            windowLabel = first.label
+            windowLabel = TokenVaneFormatters.formatWindowLabel(first.label)
             windowHours = String(first.durationHours)
             windowUnit = first.unit
             if first.unit == "micro_usd" {

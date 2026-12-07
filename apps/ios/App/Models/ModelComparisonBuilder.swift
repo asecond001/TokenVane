@@ -98,7 +98,7 @@ public enum PriceBasis: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .list: return L10n.tr("models.frontier.basis_list", default: "API 标价")
         case .actual: return L10n.tr("models.frontier.basis_actual", default: "API 实付")
-        case .subscription: return L10n.tr("models.frontier.basis_subscription", default: "订阅摊销")
+        case .subscription: return L10n.tr("models.frontier.basis_subscription", default: "订阅分摊")
         }
     }
 }

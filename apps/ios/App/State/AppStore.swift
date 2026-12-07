@@ -407,7 +407,7 @@ public final class AppStore {
         let now = Date()
         let filter = currentFilter
         if timeRange == .all {
-            return L10n.tr("range.span.all", default: "全量历史")
+            return L10n.tr("range.span.all", default: "全部记录")
         }
         if timeRange == .custom && customPrecise, customStartMs != nil {
             let sLabel = TokenVaneFormatters.formatBucketTimestamp(filter.startMs, isDateOnly: false)

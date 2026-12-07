@@ -59,7 +59,7 @@ public struct RootSplitOrTabView: View {
             TimeRangePickerSheet(store: store)
         }
         .alert(
-            L10n.tr("pairing.alert.title", default: "连接同步中枢"),
+            L10n.tr("pairing.alert.title", default: "连接云同步"),
             isPresented: Binding(
                 get: { store.pendingPairing != nil },
                 set: { if !$0 { store.cancelPendingPairing() } }
@@ -83,7 +83,7 @@ public struct RootSplitOrTabView: View {
         let host = URL(string: payload.url)?.host ?? payload.url
         let mode = payload.e2ee
             ? L10n.tr("pairing.summary.mode.e2ee", default: "端到端加密")
-            : L10n.tr("pairing.summary.mode.plain", default: "明文聚合")
+            : L10n.tr("pairing.summary.mode.plain", default: "标准传输")
         var lines = [
             L10n.trFormat("pairing.summary.worker", default: "Worker · %@", host),
             L10n.trFormat("pairing.summary.mode", default: "传输 · %@", mode)
@@ -100,46 +100,37 @@ public struct RootSplitOrTabView: View {
 
     private var iPhoneLayout: some View {
         TabView(selection: $store.selectedTab) {
-            iPhoneTabStack(tab: .overview) {
-                OverviewView(store: store)
+            Tab(MainTab.overview.title, systemImage: MainTab.overview.systemImage, value: MainTab.overview) {
+                iPhoneTabStack(tab: .overview) {
+                    OverviewView(store: store)
+                }
             }
-            .tabItem {
-                Label(MainTab.overview.title, systemImage: MainTab.overview.systemImage)
-            }
-            .tag(MainTab.overview)
 
-            iPhoneTabStack(tab: .analytics) {
-                AnalyticsView(store: store)
+            Tab(MainTab.analytics.title, systemImage: MainTab.analytics.systemImage, value: MainTab.analytics) {
+                iPhoneTabStack(tab: .analytics) {
+                    AnalyticsView(store: store)
+                }
             }
-            .tabItem {
-                Label(MainTab.analytics.title, systemImage: MainTab.analytics.systemImage)
-            }
-            .tag(MainTab.analytics)
 
-            iPhoneTabStack(tab: .models) {
-                ModelsCompareView(store: store)
+            Tab(MainTab.models.title, systemImage: MainTab.models.systemImage, value: MainTab.models) {
+                iPhoneTabStack(tab: .models) {
+                    ModelsCompareView(store: store)
+                }
             }
-            .tabItem {
-                Label(MainTab.models.title, systemImage: MainTab.models.systemImage)
-            }
-            .tag(MainTab.models)
 
-            iPhoneTabStack(tab: .quotas) {
-                QuotasAndModelsView(store: store)
+            Tab(MainTab.quotas.title, systemImage: MainTab.quotas.systemImage, value: MainTab.quotas) {
+                iPhoneTabStack(tab: .quotas) {
+                    QuotasAndModelsView(store: store)
+                }
             }
-            .tabItem {
-                Label(MainTab.quotas.title, systemImage: MainTab.quotas.systemImage)
-            }
-            .tag(MainTab.quotas)
 
-            iPhoneTabStack(tab: .settings) {
-                SettingsView(store: store)
+            Tab(MainTab.settings.title, systemImage: MainTab.settings.systemImage, value: MainTab.settings) {
+                iPhoneTabStack(tab: .settings) {
+                    SettingsView(store: store)
+                }
             }
-            .tabItem {
-                Label(MainTab.settings.title, systemImage: MainTab.settings.systemImage)
-            }
-            .tag(MainTab.settings)
         }
+        .sensoryFeedback(.selection, trigger: store.selectedTab)
     }
 
     @ViewBuilder
@@ -181,6 +172,7 @@ public struct RootSplitOrTabView: View {
                         SettingsView(store: store)
                     }
                 }
+                .animation(.snappy(duration: 0.22), value: store.selectedTab)
             }
             .background(backdropLayer)
             .toolbar(.hidden, for: .navigationBar)
@@ -209,7 +201,7 @@ public struct RootSplitOrTabView: View {
                 .padding(.vertical, 9)
                 .liquidGlassControl(interactive: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -257,9 +249,9 @@ public struct RootSplitOrTabView: View {
                     .padding(.vertical, 7)
                     .liquidGlassControl(interactive: true)
                     .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
                 }
-                .buttonStyle(.plain)
-                .transaction { $0.animation = nil }
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
                 .accessibilityIdentifier("global.filterPill")
 
             case .analytics, .models:
@@ -278,7 +270,7 @@ public struct RootSplitOrTabView: View {
                                 .padding(.vertical, 7)
                                 .liquidGlassControl(interactive: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
                         .accessibilityIdentifier("global.rangePill")
 
                         Button {
@@ -298,7 +290,7 @@ public struct RootSplitOrTabView: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
                         .accessibilityIdentifier("global.filterPill")
                     }
                 }
@@ -322,9 +314,9 @@ public struct RootSplitOrTabView: View {
                     .padding(.vertical, 7)
                     .liquidGlassControl(interactive: true)
                     .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
                 }
-                .buttonStyle(.plain)
-                .transaction { $0.animation = nil }
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
                 .accessibilityIdentifier("global.settingsSyncPill")
             }
         }
