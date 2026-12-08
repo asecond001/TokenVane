@@ -74,10 +74,10 @@ public struct OverviewView: View {
                 Text(L10n.tr("overview.empty.action", default: "配置配对"))
                     .font(.subheadline.weight(.semibold))
                     .tracking(VaneTypography.Tracking.label)
-                    .foregroundStyle(SemanticColors.accentButtonForeground)
+                    .foregroundStyle(store.themeAccentForeground)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .background(SemanticColors.accentPrimary, in: Capsule(style: .continuous))
+                    .background(store.themeAccentColor, in: Capsule(style: .continuous))
             }
             .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
             .accessibilityIdentifier("overview.pairActionButton")
@@ -658,7 +658,7 @@ public struct OverviewView: View {
                 }
                 .font(.caption.weight(.medium))
                 .tracking(VaneTypography.Tracking.label)
-                .foregroundStyle(SemanticColors.accentSlate)
+                .foregroundStyle(store.themeAccentColor)
             }
 
             if sorted.isEmpty {

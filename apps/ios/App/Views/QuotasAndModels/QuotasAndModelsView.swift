@@ -93,7 +93,7 @@ public struct QuotasAndModelsView: View {
                                         systemImage: isPinned ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
                                     )
                                 }
-                                .tint(isPinned ? SemanticColors.statusDanger : SemanticColors.accentSlate)
+                                .tint(isPinned ? SemanticColors.statusDanger : store.themeAccentColor)
                             }
                         }
                     } header: {
@@ -219,12 +219,12 @@ public struct QuotasAndModelsView: View {
                         Label(L10n.tr("quotas.hub.add", default: "添加账户"), systemImage: "plus")
                             .font(.caption.weight(.semibold))
                             .tracking(VaneTypography.Tracking.label)
-                            .foregroundStyle(SemanticColors.accentButtonForeground)
+                            .foregroundStyle(store.themeAccentForeground)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(SemanticColors.accentPrimary, in: Capsule(style: .continuous))
+                            .background(store.themeAccentColor, in: Capsule(style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("quotas.addAccountButton")
                 }
 
@@ -489,7 +489,7 @@ public struct QuotasAndModelsView: View {
                                     activeSheet = .editSubscription(status)
                                 }
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(SemanticColors.accentSlate)
+                                .foregroundStyle(store.themeAccentColor)
                             }
                         }
                     }
@@ -673,7 +673,7 @@ public struct QuotasAndModelsView: View {
                     activeSheet = .editPayg(status)
                 }
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(SemanticColors.accentSlate)
+                .foregroundStyle(store.themeAccentColor)
             }
         }
         .padding(.vertical, 4)
@@ -916,12 +916,12 @@ private struct QuotaWindowDetailSheet: View {
                             )
                             .font(.subheadline.weight(.semibold))
                             .tracking(VaneTypography.Tracking.label)
-                            .foregroundStyle(isPinned ? .white : SemanticColors.accentButtonForeground)
+                            .foregroundStyle(isPinned ? .white : store.themeAccentForeground)
                             Spacer()
                         }
                         .padding(.vertical, 6)
                     }
-                    .listRowBackground(isPinned ? SemanticColors.statusDanger : SemanticColors.accentPrimary)
+                    .listRowBackground(isPinned ? SemanticColors.statusDanger : store.themeAccentColor)
                 }
             }
             .listStyle(.insetGrouped)

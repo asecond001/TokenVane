@@ -1,5 +1,63 @@
 import SwiftUI
 
+public struct TimeRangeControlBar: View {
+    @Namespace private var activeNamespace
+    @Bindable var store: AppStore
+    @State private var showingCustomSheet = false
+
+    public init(store: AppStore) {
+        self.store = store
+    }
+
+    public var body: some View {
+        LiquidGlassContainer(spacing: 0) {
+            HStack(spacing: 1) {
+                ForEach(TimeRangePreset.allCases) { preset in
+                    let active = store.timeRange == preset
+                    Button {
+                        if preset == .custom {
+                            showingCustomSheet = true
+                        } else {
+                            guard store.timeRange != preset else { return }
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                store.timeRange = preset
+                            }
+                            Task { await store.selectTimeRange(preset) }
+                        }
+                    } label: {
+                        Text(preset.title)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .tracking(VaneTypography.Tracking.compact)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                            .foregroundStyle(active ? store.themeAccentForeground : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 32)
+                            .frame(maxWidth: .infinity)
+                            .background {
+                                if active {
+                                    Capsule(style: .continuous)
+                                        .fill(store.themeAccentColor)
+                                        .matchedGeometryEffect(id: "activeRange", in: activeNamespace)
+                                }
+                            }
+                            .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
+                    .accessibilityIdentifier("rangeBar.\(preset.rawValue)")
+                }
+            }
+            .padding(3)
+            .liquidGlassControl(in: Capsule(style: .continuous), interactive: true, isEnabled: true)
+        }
+        .accessibilityIdentifier("global.timeRangeBar")
+        .sensoryFeedback(.selection, trigger: store.timeRange)
+        .sheet(isPresented: $showingCustomSheet) {
+            TimeRangePickerSheet(store: store)
+        }
+    }
+}
+
 public struct TimeRangePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: AppStore

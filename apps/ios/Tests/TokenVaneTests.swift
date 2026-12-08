@@ -1,6 +1,7 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import TokenVane
 
@@ -1775,5 +1776,40 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertTrue(silentOk)
         XCTAssertTrue(observedStates.isEmpty)
         XCTAssertGreaterThanOrEqual(counter.get(), 2)
+    }
+
+    @MainActor
+    func testThemeColorCodecRoundtripAndPersistence() throws {
+        XCTAssertEqual(ThemeColorCodec.normalizeHex(" 2b7bf4 "), "#2B7BF4")
+        XCTAssertEqual(ThemeColorCodec.normalizeHex("#1da678"), "#1DA678")
+        XCTAssertEqual(ThemeColorCodec.normalizeHex("invalid"), ThemeColorCodec.defaultHex)
+        XCTAssertEqual(ThemeColorCodec.normalizeHex(nil), ThemeColorCodec.defaultHex)
+
+        let emerald = ThemeColorCodec.color(fromHex: "#1DA678")
+        XCTAssertEqual(ThemeColorCodec.hex(from: emerald), "#1DA678")
+
+        XCTAssertEqual(ThemeColorCodec.contrastingForeground(forHex: "#2B7BF4"), .white)
+        XCTAssertNotEqual(ThemeColorCodec.contrastingForeground(forHex: "#FFF176"), .white)
+
+        let suiteName = "tokenvane.test.theme.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("theme.sqlite").path,
+            localDeviceName: "iPhone-Theme",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        let store = AppStore(core: actor, secrets: secrets, userDefaults: defaults)
+        XCTAssertEqual(store.themeAccentHex, ThemeColorCodec.defaultHex)
+
+        store.setThemeAccentHex("#e8683c")
+        XCTAssertEqual(store.themeAccentHex, "#E8683C")
+
+        let reloaded = AppStore(core: actor, secrets: secrets, userDefaults: defaults)
+        XCTAssertEqual(reloaded.themeAccentHex, "#E8683C")
     }
 }

@@ -161,6 +161,8 @@ private struct ReceiptPaperView: View {
 
 public struct ShareReceiptSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.vaneAccentColor) private var accentColor
+    @Environment(\.vaneAccentForeground) private var accentForeground
     public let report: MonthlyReportDTO
     public let currency: String
     public let usdToCnyRate: String
@@ -205,11 +207,12 @@ public struct ShareReceiptSheet: View {
                         Label(L10n.tr("receipt.action.share_png", default: "导出高清小票图片 (PNG)"), systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
                             .tracking(VaneTypography.Tracking.label)
-                            .foregroundStyle(SemanticColors.accentButtonForeground)
+                            .foregroundStyle(accentForeground)
                             .frame(maxWidth: 360)
                             .padding(.vertical, 12)
-                            .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.97))
                     .padding(.horizontal, 16)
                 }
                 .padding(.bottom, 24)

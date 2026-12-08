@@ -1,4 +1,120 @@
 import SwiftUI
+import UIKit
+
+public struct ThemeAccentPreset: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let hex: String
+    public let titleKey: String
+    public let defaultTitle: String
+
+    public init(id: String, hex: String, titleKey: String, defaultTitle: String) {
+        self.id = id
+        self.hex = hex
+        self.titleKey = titleKey
+        self.defaultTitle = defaultTitle
+    }
+}
+
+public enum ThemeColorCodec {
+    public static let defaultHex = "#2B7BF4"
+
+    public static let presets: [ThemeAccentPreset] = [
+        ThemeAccentPreset(id: "blue", hex: "#2B7BF4", titleKey: "theme.color.blue", defaultTitle: "经典蓝"),
+        ThemeAccentPreset(id: "green", hex: "#1DA678", titleKey: "theme.color.green", defaultTitle: "翡翠绿"),
+        ThemeAccentPreset(id: "orange", hex: "#E8683C", titleKey: "theme.color.orange", defaultTitle: "珊瑚橙"),
+        ThemeAccentPreset(id: "purple", hex: "#7C5CFA", titleKey: "theme.color.purple", defaultTitle: "靛紫"),
+        ThemeAccentPreset(id: "pink", hex: "#E0487A", titleKey: "theme.color.pink", defaultTitle: "玫红"),
+        ThemeAccentPreset(id: "teal", hex: "#169CB8", titleKey: "theme.color.teal", defaultTitle: "湖青"),
+        ThemeAccentPreset(id: "amber", hex: "#D98C1F", titleKey: "theme.color.amber", defaultTitle: "琥珀金"),
+        ThemeAccentPreset(id: "slate", hex: "#526075", titleKey: "theme.color.slate", defaultTitle: "石墨灰")
+    ]
+
+    public static func normalizeHex(_ raw: String?) -> String {
+        guard let raw else { return defaultHex }
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            .uppercased()
+        guard cleaned.count == 6,
+              cleaned.unicodeScalars.allSatisfy({
+                  ("0"..."9").contains($0) || ("A"..."F").contains($0)
+              }) else {
+            return defaultHex
+        }
+        return "#\(cleaned)"
+    }
+
+    public static func parseRGB(hex: String) -> (r: Double, g: Double, b: Double) {
+        let normalized = normalizeHex(hex)
+        let body = String(normalized.dropFirst())
+        guard let value = UInt32(body, radix: 16) else {
+            return (0.169, 0.482, 0.957)
+        }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return (r, g, b)
+    }
+
+    public static func color(fromHex hex: String) -> Color {
+        let rgb = parseRGB(hex: hex)
+        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+    }
+
+    public static func hex(from color: Color) -> String {
+        let resolved = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let ri = Int((min(1.0, max(0.0, r)) * 255.0).rounded())
+            let gi = Int((min(1.0, max(0.0, g)) * 255.0).rounded())
+            let bi = Int((min(1.0, max(0.0, b)) * 255.0).rounded())
+            return String(format: "#%02X%02X%02X", ri, gi, bi)
+        }
+        if let components = resolved.cgColor.components {
+            if components.count >= 3 {
+                let ri = Int((min(1.0, max(0.0, components[0])) * 255.0).rounded())
+                let gi = Int((min(1.0, max(0.0, components[1])) * 255.0).rounded())
+                let bi = Int((min(1.0, max(0.0, components[2])) * 255.0).rounded())
+                return String(format: "#%02X%02X%02X", ri, gi, bi)
+            } else if components.count >= 1 {
+                let gray = Int((min(1.0, max(0.0, components[0])) * 255.0).rounded())
+                return String(format: "#%02X%02X%02X", gray, gray, gray)
+            }
+        }
+        return defaultHex
+    }
+
+    public static func contrastingForeground(forHex hex: String) -> Color {
+        let rgb = parseRGB(hex: hex)
+        let luminance = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
+        return luminance > 0.68
+            ? Color(red: 0.067, green: 0.075, blue: 0.094)
+            : .white
+    }
+}
+
+private struct VaneAccentColorKey: EnvironmentKey {
+    static let defaultValue: Color = ThemeColorCodec.color(fromHex: ThemeColorCodec.defaultHex)
+}
+
+private struct VaneAccentForegroundKey: EnvironmentKey {
+    static let defaultValue: Color = .white
+}
+
+public extension EnvironmentValues {
+    var vaneAccentColor: Color {
+        get { self[VaneAccentColorKey.self] }
+        set { self[VaneAccentColorKey.self] = newValue }
+    }
+
+    var vaneAccentForeground: Color {
+        get { self[VaneAccentForegroundKey.self] }
+        set { self[VaneAccentForegroundKey.self] = newValue }
+    }
+}
 
 public enum VaneTypography {
     public enum Tracking {
@@ -309,6 +425,7 @@ public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
 }
 
 public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
+    @Environment(\.vaneAccentColor) private var accentColor
     @Namespace private var underlineNamespace
     public let options: [Option]
     @Binding public var selection: Option
@@ -346,7 +463,7 @@ public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
                                 .frame(height: 2)
                             if active {
                                 Capsule(style: .continuous)
-                                    .fill(SemanticColors.accentPrimary)
+                                    .fill(accentColor)
                                     .frame(height: 2)
                                     .matchedGeometryEffect(id: "activeUnderline", in: underlineNamespace)
                             }

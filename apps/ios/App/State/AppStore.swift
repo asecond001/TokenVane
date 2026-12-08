@@ -200,6 +200,7 @@ public struct LiveActivityFeedback: Equatable, Sendable {
 @MainActor
 public final class AppStore {
     private static let manualRateDraftKey = "tokenvane.manual_usd_to_cny_rate_draft"
+    private static let themeAccentHexKey = "tokenvane.theme.accent_hex"
 
     public var selectedTab: MainTab = .overview
     public var selectedDeviceId: String? = nil
@@ -254,6 +255,16 @@ public final class AppStore {
     public var manualRateDraft: String
     /// Latest local notification permission and armed quota schedule state.
     public var notificationStatus = NotificationStatusSnapshot(permission: .notDetermined, pendingCount: 0, nextFireAtMs: nil)
+    /// User-selected app-wide theme accent hex (Telegram-style coverage across tabs, toggles, buttons, heatmap).
+    public var themeAccentHex: String
+
+    public var themeAccentColor: Color {
+        ThemeColorCodec.color(fromHex: themeAccentHex)
+    }
+
+    public var themeAccentForeground: Color {
+        ThemeColorCodec.contrastingForeground(forHex: themeAccentHex)
+    }
 
     public var resetNotificationsEnabled: Bool {
         get { resetNotifier.notificationsEnabled }
@@ -306,6 +317,7 @@ public final class AppStore {
         self.isDemoMode = demoMode
         self.stageDemoPairing = stageDemoPairing
         self.manualRateDraft = userDefaults.string(forKey: Self.manualRateDraftKey) ?? "7.25"
+        self.themeAccentHex = ThemeColorCodec.normalizeHex(userDefaults.string(forKey: Self.themeAccentHexKey))
         self.resetNotifier = resetNotifier ?? QuotaResetNotifier.shared
 
         if let secrets {
@@ -1040,6 +1052,16 @@ public final class AppStore {
             lastErrorMessage = error.localizedDescription
             return nil
         }
+    }
+
+    public func setThemeAccentHex(_ rawHex: String) {
+        let normalized = ThemeColorCodec.normalizeHex(rawHex)
+        themeAccentHex = normalized
+        userDefaults.set(normalized, forKey: Self.themeAccentHexKey)
+    }
+
+    public func setThemeAccentColor(_ color: Color) {
+        setThemeAccentHex(ThemeColorCodec.hex(from: color))
     }
 
     public func setBackdrop(mode: String, presetId: String, opacity: Double) async {

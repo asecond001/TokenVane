@@ -3,6 +3,8 @@ import SwiftUI
 
 public struct QRScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.vaneAccentColor) private var accentColor
+    @Environment(\.vaneAccentForeground) private var accentForeground
     @State private var manualPayload = ""
     @State private var cameraError: String?
 
@@ -64,11 +66,12 @@ public struct QRScannerSheet: View {
                     Text(L10n.tr("scanner.import_button", default: "导入配对"))
                         .font(.subheadline.weight(.semibold))
                         .tracking(VaneTypography.Tracking.label)
-                        .foregroundStyle(SemanticColors.accentButtonForeground)
+                        .foregroundStyle(accentForeground)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.97))
                 .disabled(manualPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer()

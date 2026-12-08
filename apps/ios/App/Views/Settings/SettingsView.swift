@@ -42,9 +42,6 @@ public struct SettingsView: View {
     @State private var autoExchangeRate = true
     @State private var autoSyncPricing = true
     @State private var selectedTheme = "system"
-    @State private var bgMode = "none"
-    @State private var bgPresetId = "aurora_slate"
-    @State private var bgOpacity = 0.14
     @State private var resetNotifications = true
 
     @State private var showingPairingQR = false
@@ -124,10 +121,10 @@ public struct SettingsView: View {
                     Label(L10n.tr("settings.pair.scan_qr", default: "扫码配对"), systemImage: "qrcode.viewfinder")
                         .font(.caption.weight(.semibold))
                         .tracking(VaneTypography.Tracking.label)
-                        .foregroundStyle(SemanticColors.accentButtonForeground)
+                        .foregroundStyle(store.themeAccentForeground)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background(store.themeAccentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                 .accessibilityIdentifier("settings.scanQRButton")
@@ -188,7 +185,7 @@ public struct SettingsView: View {
             if let statusBanner {
                 Text(statusBanner)
                     .font(.caption)
-                    .foregroundStyle(SemanticColors.accentSlate)
+                    .foregroundStyle(store.themeAccentColor)
             }
         } header: {
             Text(L10n.tr("settings.pair.title", default: "快捷配对"))
@@ -286,10 +283,10 @@ public struct SettingsView: View {
             Text(L10n.tr("settings.sync.save", default: "保存并连接"))
                 .font(.subheadline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
-                .foregroundStyle(SemanticColors.accentButtonForeground)
+                .foregroundStyle(store.themeAccentForeground)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
-                .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(store.themeAccentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.97))
         .padding(.vertical, 4)
@@ -374,7 +371,7 @@ public struct SettingsView: View {
             HStack(spacing: 8) {
                 if store.isProvisioning {
                     ProgressView()
-                        .tint(SemanticColors.accentButtonForeground)
+                        .tint(store.themeAccentForeground)
                         .controlSize(.small)
                 }
                 Text(
@@ -385,10 +382,10 @@ public struct SettingsView: View {
                 .font(.subheadline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
             }
-            .foregroundStyle(SemanticColors.accentButtonForeground)
+            .foregroundStyle(store.themeAccentForeground)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
-            .background(SemanticColors.accentPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(store.themeAccentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(store.isProvisioning)
@@ -554,7 +551,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(SemanticColors.accentSlate)
+                    .foregroundStyle(store.themeAccentColor)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -579,7 +576,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(SemanticColors.accentSlate)
+                    .foregroundStyle(store.themeAccentColor)
                     Spacer()
                 }
             }
@@ -648,84 +645,52 @@ public struct SettingsView: View {
                 }
             }
 
-            HStack {
-                Text(L10n.tr("settings.backdrop.mode", default: "背景模式"))
-                    .font(.subheadline)
-                Spacer()
-                Picker(L10n.tr("settings.backdrop.mode", default: "背景模式"), selection: $bgMode) {
-                    Text(L10n.tr("settings.backdrop.none", default: "纯净底色")).tag("none")
-                    Text(L10n.tr("settings.backdrop.gradient", default: "氛围光影")).tag("gradient")
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 190)
-                .onChange(of: bgMode) { _, val in
-                    guard val != store.bootstrap?.preferences.bgMode else { return }
-                    Task { await store.setBackdrop(mode: val, presetId: bgPresetId, opacity: bgOpacity) }
-                }
-            }
+            ColorPicker(
+                L10n.tr("settings.theme_color.title", default: "主题色"),
+                selection: Binding(
+                    get: { store.themeAccentColor },
+                    set: { store.setThemeAccentColor($0) }
+                ),
+                supportsOpacity: false
+            )
+            .font(.subheadline)
+            .accessibilityIdentifier("settings.themeColorPicker")
 
-            if bgMode == "gradient" {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                    spacing: 8
-                ) {
-                    ForEach(BackdropPresetOption.allPresets) { preset in
-                        let selected = bgPresetId == preset.id
-                        Button {
-                            bgPresetId = preset.id
-                            Task { await store.setBackdrop(mode: "gradient", presetId: preset.id, opacity: bgOpacity) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                LinearGradient(
-                                    colors: [preset.darkStops[0], preset.darkStops[1]],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
+            HStack(spacing: 10) {
+                ForEach(ThemeColorCodec.presets) { preset in
+                    let isSelected = store.themeAccentHex == preset.hex
+                    let swatchColor = ThemeColorCodec.color(fromHex: preset.hex)
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                            store.setThemeAccentHex(preset.hex)
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(swatchColor)
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isSelected ? Color.primary : Color.black.opacity(0.08),
+                                            lineWidth: isSelected ? 2 : 0.75
+                                        )
+                                        .padding(isSelected ? -3 : 0)
                                 )
-                                .frame(width: 24, height: 24)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(preset.title)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(preset.subtitle)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(ThemeColorCodec.contrastingForeground(forHex: preset.hex))
                             }
-                            .padding(8)
-                            .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? SemanticColors.accentSlate : SemanticColors.hairline,
-                                        lineWidth: selected ? 1.5 : 1
-                                    )
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
                     }
-                }
-                .padding(.vertical, 4)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(L10n.tr("settings.backdrop.opacity", default: "光影浓度"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int((bgOpacity * 100).rounded()))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: $bgOpacity, in: 0.05...0.55, step: 0.02) { editing in
-                        if !editing {
-                            Task { await store.setBackdrop(mode: bgMode, presetId: bgPresetId, opacity: bgOpacity) }
-                        }
-                    }
+                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.90))
+                    .accessibilityLabel(L10n.tr(preset.titleKey, default: preset.defaultTitle))
                 }
             }
+            .sensoryFeedback(.selection, trigger: store.themeAccentHex)
 
             Toggle(L10n.tr("settings.prefs.reset_notifications", default: "配额重置通知"), isOn: $resetNotifications)
                 .font(.subheadline)
@@ -759,7 +724,7 @@ public struct SettingsView: View {
                         openURL(settingsURL)
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(SemanticColors.accentSlate)
+                    .foregroundStyle(store.themeAccentColor)
                 }
             case .notDetermined:
                 Text(L10n.tr("settings.notifications.permission_pending", default: "待授权系统通知"))
@@ -770,7 +735,7 @@ public struct SettingsView: View {
                     Task { _ = await store.requestNotificationPermissionAndReconcile() }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(SemanticColors.accentSlate)
+                .foregroundStyle(store.themeAccentColor)
             case .authorized:
                 Group {
                     if let nextMs = status.nextFireAtMs {
@@ -798,14 +763,14 @@ public struct SettingsView: View {
                     }
                 }
                 .font(.caption.weight(.medium))
-                .foregroundStyle(SemanticColors.accentSlate)
+                .foregroundStyle(store.themeAccentColor)
             }
         }
     }
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.2"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.3"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }
@@ -830,9 +795,6 @@ public struct SettingsView: View {
             autoExchangeRate = boot.preferences.exchangeRateAuto
             autoSyncPricing = boot.preferences.autoSyncPricing
             selectedTheme = boot.preferences.theme
-            bgMode = boot.preferences.bgMode
-            bgPresetId = boot.preferences.bgPresetId
-            bgOpacity = boot.preferences.bgOpacity
             cfApiToken = store.loadSecretMasked(account: .cloudflareApiToken)
         }
         if hydratedSyncRevision != store.syncConfigRevision {

@@ -4,19 +4,13 @@ public struct GlobalFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: AppStore
     public let showProviderFilter: Bool
-    public let showTimeRange: Bool
-    public let onOpenCustomTimeRange: () -> Void
 
     public init(
         store: AppStore,
-        showProviderFilter: Bool = true,
-        showTimeRange: Bool = false,
-        onOpenCustomTimeRange: @escaping () -> Void = {}
+        showProviderFilter: Bool = true
     ) {
         self.store = store
         self.showProviderFilter = showProviderFilter
-        self.showTimeRange = showTimeRange
-        self.onOpenCustomTimeRange = onOpenCustomTimeRange
     }
 
     public var body: some View {
@@ -33,7 +27,7 @@ public struct GlobalFilterSheet: View {
                             Text(store.currency == "CNY" ? "CNY (¥)" : "USD ($)")
                                 .font(.subheadline.weight(.semibold))
                                 .tabularMetrics()
-                                .foregroundStyle(SemanticColors.accentSlate)
+                                .foregroundStyle(store.themeAccentColor)
                         }
                     }
                     .accessibilityIdentifier("global.currencyToggle")
@@ -71,7 +65,7 @@ public struct GlobalFilterSheet: View {
                             if store.selectedDeviceId == nil {
                                 Image(systemName: "checkmark")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(SemanticColors.accentPrimary)
+                                    .foregroundStyle(store.themeAccentColor)
                             }
                         }
                     }
@@ -88,7 +82,7 @@ public struct GlobalFilterSheet: View {
                                     if store.selectedDeviceId == dev.deviceId {
                                         Image(systemName: "checkmark")
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(SemanticColors.accentPrimary)
+                                            .foregroundStyle(store.themeAccentColor)
                                     }
                                 }
                             }
@@ -109,7 +103,7 @@ public struct GlobalFilterSheet: View {
                                 if store.selectedProviderId == nil {
                                     Image(systemName: "checkmark")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(SemanticColors.accentPrimary)
+                                        .foregroundStyle(store.themeAccentColor)
                                 }
                             }
                         }
@@ -128,61 +122,11 @@ public struct GlobalFilterSheet: View {
                                     if store.selectedProviderId == providerId {
                                         Image(systemName: "checkmark")
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(SemanticColors.accentPrimary)
+                                            .foregroundStyle(store.themeAccentColor)
                                     }
                                 }
                             }
                         }
-                    }
-                    .listRowBackground(SemanticColors.surfaceCard)
-                }
-
-                if showTimeRange {
-                    Section(L10n.tr("filter.section.range", default: "时间范围")) {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 72), spacing: 8)],
-                            spacing: 8
-                        ) {
-                            ForEach(TimeRangePreset.allCases.filter { $0 != .custom }) { preset in
-                                let active = store.timeRange == preset
-                                Button {
-                                    Task { await store.selectTimeRange(preset) }
-                                } label: {
-                                    Text(preset.title)
-                                        .font(.caption.weight(active ? .semibold : .medium))
-                                        .tracking(VaneTypography.Tracking.label)
-                                        .foregroundStyle(active ? SemanticColors.accentButtonForeground : .primary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            active ? SemanticColors.accentPrimary : SemanticColors.surfaceSubtle,
-                                            in: Capsule(style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("range.\(preset.rawValue)")
-                            }
-                        }
-                        .padding(.vertical, 4)
-
-                        Button {
-                            dismiss()
-                            onOpenCustomTimeRange()
-                        } label: {
-                            HStack {
-                                Label(L10n.tr("filter.custom_range", default: "自定义起止时间…"), systemImage: "calendar")
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Text(store.resolvedDateSpanLabel)
-                                    .font(.caption)
-                                    .tabularMetrics()
-                                    .foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .accessibilityIdentifier("range.spanButton")
                     }
                     .listRowBackground(SemanticColors.surfaceCard)
                 }

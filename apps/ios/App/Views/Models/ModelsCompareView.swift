@@ -52,6 +52,10 @@ public struct ModelsCompareView: View {
                 ) { $0.title }
                 .accessibilityIdentifier("models.subTabPicker")
 
+                if subTab != .catalog {
+                    TimeRangeControlBar(store: store)
+                }
+
                 Group {
                     switch subTab {
                     case .compare:
@@ -386,7 +390,7 @@ public struct ModelsCompareView: View {
                                 if row.effectivePricing?.isUserOverride == true {
                                     Text(L10n.tr("models.pricing.override_badge", default: "自定义价"))
                                         .font(.caption2)
-                                        .foregroundStyle(SemanticColors.accentSlate)
+                                        .foregroundStyle(store.themeAccentColor)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
@@ -518,7 +522,7 @@ public struct ModelsCompareView: View {
                                             : L10n.tr("models.speed.basis_end_to_end", default: "全程速度")
                                     )
                                     .font(.caption2)
-                                    .foregroundStyle(basis == .decode ? SemanticColors.accentSlate : .secondary)
+                                    .foregroundStyle(basis == .decode ? store.themeAccentColor : .secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
@@ -630,7 +634,7 @@ public struct ModelsCompareView: View {
                         editingPricingDraft = PricingOverrideDraft.empty(defaultProvider: store.selectedProviderId ?? "claude_code")
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(SemanticColors.accentSlate)
+                    .foregroundStyle(store.themeAccentColor)
                 }
             }
             .surfaceCard()
@@ -654,7 +658,7 @@ public struct ModelsCompareView: View {
                                     if entry.isUserOverride {
                                         Text(L10n.tr("models.pricing.override_badge", default: "自定义"))
                                             .font(.caption2)
-                                            .foregroundStyle(SemanticColors.accentSlate)
+                                            .foregroundStyle(store.themeAccentColor)
                                     }
                                 }
                                 Text("In \(formatUsdPerM(entry.inputPerMMicroUsd)) · Out \(formatUsdPerM(entry.outputPerMMicroUsd)) · Cache \(formatUsdPerM(entry.cacheReadPerMMicroUsd))")
@@ -675,7 +679,7 @@ public struct ModelsCompareView: View {
                                     editingPricingDraft = PricingOverrideDraft.from(entry: entry)
                                 }
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(SemanticColors.accentSlate)
+                                .foregroundStyle(store.themeAccentColor)
                             }
                         }
                         .padding(.vertical, 5)

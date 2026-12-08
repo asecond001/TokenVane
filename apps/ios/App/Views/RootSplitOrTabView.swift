@@ -4,19 +4,14 @@ public struct RootSplitOrTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: AppStore
     @State private var showingFilterSheet = false
-    @State private var showingTimeRangeSheet = false
 
     public init(store: AppStore) {
         self.store = store
     }
 
     private var backdropLayer: some View {
-        let prefs = store.bootstrap?.preferences
-        return WorkspaceBackdropView(
-            mode: prefs?.bgMode ?? "none",
-            presetId: prefs?.bgPresetId ?? "aurora_slate",
-            opacity: prefs?.bgOpacity ?? 0.14
-        )
+        SemanticColors.surfaceCanvas
+            .ignoresSafeArea()
     }
 
     public var body: some View {
@@ -29,7 +24,9 @@ public struct RootSplitOrTabView: View {
         }
         .tracking(VaneTypography.Tracking.body)
         .background(backdropLayer)
-        .tint(SemanticColors.accentPrimary)
+        .tint(store.themeAccentColor)
+        .environment(\.vaneAccentColor, store.themeAccentColor)
+        .environment(\.vaneAccentForeground, store.themeAccentForeground)
         .overlay(alignment: .top) {
             resetToastOverlay
         }
@@ -45,18 +42,8 @@ public struct RootSplitOrTabView: View {
         .sheet(isPresented: $showingFilterSheet) {
             GlobalFilterSheet(
                 store: store,
-                showProviderFilter: store.selectedTab != .quotas,
-                showTimeRange: showsTimeRangeControls(for: store.selectedTab),
-                onOpenCustomTimeRange: {
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(220))
-                        showingTimeRangeSheet = true
-                    }
-                }
+                showProviderFilter: store.selectedTab != .quotas
             )
-        }
-        .sheet(isPresented: $showingTimeRangeSheet) {
-            TimeRangePickerSheet(store: store)
         }
         .alert(
             L10n.tr("pairing.alert.title", default: "连接云同步"),
@@ -225,11 +212,16 @@ public struct RootSplitOrTabView: View {
             Spacer(minLength: 8)
 
             switch tab {
-            case .overview, .quotas:
+            case .overview, .analytics, .models, .quotas:
                 Button {
                     showingFilterSheet = true
                 } label: {
                     HStack(spacing: 6) {
+                        if hasActiveScopeFilter {
+                            Circle()
+                                .fill(store.themeAccentColor)
+                                .frame(width: 6, height: 6)
+                        }
                         Text(compactScopeSummary(for: tab))
                             .font(.caption.weight(.medium))
                             .tracking(VaneTypography.Tracking.label)
@@ -253,47 +245,6 @@ public struct RootSplitOrTabView: View {
                 }
                 .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
                 .accessibilityIdentifier("global.filterPill")
-
-            case .analytics, .models:
-                LiquidGlassContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button {
-                            showingTimeRangeSheet = true
-                        } label: {
-                            Text(compactRangeLabel)
-                                .font(.caption.weight(.medium))
-                                .tracking(VaneTypography.Tracking.label)
-                                .tabularMetrics()
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .liquidGlassControl(interactive: true)
-                        }
-                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
-                        .accessibilityIdentifier("global.rangePill")
-
-                        Button {
-                            showingFilterSheet = true
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "line.3.horizontal.decrease")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 34, height: 34)
-                                    .liquidGlassControl(in: Circle(), interactive: true)
-                                if hasActiveScopeFilter {
-                                    Circle()
-                                        .fill(SemanticColors.statusLive)
-                                        .frame(width: 7, height: 7)
-                                        .offset(x: -1, y: 1)
-                                }
-                            }
-                        }
-                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
-                        .accessibilityIdentifier("global.filterPill")
-                    }
-                }
 
             case .settings:
                 Button {
@@ -327,10 +278,6 @@ public struct RootSplitOrTabView: View {
 
     private var hasActiveScopeFilter: Bool {
         store.selectedDeviceId != nil || store.selectedProviderId != nil
-    }
-
-    private var compactRangeLabel: String {
-        store.timeRange == .custom ? store.resolvedDateSpanLabel : store.timeRange.title
     }
 
     private func compactScopeSummary(for tab: MainTab) -> String {

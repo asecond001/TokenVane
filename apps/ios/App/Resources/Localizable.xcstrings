@@ -424,8 +424,8 @@
     },
     "analytics.granularity": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Interval" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "统计间隔" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Granularity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粒度" } }
       }
     },
     "dim.provider": {
@@ -2348,30 +2348,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "外观与通知" } }
       }
     },
-    "settings.backdrop.mode": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Backdrop Mode" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景模式" } }
-      }
-    },
-    "settings.backdrop.none": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Solid" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "纯净底色" } }
-      }
-    },
-    "settings.backdrop.gradient": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ambient" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "氛围光影" } }
-      }
-    },
-    "settings.backdrop.opacity": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ambient Opacity" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "光影浓度" } }
-      }
-    },
     "models.frontier.basis_list": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "API List" } },
@@ -2760,6 +2736,66 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Next alert %@" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "下次提醒 %@" } }
+      }
+    },
+    "settings.theme_color.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Theme Color" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主题色" } }
+      }
+    },
+    "theme.color.blue": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Blue" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "经典蓝" } }
+      }
+    },
+    "theme.color.green": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Emerald" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "翡翠绿" } }
+      }
+    },
+    "theme.color.orange": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Coral" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "珊瑚橙" } }
+      }
+    },
+    "theme.color.purple": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Violet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "靛紫" } }
+      }
+    },
+    "theme.color.pink": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rose" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "玫红" } }
+      }
+    },
+    "theme.color.teal": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Teal" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "湖青" } }
+      }
+    },
+    "theme.color.amber": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Amber" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "琥珀金" } }
+      }
+    },
+    "theme.color.slate": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Graphite" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "石墨灰" } }
+      }
+    },
+    "analytics.granularity_chip": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Granularity: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粒度: %@" } }
       }
     }
   }
