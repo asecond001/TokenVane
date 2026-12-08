@@ -339,7 +339,7 @@ export function TrayPopupPage() {
           className="btn-primary flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11.5px] font-medium cursor-pointer"
           style={{
             backgroundColor: 'var(--accent-primary)',
-            color: '#ffffff',
+            color: 'var(--accent-primary-fg)',
           }}
         >
           <ExternalLink className="w-3 h-3" />

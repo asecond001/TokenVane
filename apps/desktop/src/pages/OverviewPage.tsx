@@ -436,7 +436,7 @@ export function OverviewPage() {
                 </div>
                 <InlineProgressBar
                   percent={model.token_share_percent}
-                  accentColor="var(--accent-sky)"
+                  accentColor="var(--accent-primary)"
                   heightPx={3}
                 />
               </div>

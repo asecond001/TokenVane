@@ -1,6 +1,11 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { create } from 'zustand';
 import { isTauriRuntime } from '../lib/ipc';
+import {
+  applyThemeAccentToDocument,
+  loadStoredThemeAccentHex,
+  saveStoredThemeAccentHex,
+} from '../lib/themeAccent';
 import type { AnalyticsFilter, CurrencyCode, ThemeMode } from '../types/ipc';
 
 export type NavPage =
@@ -55,6 +60,10 @@ function applyDomAndNativeTheme(mode: ThemeMode, resolved: ResolvedTheme): void 
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = resolved;
   }
+  applyThemeAccentToDocument(
+    useWorkspaceStore?.getState().themeAccentHex ?? loadStoredThemeAccentHex(),
+    resolved
+  );
   if (isTauriRuntime() && lastNativeTheme !== mode) {
     lastNativeTheme = mode;
     try {
@@ -308,6 +317,7 @@ interface WorkspaceState {
   usdToCnyRate: string;
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  themeAccentHex: string;
   tzOffsetMinutes: number;
 
   setActivePage: (page: NavPage) => void;
@@ -319,6 +329,7 @@ interface WorkspaceState {
   setCurrency: (currency: CurrencyCode) => void;
   setUsdToCnyRate: (rate: string) => void;
   setTheme: (theme: ThemeMode) => void;
+  setThemeAccentHex: (hex: string) => void;
   getFilter: () => AnalyticsFilter;
 }
 
@@ -346,6 +357,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   usdToCnyRate: '7.25',
   theme: 'dark',
   resolvedTheme: 'dark',
+  themeAccentHex: loadStoredThemeAccentHex(),
   tzOffsetMinutes: new Date().getTimezoneOffset() * -1,
 
   setActivePage: (activePage) => set({ activePage }),
@@ -372,6 +384,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     applyDomAndNativeTheme(theme, resolvedTheme);
     set({ theme, resolvedTheme });
   },
+  setThemeAccentHex: (rawHex) => {
+    const normalized = saveStoredThemeAccentHex(rawHex);
+    applyThemeAccentToDocument(normalized, get().resolvedTheme);
+    set({ themeAccentHex: normalized });
+  },
 
   getFilter: () => {
     const state = get();
@@ -387,3 +404,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     };
   },
 }));
+
+applyThemeAccentToDocument(
+  useWorkspaceStore.getState().themeAccentHex,
+  useWorkspaceStore.getState().resolvedTheme
+);

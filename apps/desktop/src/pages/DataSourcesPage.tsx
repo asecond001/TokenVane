@@ -446,7 +446,7 @@ export function DataSourcesPage() {
           className="btn-primary flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
           style={{
             backgroundColor: 'var(--accent-primary)',
-            color: '#ffffff',
+            color: 'var(--accent-primary-fg)',
           }}
         >
           <RefreshCw
@@ -719,7 +719,7 @@ export function DataSourcesPage() {
                               className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
                               style={{
                                 backgroundColor: 'var(--accent-primary)',
-                                color: '#ffffff',
+                                color: 'var(--accent-primary-fg)',
                               }}
                             >
                               对账 7d
@@ -732,7 +732,7 @@ export function DataSourcesPage() {
                               className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
                               style={{
                                 backgroundColor: 'var(--accent-primary)',
-                                color: '#ffffff',
+                                color: 'var(--accent-primary-fg)',
                               }}
                             >
                               刷新余额
@@ -896,7 +896,7 @@ export function DataSourcesPage() {
                       className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--accent-primary)',
-                        color: '#ffffff',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -1007,7 +1007,7 @@ export function DataSourcesPage() {
                 className="btn-primary px-3 py-1 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
                 style={{
                   backgroundColor: 'var(--accent-primary)',
-                  color: '#ffffff',
+                  color: 'var(--accent-primary-fg)',
                 }}
               >
                 开启接收
@@ -1393,7 +1393,7 @@ export function DataSourcesPage() {
                   className="btn-primary px-3 py-1 text-[11.5px] font-medium rounded-lg cursor-pointer disabled:opacity-50"
                   style={{
                     backgroundColor: 'var(--accent-primary)',
-                    color: '#ffffff',
+                    color: 'var(--accent-primary-fg)',
                   }}
                 >
                   保存规则

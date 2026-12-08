@@ -7,6 +7,7 @@ import { WorkspaceBackdrop } from '../components/WorkspaceBackdrop';
 import { getChartTheme } from '../lib/chartTheme';
 import { TOKEN_TYPE_COLORS } from '../lib/format';
 import { ipc } from '../lib/ipc';
+import { DEFAULT_THEME_ACCENT_HEX, THEME_ACCENT_STORAGE_KEY } from '../lib/themeAccent';
 import { ModelsPricingPage } from '../pages/ModelsPricingPage';
 import { MonthlyPage, computeHeatmapIntensityLevels } from '../pages/MonthlyPage';
 import { OverviewPage } from '../pages/OverviewPage';
@@ -239,70 +240,48 @@ describe('Custom Background controls & <WorkspaceBackdrop />', () => {
     expect(dataUrlSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('updates background presets, opacity/blur sliders, and clears wallpaper in PreferencesPage', async () => {
-    const initialPrefs = makePreferences({
-      bg_mode: 'none',
-      bg_image_path: 'wallpaper_old.png',
-      bg_preset_id: 'aurora_slate',
-      bg_opacity: 0.18,
-      bg_blur_px: 16,
-    });
+  it('updates theme accent presets, custom spectrum picker, CSS tokens, and heatmap ramp in PreferencesPage', async () => {
+    const initialPrefs = makePreferences();
     vi.spyOn(ipc, 'getBootstrapState').mockResolvedValue(makeBootstrap(initialPrefs));
     vi.spyOn(ipc, 'getPreferences').mockResolvedValue(initialPrefs);
-    const updatePrefsSpy = vi
-      .spyOn(ipc, 'updatePreferences')
-      .mockImplementation(async (next) => next);
-    const clearBgSpy = vi.spyOn(ipc, 'clearBackgroundImage').mockResolvedValue(undefined);
 
     renderWithQuery(<PreferencesPage />);
 
-    expect(await screen.findByText('自定义背景')).toBeInTheDocument();
+    expect(await screen.findByText('主题色')).toBeInTheDocument();
+    expect(document.documentElement.style.getPropertyValue('--accent-primary')).toBe(
+      DEFAULT_THEME_ACCENT_HEX
+    );
 
-    // Switch to Gradient mode
-    fireEvent.click(screen.getByRole('button', { name: '微光渐变' }));
-    await waitFor(() => {
-      expect(updatePrefsSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ bg_mode: 'gradient' })
-      );
-    });
+    // Select 翡翠绿 (#1DA678)
+    const greenSwatch = screen.getByRole('button', { name: '翡翠绿' });
+    fireEvent.click(greenSwatch);
 
-    // All 4 presets appear; select '北欧霜蓝'
-    expect(await screen.findByText('极光石板')).toBeInTheDocument();
-    expect(screen.getByText('黑曜薄雾')).toBeInTheDocument();
-    expect(screen.getByText('琥珀暮光')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /北欧霜蓝/ }));
-    await waitFor(() => {
-      expect(updatePrefsSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bg_mode: 'gradient', bg_preset_id: 'nordic_frost' })
-      );
-    });
+    expect(useWorkspaceStore.getState().themeAccentHex).toBe('#1DA678');
+    expect(window.localStorage.getItem(THEME_ACCENT_STORAGE_KEY)).toBe('#1DA678');
+    expect(document.documentElement.style.getPropertyValue('--accent-primary')).toBe('#1DA678');
+    expect(greenSwatch.getAttribute('aria-pressed')).toBe('true');
 
-    // Adjust opacity & blur sliders and release pointer to flush persistence
-    const opacitySlider = screen.getByLabelText('背景可见度');
-    fireEvent.change(opacitySlider, { target: { value: '0.42' } });
-    fireEvent.pointerUp(opacitySlider);
-    await waitFor(() => {
-      expect(updatePrefsSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bg_opacity: 0.42 })
-      );
-    });
+    // Verify heatmap ramp adapts dynamically to the selected theme accent
+    const darkGreenChart = getChartTheme('dark', '#1DA678');
+    const lightGreenChart = getChartTheme('light', '#1DA678');
+    const darkBlueChart = getChartTheme('dark', DEFAULT_THEME_ACCENT_HEX);
+    expect(darkGreenChart.accentColor).toBe('#1DA678');
+    expect(darkGreenChart.heatmapRamp).not.toEqual(darkBlueChart.heatmapRamp);
+    expect(lightGreenChart.heatmapRamp[2]).not.toBe(lightGreenChart.heatmapRamp[3]);
 
-    const blurSlider = screen.getByLabelText('模糊度');
-    fireEvent.change(blurSlider, { target: { value: '24' } });
-    fireEvent.pointerUp(blurSlider);
-    await waitFor(() => {
-      expect(updatePrefsSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bg_blur_px: 24 })
-      );
-    });
+    // Select a custom color from the spectrum picker
+    const colorInput = screen.getByLabelText('自定义主题色') as HTMLInputElement;
+    fireEvent.change(colorInput, { target: { value: '#ff6b35' } });
+    expect(useWorkspaceStore.getState().themeAccentHex).toBe('#FF6B35');
+    expect(document.documentElement.style.getPropertyValue('--accent-primary')).toBe('#FF6B35');
 
-    // Switch to Image mode and clear existing wallpaper
-    fireEvent.click(screen.getByRole('button', { name: '本地壁纸' }));
-    expect(await screen.findByText('当前壁纸：wallpaper_old.png')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '清除壁纸' }));
-    await waitFor(() => {
-      expect(clearBgSpy).toHaveBeenCalledTimes(1);
-    });
+    // Reset to default accent
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
+    expect(useWorkspaceStore.getState().themeAccentHex).toBe(DEFAULT_THEME_ACCENT_HEX);
+    expect(document.documentElement.style.getPropertyValue('--accent-primary')).toBe(
+      DEFAULT_THEME_ACCENT_HEX
+    );
+    expect(screen.queryByRole('button', { name: '恢复默认' })).not.toBeInTheDocument();
   });
 });
 
@@ -498,7 +477,7 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       pulseChart.getAttribute('data-option-json') || '{}'
     ) as EChartMockOption;
     expect(pulseOption.series?.[0]?.itemStyle?.color).toBe(TOKEN_TYPE_COLORS.input);
-    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#5B7C99');
+    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#4F6BF0');
     cleanup();
 
     vi.spyOn(ipc, 'getTrends').mockResolvedValue(

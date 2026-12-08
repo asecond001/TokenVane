@@ -169,7 +169,7 @@ export function ShareReceiptDialog({
             disabled={busy}
             onClick={() => void saveImage()}
             className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--accent-primary)', color: '#ffffff' }}
+            style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-primary-fg)' }}
           >
             <Download className="w-3.5 h-3.5" />
             <span>保存图片</span>

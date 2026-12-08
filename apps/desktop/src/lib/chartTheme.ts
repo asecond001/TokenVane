@@ -1,8 +1,14 @@
 import { useMemo } from 'react';
+import {
+  DEFAULT_THEME_ACCENT_HEX,
+  computeHeatmapRamp,
+  normalizeThemeAccentHex,
+} from './themeAccent';
 import { useWorkspaceStore, type ResolvedTheme } from '../stores/workspaceStore';
 
 export interface ChartTheme {
   isLight: boolean;
+  accentColor: string;
   canvasBg: string;
   textPrimary: string;
   textSecondary: string;
@@ -19,7 +25,7 @@ export interface ChartTheme {
   heatmapRamp: [string, string, string, string];
 }
 
-const DARK_CHART_THEME: ChartTheme = {
+const DARK_BASE_THEME: Omit<ChartTheme, 'accentColor' | 'heatmapRamp'> = {
   isLight: false,
   canvasBg: '#151921',
   textPrimary: '#EDF0F5',
@@ -34,10 +40,9 @@ const DARK_CHART_THEME: ChartTheme = {
   dashedTrendColor: '#475569',
   heatmapEmptyColor: '#1E242E',
   heatmapBorderColor: '#151921',
-  heatmapRamp: ['#243545', '#3B5873', '#6085A6', '#B4CFE6'],
 };
 
-const LIGHT_CHART_THEME: ChartTheme = {
+const LIGHT_BASE_THEME: Omit<ChartTheme, 'accentColor' | 'heatmapRamp'> = {
   isLight: true,
   canvasBg: '#ffffff',
   textPrimary: '#111827',
@@ -52,14 +57,26 @@ const LIGHT_CHART_THEME: ChartTheme = {
   dashedTrendColor: '#CBD5E1',
   heatmapEmptyColor: '#EFF2F6',
   heatmapBorderColor: '#ffffff',
-  heatmapRamp: ['#D9E4EE', '#9FB8CD', '#5B7C99', '#253D54'],
 };
 
-export function getChartTheme(resolvedTheme: ResolvedTheme): ChartTheme {
-  return resolvedTheme === 'light' ? LIGHT_CHART_THEME : DARK_CHART_THEME;
+export function getChartTheme(
+  resolvedTheme: ResolvedTheme,
+  accentHex = DEFAULT_THEME_ACCENT_HEX
+): ChartTheme {
+  const normalized = normalizeThemeAccentHex(accentHex);
+  const base = resolvedTheme === 'light' ? LIGHT_BASE_THEME : DARK_BASE_THEME;
+  return {
+    ...base,
+    accentColor: normalized,
+    heatmapRamp: computeHeatmapRamp(normalized, resolvedTheme),
+  };
 }
 
 export function useChartTheme(): ChartTheme {
   const resolvedTheme = useWorkspaceStore((state) => state.resolvedTheme);
-  return useMemo(() => getChartTheme(resolvedTheme), [resolvedTheme]);
+  const themeAccentHex = useWorkspaceStore((state) => state.themeAccentHex);
+  return useMemo(
+    () => getChartTheme(resolvedTheme, themeAccentHex),
+    [resolvedTheme, themeAccentHex]
+  );
 }

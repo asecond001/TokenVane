@@ -302,7 +302,7 @@ function ComparisonView() {
                     {isCheapestProvider ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
-                        style={{ backgroundColor: 'rgba(92, 141, 118, 0.13)', color: 'var(--accent-emerald)' }}
+                        style={{ backgroundColor: 'var(--status-live-soft)', color: 'var(--accent-emerald)' }}
                         title="最低单价"
                       >
                         {fmtPerM(p.cost_per_m_micro_usd)}
@@ -316,7 +316,7 @@ function ComparisonView() {
                     {isFastestProvider ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
-                        style={{ backgroundColor: 'rgba(91, 124, 153, 0.12)', color: 'var(--text-primary)' }}
+                        style={{ backgroundColor: 'var(--accent-tonal-bg)', color: 'var(--accent-tonal-text)' }}
                         title="最快速率"
                       >
                         {formatTps(p.mean_tps)}
@@ -415,7 +415,7 @@ function ComparisonView() {
                     {isCheapest && !r.price_fallback ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
-                        style={{ backgroundColor: 'rgba(92, 141, 118, 0.13)', color: 'var(--accent-emerald)' }}
+                        style={{ backgroundColor: 'var(--status-live-soft)', color: 'var(--accent-emerald)' }}
                         title="最低单价"
                       >
                         {fmtPerM(r.cost_per_m_micro_usd)}
@@ -429,7 +429,7 @@ function ComparisonView() {
                     {isFastest ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
-                        style={{ backgroundColor: 'rgba(91, 124, 153, 0.12)', color: 'var(--text-primary)' }}
+                        style={{ backgroundColor: 'var(--accent-tonal-bg)', color: 'var(--accent-tonal-text)' }}
                         title="最快速率"
                       >
                         {formatTps(r.mean_tps)}

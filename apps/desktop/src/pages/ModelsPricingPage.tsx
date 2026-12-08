@@ -522,7 +522,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             type: 'bar',
             stack: 'cost-eff',
             barMaxWidth: 16,
-            itemStyle: { color: '#5B7C99' },
+            itemStyle: { color: chartTheme.accentColor },
             data: ordered.map((r) => r.estimated_cost_micro_usd),
           },
           {
@@ -531,7 +531,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             type: 'bar',
             stack: 'cost-eff',
             barMaxWidth: 16,
-            itemStyle: { color: '#5C8D76' },
+            itemStyle: { color: '#249B74' },
             data: ordered.map((r) => r.cache_saved_micro_usd),
           },
         ],
@@ -1252,7 +1252,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
                     className="btn-primary px-3.5 py-1.5 text-[12px] font-medium rounded-lg cursor-pointer disabled:opacity-50"
                     style={{
                       backgroundColor: 'var(--accent-primary)',
-                      color: '#ffffff',
+                      color: 'var(--accent-primary-fg)',
                     }}
                   >
                     {saveOverrideMutation.isPending ? '保存并重算中…' : '保存并生效'}

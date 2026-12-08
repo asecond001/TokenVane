@@ -57,7 +57,7 @@ const METRICS: Array<{ id: TrendMetric; label: string }> = [
   { id: 'requests', label: '请求频次' },
 ];
 
-const PALETTE = ['#5B7C99', '#5C8D76', '#C48B5C', '#8C7A8E', '#6D9297', '#B57D82', '#7E8A97'];
+const PALETTE = ['#4F6BF0', '#249B74', '#D96B43', '#1B9BB5', '#8B5CF6', '#D99126', '#CF4F86'];
 
 function resolveSeriesColor(dimension: StackDimension, key: string, index: number): string {
   if (dimension === 'provider') {
@@ -642,15 +642,15 @@ export function TrendsPage() {
                 onClick={() => setComparePrevious((v) => !v)}
                 className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap"
                 style={{
-                  border: '1px solid var(--border-subtle)',
-                  backgroundColor: comparePrevious ? 'var(--bg-hover)' : 'transparent',
-                  color: comparePrevious ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  border: comparePrevious ? '1px solid var(--accent-primary)' : '1px solid var(--border-subtle)',
+                  backgroundColor: comparePrevious ? 'var(--accent-primary)' : 'transparent',
+                  color: comparePrevious ? 'var(--accent-primary-fg)' : 'var(--text-secondary)',
                 }}
               >
                 <span
                   aria-hidden="true"
                   className="inline-block w-3.5 border-t border-dashed"
-                  style={{ borderColor: comparePrevious ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                  style={{ borderColor: comparePrevious ? 'var(--accent-primary-fg)' : 'var(--text-muted)' }}
                 />
                 对比上一周期
               </button>
@@ -666,9 +666,9 @@ export function TrendsPage() {
               onClick={() => setFocusedKey(null)}
               className="btn-interactive px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer"
               style={{
-                backgroundColor: activeFocusedKey === null ? 'var(--bg-hover)' : 'transparent',
-                border: '1px solid var(--border-hairline)',
-                color: activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-secondary)',
+                backgroundColor: activeFocusedKey === null ? 'var(--accent-primary)' : 'transparent',
+                border: activeFocusedKey === null ? '1px solid var(--accent-primary)' : '1px solid var(--border-hairline)',
+                color: activeFocusedKey === null ? 'var(--accent-primary-fg)' : 'var(--text-secondary)',
               }}
             >
               显示全部
@@ -684,10 +684,14 @@ export function TrendsPage() {
                   onClick={() => setFocusedKey(active ? null : s.key)}
                   className="btn-interactive inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] rounded-lg cursor-pointer tabular-nums"
                   style={{
-                    backgroundColor: active ? 'var(--bg-hover)' : 'transparent',
-                    border: '1px solid var(--border-hairline)',
+                    backgroundColor: active ? 'var(--accent-tonal-bg)' : 'transparent',
+                    border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-hairline)',
                     color:
-                      active || activeFocusedKey === null ? 'var(--text-primary)' : 'var(--text-muted)',
+                      active
+                        ? 'var(--accent-tonal-text)'
+                        : activeFocusedKey === null
+                          ? 'var(--text-primary)'
+                          : 'var(--text-muted)',
                   }}
                 >
                   <span

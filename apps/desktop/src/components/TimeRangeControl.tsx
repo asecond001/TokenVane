@@ -346,7 +346,7 @@ export function TimeRangeControl({ className = '' }: TimeRangeControlProps) {
                   className="btn-primary px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: 'var(--accent-primary)',
-                    color: '#ffffff',
+                    color: 'var(--accent-primary-fg)',
                   }}
                 >
                   确定

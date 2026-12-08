@@ -15,7 +15,7 @@ export function InlineProgressBar({
 }: InlineProgressBarProps) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
 
-  let fillColor = accentColor ?? 'var(--accent-sky)';
+  let fillColor = accentColor ?? 'var(--accent-primary)';
   if (!accentColor) {
     if (alertLevel === 'exhausted' || alertLevel === 'critical' || clamped >= 95) {
       fillColor = 'var(--accent-rose)';

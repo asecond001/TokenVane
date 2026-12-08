@@ -2,28 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
-import { open } from '@tauri-apps/plugin-dialog';
 import {
   Check,
   Cloud,
   Copy,
   Download,
-  Image as ImageIcon,
   KeyRound,
   QrCode,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
-  Sparkles,
   Wand2,
 } from 'lucide-react';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { ProvisionProgress } from '../components/ProvisionProgress';
-import {
-  BACKGROUND_GRADIENT_PRESETS,
-  type BackgroundPresetId,
-} from '../components/WorkspaceBackdrop';
 import {
   FLOATING_MODULES,
   computeFloatingDimensions,
@@ -36,6 +29,11 @@ import { APP_VERSION } from '../lib/appVersion';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { ipc, isTauriRuntime, onCloudSyncProvisionProgress } from '../lib/ipc';
 import { QrCodeSvg } from '../lib/qrcode';
+import {
+  DEFAULT_THEME_ACCENT_HEX,
+  THEME_ACCENT_PRESETS,
+  contrastingForeground,
+} from '../lib/themeAccent';
 import {
   checkForUpdates,
   downloadAndInstallUpdate,
@@ -92,37 +90,14 @@ interface SyncedFormSnapshot {
   auto_check_updates: boolean;
 }
 
-type BackgroundMode = 'none' | 'gradient' | 'image';
-
 const THEME_OPTIONS: ReadonlyArray<{ id: ThemeMode; label: string }> = [
   { id: 'dark', label: '深色 (Dark)' },
   { id: 'light', label: '浅色 (Light)' },
   { id: 'system', label: '跟随系统' },
 ];
 
-const BG_MODE_OPTIONS: ReadonlyArray<{ id: BackgroundMode; label: string }> = [
-  { id: 'none', label: '纯色默认' },
-  { id: 'gradient', label: '微光渐变' },
-  { id: 'image', label: '本地壁纸' },
-];
-
-
 function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
   return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'dark';
-}
-
-function normalizeBgMode(raw: string | undefined | null): BackgroundMode {
-  return raw === 'gradient' || raw === 'image' ? raw : 'none';
-}
-
-function clampOpacity(raw: number | undefined): number {
-  if (raw === undefined || !Number.isFinite(raw)) return 0.18;
-  return Math.min(0.6, Math.max(0.05, raw));
-}
-
-function clampBlurPx(raw: number | undefined): number {
-  if (raw === undefined || !Number.isFinite(raw)) return 16;
-  return Math.round(Math.min(32, Math.max(0, raw)));
 }
 
 function generateSecretToken(byteLength = 24): string {
@@ -145,10 +120,11 @@ export function PreferencesPage({
   const queryClient = useQueryClient();
   const {
     theme,
-    resolvedTheme,
+    themeAccentHex,
     setCurrency,
     setUsdToCnyRate,
     setTheme,
+    setThemeAccentHex,
   } = useWorkspaceStore();
   const [floatingConfig, updateFloatingConfig] = useFloatingConfig();
 
@@ -204,15 +180,8 @@ export function PreferencesPage({
     worker_url: string;
     e2ee_enabled: boolean;
   } | null>(null);
-  const sliderDraftRef = useRef<{ bg_opacity?: number; bg_blur_px?: number }>({});
-  const sliderTimerRef = useRef<number | null>(null);
 
   const activePrefs = prefs ?? bootstrap?.preferences ?? null;
-  const bgMode = normalizeBgMode(activePrefs?.bg_mode);
-  const bgPresetId = activePrefs?.bg_preset_id ?? 'aurora_slate';
-  const bgImagePath = activePrefs?.bg_image_path ?? null;
-  const bgOpacity = clampOpacity(activePrefs?.bg_opacity);
-  const bgBlurPx = clampBlurPx(activePrefs?.bg_blur_px);
 
   useEffect(() => {
     const src = prefs ?? bootstrap?.preferences;
@@ -354,33 +323,6 @@ export function PreferencesPage({
     [onPersistPreferences, previewPreferences, queryClient]
   );
 
-  const persistPreferencesRef = useRef(persistPreferences);
-  persistPreferencesRef.current = persistPreferences;
-
-  const flushSliderPersist = useCallback(() => {
-    if (sliderTimerRef.current !== null) {
-      window.clearTimeout(sliderTimerRef.current);
-      sliderTimerRef.current = null;
-    }
-    const pending = sliderDraftRef.current;
-    if (pending.bg_opacity === undefined && pending.bg_blur_px === undefined) {
-      return;
-    }
-    sliderDraftRef.current = {};
-    void persistPreferencesRef.current(pending).catch((err: unknown) => {
-      setNotice({
-        text: err instanceof Error ? err.message : '更新背景参数失败',
-        kind: 'error',
-      });
-    });
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      flushSliderPersist();
-    };
-  }, [flushSliderPersist]);
-
   const handleThemeSelect = (nextTheme: ThemeMode) => {
     if (onApplyTheme) {
       onApplyTheme(nextTheme);
@@ -389,126 +331,8 @@ export function PreferencesPage({
     void persistPreferences({ theme: nextTheme });
   };
 
-  const handleBgModeSelect = (nextMode: BackgroundMode) => {
-    void persistPreferences({ bg_mode: nextMode }).catch((err: unknown) => {
-      setNotice({
-        text: err instanceof Error ? err.message : '切换背景模式失败',
-        kind: 'error',
-      });
-    });
-  };
-
-  const handlePresetSelect = (presetId: BackgroundPresetId) => {
-    void persistPreferences({
-      bg_mode: 'gradient',
-      bg_preset_id: presetId,
-    }).catch((err: unknown) => {
-      setNotice({
-        text: err instanceof Error ? err.message : '应用渐变预设失败',
-        kind: 'error',
-      });
-    });
-  };
-
-  const handleSliderPreview = (patch: { bg_opacity?: number; bg_blur_px?: number }) => {
-    sliderDraftRef.current = {
-      ...sliderDraftRef.current,
-      ...patch,
-    };
-    previewPreferences(patch);
-
-    if (sliderTimerRef.current !== null) {
-      window.clearTimeout(sliderTimerRef.current);
-    }
-    sliderTimerRef.current = window.setTimeout(() => {
-      flushSliderPersist();
-    }, 180);
-  };
-
-  const importBgMutation = useMutation({
-    mutationFn: (sourcePath: string) => ipc.importBackgroundImage(sourcePath),
-    onSuccess: async (filename) => {
-      previewPreferences({
-        bg_mode: 'image',
-        bg_image_path: filename,
-      });
-      await queryClient.invalidateQueries({ queryKey: ['bg-image-data-url'] });
-      if (isTauriRuntime()) {
-        await queryClient.invalidateQueries({ queryKey: ['preferences'] });
-        await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
-      }
-      setNotice({ text: `已导入本地壁纸：${filename}`, kind: 'success' });
-    },
-    onError: (err: unknown) => {
-      setNotice({
-        text: err instanceof Error ? err.message : '导入壁纸失败',
-        kind: 'error',
-      });
-    },
-  });
-
-  const clearBgMutation = useMutation({
-    mutationFn: () => ipc.clearBackgroundImage(),
-    onSuccess: async () => {
-      previewPreferences({
-        bg_image_path: null,
-        bg_mode: 'none',
-      });
-      queryClient.removeQueries({ queryKey: ['bg-image-data-url'] });
-      if (isTauriRuntime()) {
-        await queryClient.invalidateQueries({ queryKey: ['preferences'] });
-        await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
-      }
-      setNotice({ text: '已清除自定义壁纸并恢复纯色默认', kind: 'success' });
-    },
-    onError: (err: unknown) => {
-      setNotice({
-        text: err instanceof Error ? err.message : '清除壁纸失败',
-        kind: 'error',
-      });
-    },
-  });
-
-  const handlePickBackgroundImage = async () => {
-    if (!isTauriRuntime()) {
-      setNotice({
-        text: '本地壁纸文件选择器仅在桌面端原生运行时可用',
-        kind: 'error',
-      });
-      return;
-    }
-    try {
-      const selected = await open({
-        directory: false,
-        multiple: false,
-        title: '选择工作台背景壁纸',
-        filters: [
-          {
-            name: '图片文件',
-            extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
-          },
-        ],
-      });
-      if (typeof selected === 'string' && selected.trim()) {
-        await importBgMutation.mutateAsync(selected);
-      }
-    } catch (err: unknown) {
-      setNotice({
-        text: err instanceof Error ? err.message : '打开文件选择器失败',
-        kind: 'error',
-      });
-    }
-  };
-
   const savePrefsMutation = useMutation({
     mutationFn: async () => {
-      if (sliderTimerRef.current !== null) {
-        window.clearTimeout(sliderTimerRef.current);
-        sliderTimerRef.current = null;
-      }
-      const pendingSliders = sliderDraftRef.current;
-      sliderDraftRef.current = {};
-
       const base =
         queryClient.getQueryData<AppPreferences>(['preferences']) ??
         prefs ??
@@ -535,7 +359,6 @@ export function PreferencesPage({
         auto_sync_pricing: autoSyncPricing,
         exchange_rate_auto: exchangeRateAuto,
         auto_check_updates: autoCheckUpdates,
-        ...pendingSliders,
       };
 
       const saved = await persistPreferences(patch);
@@ -922,7 +745,7 @@ export function PreferencesPage({
           className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
           style={{
             backgroundColor: 'var(--accent-primary)',
-            color: '#ffffff',
+            color: 'var(--accent-primary-fg)',
           }}
         >
           <Save className="w-3.5 h-3.5" />
@@ -962,11 +785,11 @@ export function PreferencesPage({
                   onClick={() => handleThemeSelect(opt.id)}
                   className="seg-pill px-3 py-1 rounded-lg text-[12px] cursor-pointer"
                   style={{
-                    backgroundColor: active ? 'var(--bg-hover)' : 'var(--bg-input)',
+                    backgroundColor: active ? 'var(--accent-tonal-bg)' : 'var(--bg-input)',
                     border: active
                       ? '1px solid var(--accent-primary)'
                       : '1px solid var(--border-subtle)',
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
                     fontWeight: active ? 500 : 400,
                   }}
                 >
@@ -982,209 +805,86 @@ export function PreferencesPage({
           style={{ borderBottom: '1px solid var(--border-subtle)' }}
         >
           <div className="col-span-4 pt-1">
-            <div className="text-[13px] font-medium">自定义背景</div>
+            <div className="text-[13px] font-medium">主题色</div>
           </div>
 
-          <div className="col-span-8 space-y-3.5">
-            <div className="seg-group">
-              {BG_MODE_OPTIONS.map((modeOpt) => {
-                const active = bgMode === modeOpt.id;
+          <div className="col-span-8 space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {THEME_ACCENT_PRESETS.map((preset) => {
+                const isSelected = themeAccentHex === preset.hex;
                 return (
                   <button
-                    key={modeOpt.id}
+                    key={preset.id}
                     type="button"
-                    data-active={active ? 'true' : undefined}
-                    onClick={() => handleBgModeSelect(modeOpt.id)}
-                    className="seg-pill px-3 py-1 text-[12px] cursor-pointer"
+                    aria-label={preset.label}
+                    aria-pressed={isSelected}
+                    title={preset.label}
+                    data-accent-hex={preset.hex}
+                    onClick={() => setThemeAccentHex(preset.hex)}
+                    className="theme-swatch relative inline-flex items-center justify-center w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
                     style={{
-                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      fontWeight: active ? 500 : 400,
+                      backgroundColor: preset.hex,
+                      border: '1px solid rgba(0, 0, 0, 0.14)',
+                      outline: isSelected ? '2px solid var(--accent-primary)' : 'none',
+                      outlineOffset: '2px',
                     }}
                   >
-                    {modeOpt.label}
+                    {isSelected && (
+                      <Check
+                        className="w-3.5 h-3.5 stroke-[2.5]"
+                        style={{ color: contrastingForeground(preset.hex) }}
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            {bgMode === 'gradient' && (
-              <div className="space-y-2">
-                <div
-                  className="flex items-center gap-1.5 text-[11.5px]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
-                  <span>渐变预设</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {BACKGROUND_GRADIENT_PRESETS.map((preset) => {
-                    const selected = bgPresetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-selected={selected ? 'true' : undefined}
-                        onClick={() => handlePresetSelect(preset.id)}
-                        className="btn-interactive text-left p-2 rounded-lg cursor-pointer space-y-1.5"
-                        style={{
-                          backgroundColor: selected ? 'var(--bg-hover)' : 'var(--bg-input)',
-                          border: selected
-                            ? '1px solid var(--accent-primary)'
-                            : '1px solid var(--border-subtle)',
-                        }}
-                      >
-                        <div
-                          className="h-7 w-full rounded-md overflow-hidden"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            border: '1px solid var(--border-hairline)',
-                          }}
-                        >
-                          <div
-                            className="w-full h-full"
-                            style={{
-                              backgroundImage: preset.gradients[resolvedTheme],
-                              opacity: 0.72,
-                            }}
-                          />
-                        </div>
-                        <div
-                          className="text-[12px] font-medium leading-tight"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          {preset.label}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {bgMode === 'image' && (
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded-lg"
+            <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
+              <label
+                className="btn-interactive inline-flex items-center gap-2 px-2.5 py-1 rounded-lg cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-input)',
                   border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-primary)',
                 }}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <ImageIcon
-                    className="w-4 h-4 shrink-0"
-                    style={{ color: 'var(--text-muted)' }}
-                  />
-                  <div
-                    className="text-[12px] truncate"
-                    style={{ color: 'var(--text-primary)' }}
-                    title={bgImagePath || undefined}
-                  >
-                    {bgImagePath ? `当前壁纸：${bgImagePath}` : '可选择本地壁纸图片'}
-                  </div>
-                </div>
+                <input
+                  type="color"
+                  aria-label="自定义主题色"
+                  value={themeAccentHex}
+                  onChange={(e) => setThemeAccentHex(e.target.value)}
+                  className="theme-swatch w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent"
+                />
+                <span>自定义色谱</span>
+              </label>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handlePickBackgroundImage()}
-                    disabled={importBgMutation.isPending}
-                    className="btn-interactive px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {importBgMutation.isPending
-                      ? '导入中…'
-                      : bgImagePath
-                        ? '更换壁纸'
-                        : '选择壁纸'}
-                  </button>
+              <span
+                className="px-2 py-0.5 rounded-md font-mono text-[11px] tabular-nums"
+                style={{
+                  backgroundColor: 'var(--accent-tonal-bg)',
+                  color: 'var(--accent-tonal-text)',
+                }}
+              >
+                {themeAccentHex}
+              </span>
 
-                  {bgImagePath && (
-                    <button
-                      type="button"
-                      onClick={() => clearBgMutation.mutate()}
-                      disabled={clearBgMutation.isPending}
-                      className="btn-interactive inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] cursor-pointer disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        border: '1px solid var(--border-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{clearBgMutation.isPending ? '清除中…' : '清除壁纸'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {bgMode !== 'none' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                <label className="space-y-1.5 block">
-                  <div className="flex items-center justify-between text-[11.5px]">
-                    <span style={{ color: 'var(--text-secondary)' }}>背景可见度</span>
-                    <span
-                      className="font-mono tabular-nums"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {Math.round(bgOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="背景可见度"
-                    min={0.05}
-                    max={0.6}
-                    step={0.01}
-                    value={bgOpacity}
-                    onChange={(e) => {
-                      const val = Number.parseFloat(e.target.value);
-                      if (Number.isFinite(val)) {
-                        handleSliderPreview({ bg_opacity: clampOpacity(val) });
-                      }
-                    }}
-                    onPointerUp={flushSliderPersist}
-                    onKeyUp={flushSliderPersist}
-                    onBlur={flushSliderPersist}
-                    className="w-full cursor-pointer accent-[var(--accent-primary)]"
-                  />
-                </label>
-
-                <label className="space-y-1.5 block">
-                  <div className="flex items-center justify-between text-[11.5px]">
-                    <span style={{ color: 'var(--text-secondary)' }}>模糊度</span>
-                    <span
-                      className="font-mono tabular-nums"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {bgBlurPx}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="模糊度"
-                    min={0}
-                    max={32}
-                    step={1}
-                    value={bgBlurPx}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
-                      if (Number.isFinite(val)) {
-                        handleSliderPreview({ bg_blur_px: clampBlurPx(val) });
-                      }
-                    }}
-                    onPointerUp={flushSliderPersist}
-                    onKeyUp={flushSliderPersist}
-                    onBlur={flushSliderPersist}
-                    className="w-full cursor-pointer accent-[var(--accent-primary)]"
-                  />
-                </label>
-              </div>
-            )}
+              {themeAccentHex !== DEFAULT_THEME_ACCENT_HEX && (
+                <button
+                  type="button"
+                  onClick={() => setThemeAccentHex(DEFAULT_THEME_ACCENT_HEX)}
+                  className="btn-interactive inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>恢复默认</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -1282,11 +982,11 @@ export function PreferencesPage({
                         onClick={() => handleFloatingElementToggle(item.id)}
                         className="btn-interactive px-2 py-0.5 rounded-lg text-[11px] cursor-pointer"
                         style={{
-                          backgroundColor: enabled ? 'var(--bg-hover)' : 'var(--bg-input)',
+                          backgroundColor: enabled ? 'var(--accent-tonal-bg)' : 'var(--bg-input)',
                           border: enabled
                             ? '1px solid var(--accent-primary)'
                             : '1px solid var(--border-subtle)',
-                          color: enabled ? 'var(--text-primary)' : 'var(--text-muted)',
+                          color: enabled ? 'var(--accent-tonal-text)' : 'var(--text-muted)',
                           fontWeight: enabled ? 500 : 400,
                         }}
                       >
@@ -1812,7 +1512,7 @@ export function PreferencesPage({
                     className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     style={{
                       backgroundColor: 'var(--accent-primary)',
-                      color: '#ffffff',
+                      color: 'var(--accent-primary-fg)',
                     }}
                   >
                     <Wand2 className="w-3.5 h-3.5" />
@@ -1993,7 +1693,7 @@ export function PreferencesPage({
                   className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   style={{
                     backgroundColor: 'var(--accent-primary)',
-                    color: '#ffffff',
+                    color: 'var(--accent-primary-fg)',
                   }}
                 >
                   <Save className="w-3.5 h-3.5" />

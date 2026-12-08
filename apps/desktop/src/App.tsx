@@ -3,7 +3,6 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tansta
 import { type EventCallback, listen } from '@tauri-apps/api/event';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
-import { WorkspaceBackdrop } from './components/WorkspaceBackdrop';
 import {
   ipc,
   isTauriRuntime,
@@ -13,6 +12,11 @@ import {
 } from './lib/ipc';
 import { CLOCK_REFRESH_MS, createUsageRefresher, type UsageRefresher } from './lib/liveRefresh';
 import { TRAY_SUMMARY_QUERY_KEY } from './lib/queryKeys';
+import {
+  DEFAULT_THEME_ACCENT_HEX,
+  THEME_ACCENT_STORAGE_KEY,
+  applyThemeAccentToDocument,
+} from './lib/themeAccent';
 import { checkForUpdates } from './lib/updater';
 
 // Secondary pages and the auxiliary tray / floating windows are split into
@@ -117,12 +121,15 @@ export function App() {
   const {
     activePage,
     theme,
+    resolvedTheme,
+    themeAccentHex,
     tzOffsetMinutes,
     setActivePage,
     setProviderFilter,
     setCurrency,
     setUsdToCnyRate,
     setTheme,
+    setThemeAccentHex,
   } = useWorkspaceStore();
 
   const hydratedPrefsRef = useRef(false);
@@ -210,6 +217,22 @@ export function App() {
     syncDocumentAndNativeTheme(savedTheme);
     queryClient.setQueryData<AppPreferences>(['preferences'], (prev) => prev ?? p);
   }, [bootstrap, queryClient, setCurrency, setUsdToCnyRate, setTheme]);
+
+  // Sync theme accent CSS tokens on load and across main/tray/floating windows
+  useEffect(() => {
+    applyThemeAccentToDocument(themeAccentHex, resolvedTheme);
+  }, [themeAccentHex, resolvedTheme]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === THEME_ACCENT_STORAGE_KEY) {
+        setThemeAccentHex(event.newValue ?? DEFAULT_THEME_ACCENT_HEX);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [setThemeAccentHex]);
 
   // Keep resolvedTheme + DOM + native window theme synced with OS preference changes when theme === 'system'
   useEffect(() => {
@@ -438,11 +461,6 @@ export function App() {
   }
 
   const activePreferences = preferences ?? bootstrap?.preferences ?? null;
-  const hasBackdrop = Boolean(
-    activePreferences &&
-      (activePreferences.bg_mode === 'gradient' ||
-        (activePreferences.bg_mode === 'image' && activePreferences.bg_image_path))
-  );
 
   const renderPage = () => {
     switch (activePage) {
@@ -477,20 +495,19 @@ export function App() {
         color: 'var(--text-primary)',
       }}
     >
-      {/* Subtle Material You ambient tonal mesh for Liquid Glass chrome depth */}
+      {/* Clean flat canvas */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-0"
         style={{ background: 'var(--ambient-mesh)' }}
       />
-      <WorkspaceBackdrop preferences={activePreferences} />
 
       <div className="relative z-10 flex flex-col flex-1 min-h-0">
         <TitleBar
           collectorWatching={bootstrap?.collector_watching ?? false}
           isScanning={scanMutation.isPending}
           livePulseSeq={livePulseSeq}
-          hasBackdrop={hasBackdrop}
+          hasBackdrop={false}
           floatingEnabled={activePreferences?.floating_window_enabled ?? false}
           onScanNow={() => scanMutation.mutate()}
           onPersistCurrency={applyAndPersistCurrency}
@@ -498,7 +515,7 @@ export function App() {
         />
 
         <div className="flex flex-1 min-h-0">
-          <Sidebar traySummary={traySummary} hasBackdrop={hasBackdrop} />
+          <Sidebar traySummary={traySummary} hasBackdrop={false} />
           <main className="flex-1 h-full overflow-y-auto pl-6 pr-8 py-5 [scrollbar-gutter:stable]">
             <div key={activePage} className="page-transition-enter min-h-full">
               <Suspense fallback={null}>{renderPage()}</Suspense>

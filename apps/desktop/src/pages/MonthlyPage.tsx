@@ -636,7 +636,7 @@ export function MonthlyPage() {
                       </div>
                       <InlineProgressBar
                         percent={pct}
-                        accentColor="var(--accent-sky)"
+                        accentColor="var(--accent-primary)"
                         heightPx={4}
                       />
                     </div>

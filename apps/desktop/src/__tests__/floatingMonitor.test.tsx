@@ -193,7 +193,7 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
     // Categorized sections in PreferencesPage
     expect(screen.getByText('外观')).toBeInTheDocument();
     expect(screen.getByText('深色/浅色模式')).toBeInTheDocument();
-    expect(screen.getByText('自定义背景')).toBeInTheDocument();
+    expect(screen.getByText('主题色')).toBeInTheDocument();
     expect(screen.getByText('桌面与悬浮窗')).toBeInTheDocument();
     expect(screen.getByText('货币与定价')).toBeInTheDocument();
     expect(screen.getByText('系统与更新')).toBeInTheDocument();

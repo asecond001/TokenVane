@@ -265,7 +265,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
             barGap: '28%',
             universalTransition: true,
             itemStyle: {
-              color: '#5B7C99',
+              color: chartTheme.accentColor,
               borderRadius: [0, 3, 3, 0],
             },
             data: chartItems.map((item) => Math.round(item.avgTtftMs ?? 0)),
@@ -277,7 +277,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
             barWidth: 7,
             universalTransition: true,
             itemStyle: {
-              color: '#C48B5C',
+              color: '#D96B43',
               borderRadius: [0, 3, 3, 0],
             },
             data: chartItems.map((item) => Math.round(item.avgDurationMs)),

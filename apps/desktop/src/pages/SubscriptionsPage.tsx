@@ -822,7 +822,7 @@ export function SubscriptionsPage() {
           className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer"
           style={{
             backgroundColor: 'var(--accent-primary)',
-            color: '#ffffff',
+            color: 'var(--accent-primary-fg)',
           }}
         >
           <Plus className="w-3.5 h-3.5" />
@@ -1750,7 +1750,7 @@ export function SubscriptionsPage() {
                       className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--accent-primary)',
-                        color: '#ffffff',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
                       <RefreshCw
@@ -1971,7 +1971,7 @@ export function SubscriptionsPage() {
                       className="btn-primary px-3.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--accent-primary)',
-                        color: '#ffffff',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
                       {saveAccountMutation.isPending ? '保存中…' : '保存账户'}

@@ -140,38 +140,38 @@ export function providerDisplayName(providerId: string): string {
 export function providerAccentColor(providerId: string): string {
   switch (providerId) {
     case 'claude_code':
-      return '#C48B5C';
+      return '#D96B43';
     case 'codex':
-      return '#5C8D76';
+      return '#249B74';
     case 'antigravity':
-      return '#5B7C99';
+      return '#4F6BF0';
     case 'kimi_code':
-      return '#7A8CA5';
+      return '#1B9BB5';
     case 'workbuddy':
-      return '#B57D82';
+      return '#8B5CF6';
     case 'deepseek_harness':
-      return '#6E7F91';
+      return '#3B7BE8';
     case 'qcode':
-      return '#6B938C';
+      return '#D99126';
     case 'minimax_code':
-      return '#8F8399';
+      return '#CF4F86';
     case 'cursor':
-      return '#6A8E9B';
+      return '#0EA5E9';
     case 'github_copilot':
-      return '#78828E';
+      return '#6366F1';
     case 'windsurf':
-      return '#7C9A92';
+      return '#14B8A6';
     default:
-      return '#8592A2';
+      return '#64748B';
   }
 }
 
 export const TOKEN_TYPE_COLORS: Record<string, string> = {
-  input: '#5B7C99',
-  output: '#5C8D76',
-  cache_read: '#8FA8BE',
-  cache_write: '#C48B5C',
-  reasoning: '#A38B94',
+  input: '#4F6BF0',
+  output: '#249B74',
+  cache_read: '#1B9BB5',
+  cache_write: '#D99126',
+  reasoning: '#D96B43',
 };
 
 export function formatSessionDisplayName(session: {

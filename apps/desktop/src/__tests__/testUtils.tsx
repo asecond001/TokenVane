@@ -1,5 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
+import {
+  DEFAULT_THEME_ACCENT_HEX,
+  THEME_ACCENT_STORAGE_KEY,
+  applyThemeAccentToDocument,
+} from '../lib/themeAccent';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type {
   AppPreferences,
@@ -541,6 +546,11 @@ export function makeTemplates(): SubscriptionPlanTemplate[] {
 }
 
 export function resetWorkspaceState() {
+  try {
+    window.localStorage.removeItem(THEME_ACCENT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors in restricted environments
+  }
   useWorkspaceStore.setState({
     activePage: 'overview',
     timePreset: '7d',
@@ -552,6 +562,8 @@ export function resetWorkspaceState() {
     usdToCnyRate: '7.25',
     theme: 'dark',
     resolvedTheme: 'dark',
+    themeAccentHex: DEFAULT_THEME_ACCENT_HEX,
   });
   document.documentElement.dataset.theme = 'dark';
+  applyThemeAccentToDocument(DEFAULT_THEME_ACCENT_HEX, 'dark');
 }

@@ -344,7 +344,7 @@ export function TitleBar({
               onClick={() => void downloadAndInstallUpdate()}
               className="btn-interactive inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium tabular-nums cursor-pointer disabled:opacity-60"
               style={{
-                backgroundColor: 'rgba(92, 141, 118, 0.14)',
+                backgroundColor: 'var(--status-live-soft)',
                 border: '1px solid var(--accent-emerald)',
                 color: 'var(--accent-emerald)',
               }}
