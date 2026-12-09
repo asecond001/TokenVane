@@ -36,7 +36,25 @@ impl Storage {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
+        let trimmed_device_name = prefs.device_display_name.trim();
+
         self.with_conn(|conn| {
+            let cleaned_device_name = if !trimmed_device_name.is_empty() {
+                trimmed_device_name.to_string()
+            } else {
+                load_preferences(conn)
+                    .ok()
+                    .map(|p| p.device_display_name)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        query_local_device(conn)
+                            .ok()
+                            .map(|d| d.device_name)
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| "Workstation".to_string())
+            };
+
             conn.execute(
                 r#"
                 UPDATE app_preferences
@@ -69,7 +87,7 @@ impl Storage {
                     i64::from(prefs.launch_at_startup),
                     i64::from(prefs.otlp_enabled),
                     i64::from(prefs.otlp_port),
-                    prefs.device_display_name,
+                    cleaned_device_name,
                     bg_mode,
                     bg_image_path,
                     bg_preset_id,
@@ -83,6 +101,12 @@ impl Storage {
                     now_ms,
                 ],
             )?;
+            if let Ok(local_dev) = query_local_device(conn) {
+                conn.execute(
+                    "UPDATE devices SET device_name = ?1 WHERE device_id = ?2",
+                    params![cleaned_device_name, local_dev.device_id],
+                )?;
+            }
             Ok(())
         })?;
         self.invalidate_local_device_cache();

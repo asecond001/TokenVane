@@ -57,6 +57,7 @@ import type {
   AppPreferences,
   BootstrapState,
   CurrencyCode,
+  DeviceRecord,
   ThemeMode,
   TraySummary,
   WorkspaceNavigatePayload,
@@ -93,6 +94,36 @@ function updateTraySummaryCurrencyCache(
   queryClient.setQueriesData<TraySummary>({ queryKey: [TRAY_SUMMARY_QUERY_KEY] }, patchTray);
 }
 
+function syncDeviceNameInCaches(queryClient: QueryClient, deviceName: string): void {
+  const trimmed = deviceName.trim();
+  if (!trimmed) return;
+
+  const localDeviceId = queryClient.getQueryData<BootstrapState>(['bootstrap'])?.device.device_id;
+  queryClient.setQueryData<BootstrapState>(['bootstrap'], (prev) =>
+    prev
+      ? {
+          ...prev,
+          device: {
+            ...prev.device,
+            device_name: trimmed,
+          },
+        }
+      : prev
+  );
+  queryClient.setQueryData<DeviceRecord[]>(['devices'], (prev) => {
+    if (!Array.isArray(prev) || prev.length === 0) return prev;
+    let updated = false;
+    const next = prev.map((dev, index) => {
+      if ((localDeviceId && dev.device_id === localDeviceId) || (!localDeviceId && index === 0)) {
+        updated = true;
+        return { ...dev, device_name: trimmed };
+      }
+      return dev;
+    });
+    return updated ? next : prev;
+  });
+}
+
 function applyPreferencesToStoreAndCaches(
   queryClient: QueryClient,
   prefs: AppPreferences
@@ -109,6 +140,7 @@ function applyPreferencesToStoreAndCaches(
   queryClient.setQueryData<BootstrapState>(['bootstrap'], (prev) =>
     prev ? { ...prev, preferences: prefs } : prev
   );
+  syncDeviceNameInCaches(queryClient, prefs.device_display_name);
   updateTraySummaryCurrencyCache(queryClient, prefs.currency, prefs.usd_to_cny_rate);
 }
 
@@ -401,6 +433,9 @@ export function App() {
       queryClient.setQueryData<BootstrapState>(['bootstrap'], (prev) =>
         prev ? { ...prev, preferences: nextPrefs } : prev
       );
+      if (patch.device_display_name !== undefined) {
+        syncDeviceNameInCaches(queryClient, nextPrefs.device_display_name);
+      }
 
       if (patch.currency !== undefined || patch.usd_to_cny_rate !== undefined) {
         updateTraySummaryCurrencyCache(queryClient, nextPrefs.currency, nextPrefs.usd_to_cny_rate);
@@ -431,6 +466,9 @@ export function App() {
         const saved = await ipc.updatePreferences(nextPrefs);
         if (writeId === latestPrefsWriteIdRef.current) {
           applyPreferencesToStoreAndCaches(queryClient, saved);
+        }
+        if (patch.device_display_name !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: ['devices'] });
         }
         return saved;
       } finally {

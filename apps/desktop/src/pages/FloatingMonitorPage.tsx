@@ -35,6 +35,8 @@ import {
   formatTps,
   providerAccentColor,
   providerDisplayName,
+  quotaSeverityColor,
+  remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc, isTauriRuntime, onFloatingVisibilityChanged } from '../lib/ipc';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
@@ -481,6 +483,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
             {rows.length > 0 ? (
               rows.map(({ key, providerId, win }) => {
                 const hasReset = win.resets_at_ms !== null || win.resets_in_seconds > 0;
+                const remainingPct = remainingPercentFromUsed(win.used_percent);
                 return (
                   <div key={key} className="space-y-0.5">
                     <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
@@ -488,11 +491,15 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
                         {providerDisplayName(providerId)} · {win.label}
                       </span>
                       <span className="shrink-0" style={{ color: 'var(--text-primary)' }}>
-                        已用 {win.used_percent.toFixed(0)}%
+                        剩余 {remainingPct.toFixed(0)}%
                         {hasReset ? ` · ${formatCountdown(win.resets_in_seconds)}` : ''}
                       </span>
                     </div>
-                    <InlineProgressBar percent={win.used_percent} alertLevel={win.alert_level} heightPx={3} />
+                    <InlineProgressBar
+                      percent={remainingPct}
+                      accentColor={quotaSeverityColor(win.used_percent, win.alert_level)}
+                      heightPx={3}
+                    />
                   </div>
                 );
               })

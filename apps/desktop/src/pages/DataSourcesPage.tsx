@@ -789,7 +789,14 @@ export function DataSourcesPage() {
                             </span>
                             {balanceSnap.daily_quota_limit_micro !== null && (
                               <span>
-                                周期配额: {formatExactInt(balanceSnap.daily_quota_used_micro ?? 0)}{' '}
+                                周期剩余:{' '}
+                                {formatExactInt(
+                                  Math.max(
+                                    0,
+                                    balanceSnap.daily_quota_limit_micro -
+                                      (balanceSnap.daily_quota_used_micro ?? 0)
+                                  )
+                                )}{' '}
                                 / {formatExactInt(balanceSnap.daily_quota_limit_micro)}
                               </span>
                             )}
@@ -825,9 +832,13 @@ export function DataSourcesPage() {
                             )}
                             {balanceSnap.daily_quota_limit_micro !== null && (
                               <span>
-                                今日限额:{' '}
+                                今日剩余:{' '}
                                 {formatNativeBalance(
-                                  balanceSnap.daily_quota_used_micro ?? 0,
+                                  Math.max(
+                                    0,
+                                    balanceSnap.daily_quota_limit_micro -
+                                      (balanceSnap.daily_quota_used_micro ?? 0)
+                                  ),
                                   balanceSnap.currency
                                 )}{' '}
                                 /{' '}

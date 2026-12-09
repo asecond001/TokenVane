@@ -11,6 +11,8 @@ import {
   formatTokens,
   providerAccentColor,
   providerDisplayName,
+  quotaSeverityColor,
+  remainingPercentFromUsed,
   resolveSubscriptionTierLabel,
 } from '../lib/format';
 import { ipc } from '../lib/ipc';
@@ -868,23 +870,27 @@ export function SubscriptionsPage() {
             </div>
             <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                最高占用
+                最低剩余
               </div>
               {(() => {
-                const pcts = [
-                  ...quotaAccounts.flatMap((s) => s.windows.map((w) => w.used_percent)),
-                  ...unboundObservedGroups.flatMap((g) => g.windows.map((o) => o.used_percent)),
+                const remainingPcts = [
+                  ...quotaAccounts.flatMap((s) =>
+                    s.windows.map((w) => remainingPercentFromUsed(w.used_percent))
+                  ),
+                  ...unboundObservedGroups.flatMap((g) =>
+                    g.windows.map((o) => remainingPercentFromUsed(o.used_percent))
+                  ),
                 ].filter((v) => Number.isFinite(v));
-                const maxPct = pcts.length > 0 ? Math.max(...pcts) : null;
+                const minRemaining = remainingPcts.length > 0 ? Math.min(...remainingPcts) : null;
                 const peakColor =
-                  maxPct !== null && maxPct >= 95
+                  minRemaining !== null && minRemaining <= 5
                     ? 'var(--accent-rose)'
-                    : maxPct !== null && maxPct >= 80
+                    : minRemaining !== null && minRemaining <= 20
                       ? 'var(--accent-amber)'
                       : 'var(--text-primary)';
                 return (
                   <div className="mt-0.5 text-[17px] font-semibold" style={{ color: peakColor }}>
-                    {maxPct !== null ? `${maxPct.toFixed(1)}%` : '—'}
+                    {minRemaining !== null ? `${minRemaining.toFixed(1)}%` : '—'}
                   </div>
                 );
               })()}
@@ -1048,10 +1054,12 @@ export function SubscriptionsPage() {
                           const isPercentOnlyWindow =
                             w.source === 'official_cli' ||
                             (w.unit === 'tokens' && w.limit_value === 100);
-                          const usedStr =
+                          const remainingPct = remainingPercentFromUsed(w.used_percent);
+                          const remainingVal = Math.max(0, w.limit_value - w.used_value);
+                          const remainingStr =
                             w.unit === 'micro_usd'
-                              ? formatCost(w.used_value, currency, usdToCnyRate)
-                              : formatTokens(w.used_value);
+                              ? formatCost(remainingVal, currency, usdToCnyRate)
+                              : formatTokens(remainingVal);
                           const limitStr =
                             w.unit === 'micro_usd'
                               ? formatCost(w.limit_value, currency, usdToCnyRate)
@@ -1073,11 +1081,11 @@ export function SubscriptionsPage() {
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   {!isPercentOnlyWindow && (
                                     <span className="mr-1" style={{ color: 'var(--text-secondary)' }}>
-                                      {usedStr} / {limitStr}
+                                      {remainingStr} / {limitStr}
                                     </span>
                                   )}
                                   <span className="font-semibold">
-                                    已用 {w.used_percent.toFixed(1)}%
+                                    剩余 {remainingPct.toFixed(1)}%
                                   </span>
                                   <span style={{ color: 'var(--text-muted)' }}>·</span>
                                   <span
@@ -1101,8 +1109,8 @@ export function SubscriptionsPage() {
                                 </div>
                               </div>
                               <InlineProgressBar
-                                percent={w.used_percent}
-                                alertLevel={w.alert_level}
+                                percent={remainingPct}
+                                accentColor={quotaSeverityColor(w.used_percent, w.alert_level)}
                                 heightPx={6}
                               />
                             </div>
@@ -1184,6 +1192,7 @@ export function SubscriptionsPage() {
                         const pct = Number.isFinite(obs.used_percent)
                           ? Math.max(0, Math.min(100, obs.used_percent))
                           : 0;
+                        const remainingPct = remainingPercentFromUsed(pct);
                         const label = formatObservedWindowLabel(obs);
                         const resetSecs =
                           obs.resets_at_ms !== null
@@ -1194,7 +1203,7 @@ export function SubscriptionsPage() {
                             <div className="flex flex-wrap items-baseline justify-between gap-2 text-[12px] tabular-nums">
                               <span className="font-medium">{label}</span>
                               <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="font-semibold">已用 {pct.toFixed(1)}%</span>
+                                <span className="font-semibold">剩余 {remainingPct.toFixed(1)}%</span>
                                 <span style={{ color: 'var(--text-muted)' }}>·</span>
                                 <span
                                   data-testid="quota-reset-line"
@@ -1214,7 +1223,11 @@ export function SubscriptionsPage() {
                                 </span>
                               </div>
                             </div>
-                            <InlineProgressBar percent={pct} heightPx={6} />
+                            <InlineProgressBar
+                              percent={remainingPct}
+                              accentColor={quotaSeverityColor(pct)}
+                              heightPx={6}
+                            />
                           </div>
                         );
                       })}
@@ -1402,11 +1415,15 @@ export function SubscriptionsPage() {
                             <div className="flex items-center justify-between text-[11.5px]">
                               <span style={{ color: 'var(--text-muted)' }}>本月按量预算</span>
                               <span>
-                                {formatCost(status.month_cost_micro_usd, currency, usdToCnyRate)} /{' '}
-                                {formatCost(budgetMicro, currency, usdToCnyRate)} ({budgetPct.toFixed(1)}%)
+                                剩余 {formatCost(Math.max(0, budgetMicro - status.month_cost_micro_usd), currency, usdToCnyRate)} /{' '}
+                                {formatCost(budgetMicro, currency, usdToCnyRate)} ({remainingPercentFromUsed(budgetPct).toFixed(1)}%)
                               </span>
                             </div>
-                            <InlineProgressBar percent={budgetPct} heightPx={5} />
+                            <InlineProgressBar
+                              percent={remainingPercentFromUsed(budgetPct)}
+                              accentColor={quotaSeverityColor(budgetPct)}
+                              heightPx={5}
+                            />
                           </div>
                         )}
                       </div>
@@ -1554,6 +1571,7 @@ export function SubscriptionsPage() {
                         const pct = Number.isFinite(snap.used_percent)
                           ? Math.max(0, Math.min(100, snap.used_percent))
                           : 0;
+                        const remainingPct = remainingPercentFromUsed(pct);
                         const resetSecs =
                           snap.resets_at_ms !== null
                             ? Math.max(0, Math.floor((snap.resets_at_ms - nowMs) / 1000))
@@ -1577,13 +1595,16 @@ export function SubscriptionsPage() {
                               <div className="flex items-center gap-3">
                                 <span style={{ color: 'var(--text-muted)' }}>
                                   {resetSecs !== null ? `重置 ${formatCountdown(resetSecs)} · ` : ''}
-                                  剩余 {Math.max(0, 100 - pct).toFixed(1)}% · 同步于{' '}
-                                  {formatRelativeTime(snap.updated_at_ms)}
+                                  同步于 {formatRelativeTime(snap.updated_at_ms)}
                                 </span>
-                                <span className="font-semibold">已用 {pct.toFixed(1)}%</span>
+                                <span className="font-semibold">剩余 {remainingPct.toFixed(1)}%</span>
                               </div>
                             </div>
-                            <InlineProgressBar percent={pct} heightPx={6} />
+                            <InlineProgressBar
+                              percent={remainingPct}
+                              accentColor={quotaSeverityColor(pct)}
+                              heightPx={6}
+                            />
                           </div>
                         );
                       })}

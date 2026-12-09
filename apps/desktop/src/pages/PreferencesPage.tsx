@@ -175,6 +175,10 @@ export function PreferencesPage({
   const updater = useUpdaterStore();
 
   const lastSyncedSnapshotRef = useRef<SyncedFormSnapshot | null>(null);
+  const savedDeviceNameRef = useRef('');
+  const deviceDisplayNameRef = useRef(deviceDisplayName);
+  deviceDisplayNameRef.current = deviceDisplayName;
+  const isDeviceInputFocusedRef = useRef(false);
   const lastSyncCfgSnapshotRef = useRef<{
     enabled: boolean;
     worker_url: string;
@@ -199,6 +203,8 @@ export function PreferencesPage({
     const nextRateAuto = src.exchange_rate_auto ?? true;
     const nextAutoUpdates = src.auto_check_updates ?? true;
 
+    savedDeviceNameRef.current = nextDeviceName;
+
     if (!prev || prev.currency !== nextCurrency) {
       setCurrencyDraft(nextCurrency);
     }
@@ -217,7 +223,7 @@ export function PreferencesPage({
     if (!prev || prev.background_cli_quota_poll !== nextCliPoll) {
       setBackgroundCliQuotaPoll(nextCliPoll);
     }
-    if (!prev || prev.device_display_name !== nextDeviceName) {
+    if (!isDeviceInputFocusedRef.current && (!prev || prev.device_display_name !== nextDeviceName)) {
       setDeviceDisplayName(nextDeviceName);
     }
     if (!prev || prev.auto_sync_pricing !== nextAutoSync) {
@@ -316,12 +322,87 @@ export function PreferencesPage({
       const saved = await ipc.updatePreferences(next);
       queryClient.setQueryData<AppPreferences>(['preferences'], saved);
       queryClient.setQueryData<BootstrapState>(['bootstrap'], (prev) =>
-        prev ? { ...prev, preferences: saved } : prev
+        prev
+          ? {
+              ...prev,
+              preferences: saved,
+              device: saved.device_display_name.trim()
+                ? { ...prev.device, device_name: saved.device_display_name.trim() }
+                : prev.device,
+            }
+          : prev
       );
+      if (patch.device_display_name !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      }
       return saved;
     },
     [onPersistPreferences, previewPreferences, queryClient]
   );
+
+  const persistPreferencesRef = useRef(persistPreferences);
+  persistPreferencesRef.current = persistPreferences;
+
+  const commitDeviceDisplayName = useCallback(
+    async (raw: string, normalizeInput = true) => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        if (normalizeInput) {
+          setDeviceDisplayName(savedDeviceNameRef.current);
+        }
+        return;
+      }
+      if (trimmed === savedDeviceNameRef.current) {
+        if (normalizeInput && raw !== trimmed) {
+          setDeviceDisplayName(trimmed);
+        }
+        return;
+      }
+      savedDeviceNameRef.current = trimmed;
+      if (lastSyncedSnapshotRef.current) {
+        lastSyncedSnapshotRef.current = {
+          ...lastSyncedSnapshotRef.current,
+          device_display_name: trimmed,
+        };
+      }
+      if (normalizeInput) {
+        setDeviceDisplayName(trimmed);
+      }
+      try {
+        await persistPreferences({ device_display_name: trimmed });
+        await queryClient.invalidateQueries({ queryKey: ['devices'] });
+      } catch (err: unknown) {
+        setNotice({
+          text: err instanceof Error ? err.message : '保存设备显示名失败',
+          kind: 'error',
+        });
+      }
+    },
+    [persistPreferences, queryClient]
+  );
+
+  // Auto-save device name shortly after typing stops
+  useEffect(() => {
+    const trimmed = deviceDisplayName.trim();
+    if (!trimmed || trimmed === savedDeviceNameRef.current) return;
+    const timer = window.setTimeout(() => {
+      void commitDeviceDisplayName(deviceDisplayNameRef.current, false);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [deviceDisplayName, commitDeviceDisplayName]);
+
+  // Flush any pending device rename when switching tabs / unmounting
+  useEffect(() => {
+    return () => {
+      const pending = deviceDisplayNameRef.current.trim();
+      if (!pending || pending === savedDeviceNameRef.current) return;
+      savedDeviceNameRef.current = pending;
+      void persistPreferencesRef
+        .current({ device_display_name: pending })
+        .then(() => queryClient.invalidateQueries({ queryKey: ['devices'] }))
+        .catch(() => {});
+    };
+  }, [queryClient]);
 
   const handleThemeSelect = (nextTheme: ThemeMode) => {
     if (onApplyTheme) {
@@ -384,6 +465,8 @@ export function PreferencesPage({
       setTheme(nextTheme);
       syncDocumentAndNativeTheme(nextTheme);
 
+      savedDeviceNameRef.current = saved.device_display_name;
+      setDeviceDisplayName(saved.device_display_name);
       lastSyncedSnapshotRef.current = {
         currency: saved.currency,
         usd_to_cny_rate: saved.usd_to_cny_rate,
@@ -398,7 +481,10 @@ export function PreferencesPage({
       };
 
       setNotice({ text: '偏好设置已持久化至本地 SQLite', kind: 'success' });
-      await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] }),
+        queryClient.invalidateQueries({ queryKey: ['devices'] }),
+      ]);
     },
     onError: (err: unknown) => {
       setNotice({
@@ -442,6 +528,33 @@ export function PreferencesPage({
       });
     },
   });
+
+  const handleCurrencySelect = (nextCurrency: CurrencyCode) => {
+    setCurrencyDraft(nextCurrency);
+    void persistPreferences({ currency: nextCurrency }).catch((err: unknown) => {
+      setNotice({
+        text: err instanceof Error ? err.message : '切换显示币种失败',
+        kind: 'error',
+      });
+    });
+  };
+
+  const commitManualRate = () => {
+    if (exchangeRateAuto) return;
+    const rateNum = Number.parseFloat(rateDraft);
+    if (!Number.isFinite(rateNum) || rateNum <= 0) {
+      setNotice({ text: 'USD 对 CNY 汇率必须为正数', kind: 'error' });
+      return;
+    }
+    const trimmed = rateDraft.trim();
+    if (trimmed === activePrefs?.usd_to_cny_rate) return;
+    void persistPreferences({ usd_to_cny_rate: trimmed }).catch((err: unknown) => {
+      setNotice({
+        text: err instanceof Error ? err.message : '保存汇率失败',
+        kind: 'error',
+      });
+    });
+  };
 
   const handleExchangeRateAutoToggle = (auto: boolean) => {
     setExchangeRateAuto(auto);
@@ -1050,7 +1163,7 @@ export function PreferencesPage({
             <select
               aria-label="显示币种"
               value={currencyDraft}
-              onChange={(e) => setCurrencyDraft(e.target.value as CurrencyCode)}
+              onChange={(e) => handleCurrencySelect(e.target.value as CurrencyCode)}
               className="px-2.5 py-1 text-[12px] rounded-lg outline-none cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-input)',
@@ -1097,6 +1210,12 @@ export function PreferencesPage({
                 readOnly={exchangeRateAuto}
                 value={rateDraft}
                 onChange={(e) => setRateDraft(e.target.value)}
+                onBlur={commitManualRate}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
                 className="w-24 px-2 py-1 text-[12px] rounded-lg outline-none tabular-nums"
                 style={{
                   backgroundColor: 'var(--bg-input)',
@@ -1276,8 +1395,25 @@ export function PreferencesPage({
               <span style={{ color: 'var(--text-secondary)' }}>设备显示名：</span>
               <input
                 type="text"
+                aria-label="设备显示名"
                 value={deviceDisplayName}
                 onChange={(e) => setDeviceDisplayName(e.target.value)}
+                onFocus={() => {
+                  isDeviceInputFocusedRef.current = true;
+                }}
+                onBlur={(e) => {
+                  isDeviceInputFocusedRef.current = false;
+                  void commitDeviceDisplayName(e.currentTarget.value, true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setDeviceDisplayName(savedDeviceNameRef.current);
+                    e.currentTarget.blur();
+                  }
+                }}
                 className="w-56 px-2.5 py-1 text-[12px] rounded-lg outline-none"
                 style={{
                   backgroundColor: 'var(--bg-input)',

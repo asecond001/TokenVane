@@ -56,6 +56,22 @@ export function formatPercent(ratioOrPercent: number, isRatio = false): string {
   return `${val.toFixed(1)}%`;
 }
 
+export function remainingPercentFromUsed(usedPercent: number): number {
+  const used = Number.isFinite(usedPercent) ? Math.max(0, Math.min(100, usedPercent)) : 0;
+  return Math.max(0, Math.min(100, 100 - used));
+}
+
+export function quotaSeverityColor(usedPercent: number, alertLevel?: string): string {
+  const used = Number.isFinite(usedPercent) ? usedPercent : 0;
+  if (alertLevel === 'exhausted' || alertLevel === 'critical' || used >= 95) {
+    return 'var(--accent-rose)';
+  }
+  if (alertLevel === 'warning' || used >= 80) {
+    return 'var(--accent-amber)';
+  }
+  return 'var(--accent-primary)';
+}
+
 export function formatTps(tps: number | null | undefined): string {
   if (tps === null || tps === undefined || !Number.isFinite(tps) || tps <= 0) {
     return '—';

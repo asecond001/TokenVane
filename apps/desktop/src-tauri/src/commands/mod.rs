@@ -546,10 +546,12 @@ pub async fn update_preferences(
     prefs: AppPreferences,
 ) -> Result<AppPreferences, IpcError> {
     let to_save = prefs.clone();
-    let previous_theme = run_storage(&state, move |s| {
-        let previous = s.get_preferences().ok().map(|p| p.theme);
+    let (previous_theme, previous_device_name) = run_storage(&state, move |s| {
+        let previous = s.get_preferences().ok();
+        let prev_theme = previous.as_ref().map(|p| p.theme.clone());
+        let prev_name = previous.map(|p| p.device_display_name);
         s.update_preferences(&to_save)?;
-        Ok(previous)
+        Ok((prev_theme, prev_name))
     })
     .await?;
 
@@ -571,7 +573,11 @@ pub async fn update_preferences(
     }
 
     let updated = run_storage(&state, |s| Ok(s.get_preferences()?)).await?;
-    state.sync_client.notify_local_change();
+    if previous_device_name.as_deref() != Some(updated.device_display_name.as_str()) {
+        state.sync_client.notify_force_push();
+    } else {
+        state.sync_client.notify_local_change();
+    }
     // Re-applying an unchanged native theme repaints every window on Windows
     // (a visible black flash), so only push it when the theme actually changed.
     if previous_theme.as_deref() != Some(updated.theme.as_str()) {

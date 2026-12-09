@@ -697,4 +697,75 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       expect(syncSpy).toHaveBeenLastCalledWith(true);
     });
   });
+
+  it('persists device rename on tab switch without clicking 保存设置', async () => {
+    let persistedPrefs = makePreferences({ device_display_name: 'win-workstation' });
+    let persistedDevices = [
+      {
+        device_id: 'dev-test-1',
+        device_name: 'win-workstation',
+        platform: 'windows',
+        created_at_ms: 1_700_000_000_000,
+      },
+      {
+        device_id: 'dev-test-2',
+        device_name: 'MacBookPro',
+        platform: 'macos',
+        created_at_ms: 1_700_000_100_000,
+      },
+    ];
+
+    vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => ({
+      ...makeBootstrap(persistedPrefs),
+      device: persistedDevices[0],
+    }));
+    vi.spyOn(ipc, 'getPreferences').mockImplementation(async () => persistedPrefs);
+    vi.spyOn(ipc, 'listDevices').mockImplementation(async () => persistedDevices);
+    vi.spyOn(ipc, 'getSyncStatus').mockResolvedValue({
+      enabled: false,
+      worker_url: null,
+      e2ee_enabled: false,
+      e2ee_kdf_salt_hex: null,
+      has_bearer_token: false,
+      has_e2ee_passphrase: false,
+      has_cf_api_token: false,
+      sse_connected: false,
+      last_push_watermark_ms: 0,
+      last_pull_watermark_ms: 0,
+      last_sync_at_ms: null,
+      last_sync_error: null,
+      updated_at_ms: 1_700_000_000_000,
+    });
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+    const updatePrefsSpy = vi.spyOn(ipc, 'updatePreferences').mockImplementation(async (next) => {
+      persistedPrefs = { ...next };
+      persistedDevices = persistedDevices.map((d, idx) =>
+        idx === 0 ? { ...d, device_name: next.device_display_name } : d
+      );
+      return persistedPrefs;
+    });
+
+    renderWithQuery(<App />);
+
+    // Open 偏好设置 tab
+    fireEvent.click(await screen.findByRole('button', { name: '偏好设置' }));
+    const nameInput = (await screen.findByLabelText('设备显示名')) as HTMLInputElement;
+    expect(nameInput.value).toBe('win-workstation');
+
+    // Type new name and immediately switch to 概览 without blurring or clicking 保存设置
+    fireEvent.change(nameInput, { target: { value: 'Office-Workstation-X' } });
+    fireEvent.click(screen.getByRole('button', { name: '概览' }));
+
+    await waitFor(() => {
+      expect(updatePrefsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ device_display_name: 'Office-Workstation-X' })
+      );
+    });
+
+    // Switch back to 偏好设置 and verify the renamed device persists
+    fireEvent.click(screen.getByRole('button', { name: '偏好设置' }));
+    const reloadedInput = (await screen.findByLabelText('设备显示名')) as HTMLInputElement;
+    expect(reloadedInput.value).toBe('Office-Workstation-X');
+  });
 });

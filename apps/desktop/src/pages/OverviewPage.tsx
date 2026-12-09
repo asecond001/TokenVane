@@ -17,6 +17,8 @@ import {
   formatTps,
   providerAccentColor,
   providerDisplayName,
+  quotaSeverityColor,
+  remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import {
@@ -866,9 +868,15 @@ export function OverviewPage() {
                           <span style={{ color: 'var(--text-secondary)' }}>
                             {row.active_window_label ?? '滚动窗口'}
                           </span>
-                          <span>已用 {row.active_window_used_percent.toFixed(1)}%</span>
+                          <span>
+                            剩余 {remainingPercentFromUsed(row.active_window_used_percent).toFixed(1)}%
+                          </span>
                         </div>
-                        <InlineProgressBar percent={row.active_window_used_percent} heightPx={4} />
+                        <InlineProgressBar
+                          percent={remainingPercentFromUsed(row.active_window_used_percent)}
+                          accentColor={quotaSeverityColor(row.active_window_used_percent)}
+                          heightPx={4}
+                        />
                       </div>
                     ) : (
                       <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>

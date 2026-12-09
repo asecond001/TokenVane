@@ -430,7 +430,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(await screen.findByText('其他设备配额')).toBeInTheDocument();
     expect(screen.getByText('MacBookPro')).toBeInTheDocument();
     expect(screen.getByText('只读远端快照')).toBeInTheDocument();
-    expect(screen.getByText('已用 42.5%')).toBeInTheDocument();
+    expect(screen.getByText('剩余 57.5%')).toBeInTheDocument();
   });
 
   it('one-click provisions Cloudflare Worker via Wrangler or API token, auto-fills fields, and opens mobile pairing QR', async () => {

@@ -2382,3 +2382,54 @@ fn schema_v18_creates_composite_session_index_and_skips_unneeded_window_sample_s
         })
         .expect("selective sample scan verified");
 }
+
+#[test]
+fn update_preferences_syncs_local_device_name_and_ignores_blank_name() {
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let mut prefs = storage.get_preferences().expect("initial prefs");
+    prefs.device_display_name = "  Studio-PC-Main  ".to_string();
+    storage
+        .update_preferences(&prefs)
+        .expect("update device display name");
+
+    assert_eq!(
+        storage
+            .get_preferences()
+            .expect("reloaded prefs")
+            .device_display_name,
+        "Studio-PC-Main"
+    );
+    assert_eq!(
+        storage
+            .local_device()
+            .expect("local device")
+            .device_name,
+        "Studio-PC-Main"
+    );
+    let devices = storage.list_devices().expect("list devices");
+    assert_eq!(devices[0].device_name, "Studio-PC-Main");
+    let envelope = storage
+        .build_sync_envelope_v1(0, 1_800_000_000_000)
+        .expect("sync envelope");
+    assert_eq!(envelope.device_display_name, "Studio-PC-Main");
+
+    // Whitespace-only input preserves existing non-empty device name.
+    prefs.device_display_name = "   ".to_string();
+    storage
+        .update_preferences(&prefs)
+        .expect("ignore blank device display name");
+    assert_eq!(
+        storage
+            .get_preferences()
+            .expect("prefs preserved")
+            .device_display_name,
+        "Studio-PC-Main"
+    );
+    assert_eq!(
+        storage
+            .local_device()
+            .expect("local device preserved")
+            .device_name,
+        "Studio-PC-Main"
+    );
+}

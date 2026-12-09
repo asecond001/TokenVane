@@ -54,7 +54,8 @@ describe('Usage page unified account connection, observed rate limits & quota de
     expect(await screen.findByText('配额窗口')).toBeInTheDocument();
     expect(screen.getByText('官方实时限额')).toBeInTheDocument();
     expect(screen.getByText('5h 官方限额')).toBeInTheDocument();
-    expect(screen.getByText('34.5%')).toBeInTheDocument();
+    expect(screen.getByText('65.5%')).toBeInTheDocument();
+    expect(screen.getByText('剩余 65.5%')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '绑定订阅' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '添加我的订阅' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '添加按量计费' })).not.toBeInTheDocument();
@@ -274,7 +275,8 @@ describe('Bug fixes verification: Overview today shares, Kimi QUOTA display & Li
     expect(await screen.findByText('自动获取 · 官方 API')).toBeInTheDocument();
     expect(screen.getAllByText('官方 API 实时').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('各档位参考配额实时对照')).not.toBeInTheDocument();
-    expect(screen.getByText('24.0%')).toBeInTheDocument();
+    expect(screen.getByText('76.0%')).toBeInTheDocument();
+    expect(screen.getByText('剩余 76.0%')).toBeInTheDocument();
 
     // Open unified Add Account drawer, switch to API mode & verify reactive USD -> CNY conversion
     fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
@@ -462,7 +464,7 @@ describe('Bug fixes verification: Overview today shares, Kimi QUOTA display & Li
     expect(
       await screen.findByText('Kimi Code 实时配额已同步至「用量」')
     ).toBeInTheDocument();
-    expect(screen.getByText('周期配额: 18 / 100')).toBeInTheDocument();
+    expect(screen.getByText('周期剩余: 82 / 100')).toBeInTheDocument();
     expect(screen.queryByText(/QUOTA 0\.00/)).not.toBeInTheDocument();
   });
 });
@@ -801,15 +803,16 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
     expect(screen.getByText('Gemini 模型池 · 5h 限额')).toBeInTheDocument();
     expect(screen.getByText('Claude / GPT 模型池 · 7d 周限额')).toBeInTheDocument();
     expect(screen.getAllByText('官方 CLI 实时').length).toBe(2);
-    expect(screen.getByText('已用 36.5%')).toBeInTheDocument();
-    expect(screen.getByText('已用 0.5%')).toBeInTheDocument();
+    expect(screen.getByText('最低剩余')).toBeInTheDocument();
+    expect(screen.getByText('剩余 63.5%')).toBeInTheDocument();
+    expect(screen.getByText('剩余 99.5%')).toBeInTheDocument();
     // Each window keeps its inline reset countdown right beside its progress readout.
     const resetLines = screen.getAllByTestId('quota-reset-line');
     expect(resetLines.length).toBe(2);
     for (const line of resetLines) {
       expect(line.textContent).toMatch(/后重置$/);
     }
-    expect(screen.queryByText(/剩余 63\.5%/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已用 36\.5%/)).not.toBeInTheDocument();
   });
 
   it('renders Antigravity CLI quota refresh button and synced readout in DataSourcesPage without API key', async () => {

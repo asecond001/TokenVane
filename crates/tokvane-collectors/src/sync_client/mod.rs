@@ -601,6 +601,7 @@ pub struct SyncClientHandle {
     credentials: Arc<dyn CredentialManager>,
     transport: Arc<dyn SyncHttpTransport>,
     sse_connected: Arc<AtomicBool>,
+    force_push_pending: Arc<AtomicBool>,
     sync_lock: Arc<Mutex<()>>,
     debounce_notify: Arc<Notify>,
     reconfig_tx: watch::Sender<u64>,
@@ -626,6 +627,7 @@ impl SyncClientHandle {
             credentials,
             transport,
             sse_connected: Arc::new(AtomicBool::new(false)),
+            force_push_pending: Arc::new(AtomicBool::new(false)),
             sync_lock: Arc::new(Mutex::new(())),
             debounce_notify: Arc::new(Notify::new()),
             reconfig_tx,
@@ -661,6 +663,12 @@ impl SyncClientHandle {
         self.debounce_notify.notify_one();
     }
 
+    /// Request a forced sync push on the next debounce cycle (e.g. device rename with no new token deltas).
+    pub fn notify_force_push(&self) {
+        self.force_push_pending.store(true, Ordering::SeqCst);
+        self.debounce_notify.notify_one();
+    }
+
     pub fn reconfigure(&self) {
         let next = *self.reconfig_tx.borrow() + 1;
         let _ = self.reconfig_tx.send(next);
@@ -690,6 +698,7 @@ impl SyncClientHandle {
         let transport = Arc::clone(&self.transport);
         let sync_lock = Arc::clone(&self.sync_lock);
         let debounce_notify = Arc::clone(&self.debounce_notify);
+        let force_push_pending = Arc::clone(&self.force_push_pending);
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
         tokio::spawn(async move {
@@ -722,17 +731,20 @@ impl SyncClientHandle {
 
                 if matches!(storage.get_sync_config_state(), Ok(cfg) if cfg.enabled) {
                     let _guard = sync_lock.lock().await;
+                    let force_push = force_push_pending.swap(false, Ordering::SeqCst);
                     if let Ok(report) = run_sync_cycle_with_transport(
                         &storage,
                         credentials.as_ref(),
                         transport.as_ref(),
-                        false,
+                        force_push,
                     )
                     .await
                     {
                         if report.applied_hourly_buckets > 0 || report.applied_subscriptions > 0 {
                             on_remote_applied(&report);
                         }
+                    } else if force_push {
+                        force_push_pending.store(true, Ordering::SeqCst);
                     }
                 }
             }

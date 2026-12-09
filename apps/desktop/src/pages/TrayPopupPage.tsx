@@ -12,6 +12,8 @@ import {
   formatTps,
   providerAccentColor,
   providerDisplayName,
+  quotaSeverityColor,
+  remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc, isTauriRuntime, onTrayVisibilityChanged } from '../lib/ipc';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
@@ -286,6 +288,7 @@ export function TrayPopupPage() {
               const win = sub.windows[0];
               if (!win) return null;
               const hasReset = win.resets_at_ms !== null || win.resets_in_seconds > 0;
+              const remainingPct = remainingPercentFromUsed(win.used_percent);
               return (
                 <div key={sub.plan.plan_id} className="space-y-1">
                   <div className="flex items-center justify-between text-[11.5px] tabular-nums">
@@ -293,13 +296,13 @@ export function TrayPopupPage() {
                       {providerDisplayName(sub.plan.provider_id)} · {win.label}
                     </span>
                     <span style={{ color: 'var(--text-secondary)' }}>
-                      已用 {win.used_percent.toFixed(1)}%
+                      剩余 {remainingPct.toFixed(1)}%
                       {hasReset ? ` · ${formatCountdown(win.resets_in_seconds)}` : ''}
                     </span>
                   </div>
                   <InlineProgressBar
-                    percent={win.used_percent}
-                    alertLevel={win.alert_level}
+                    percent={remainingPct}
+                    accentColor={quotaSeverityColor(win.used_percent, win.alert_level)}
                     heightPx={4}
                   />
                 </div>
