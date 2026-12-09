@@ -59,9 +59,13 @@ describe('Workspace store & UI shell navigation', () => {
   });
 
   it('renders Linear-style flat workspace and navigates to DataSources and Preferences', async () => {
-    renderWithQuery(<App />);
+    const { container } = renderWithQuery(<App />);
 
     expect(screen.getByText('TokenVane')).toBeInTheDocument();
+    expect(screen.queryByText('TT')).not.toBeInTheDocument();
+    const titleIcon = container.querySelector('header img');
+    expect(titleIcon).not.toBeNull();
+    expect(titleIcon?.getAttribute('src')).toBeTruthy();
     expect(await screen.findByText(/今日 API 等效费用/)).toBeInTheDocument();
     expect(screen.getByText('今日 24h 分时活跃度')).toBeInTheDocument();
 
@@ -70,6 +74,8 @@ describe('Workspace store & UI shell navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '偏好设置' }));
     expect(await screen.findByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
+    expect(await screen.findByText('后台 CLI 配额轮询')).toBeInTheDocument();
+    expect(screen.queryByText(/默认开启静默轮询/)).not.toBeInTheDocument();
   });
 
   it('renders TrayPopupPage compact summary without errors', async () => {

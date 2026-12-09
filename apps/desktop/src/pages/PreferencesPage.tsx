@@ -929,13 +929,13 @@ export function PreferencesPage({
         </div>
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-start"
+          className="py-3.5 grid grid-cols-12 gap-4 items-center"
           style={{ borderBottom: '1px solid var(--border-hairline)' }}
         >
-          <div className="col-span-4 pt-0.5">
+          <div className="col-span-4">
             <div className="text-[13px] font-medium">后台 CLI 配额轮询</div>
           </div>
-          <div className="col-span-8 space-y-1.5 text-[12px]">
+          <div className="col-span-8 text-[12px]">
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -944,9 +944,6 @@ export function PreferencesPage({
               />
               <span>后台自动调用官方 CLI 刷新配额（Antigravity / Claude Code）</span>
             </label>
-            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              默认开启静默轮询：仅对已成功同步过至少一次的 CLI（Antigravity / Claude Code）在后台每 5 分钟隐藏窗口探测，自动注入禁浏览器变量；检测到全屏游戏或演示时自动跳过，遇到未登录或超时将持久化暂停直到手动同步。关闭后仅保留手动刷新，本地日志采集不受影响。
-            </p>
           </div>
         </div>
 

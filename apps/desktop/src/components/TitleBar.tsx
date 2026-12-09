@@ -16,6 +16,7 @@ import { ipc, isTauriRuntime } from '../lib/ipc';
 import { downloadAndInstallUpdate, useUpdaterStore } from '../lib/updater';
 import { useWorkspaceStore, type NavPage } from '../stores/workspaceStore';
 import type { CurrencyCode, ThemeMode } from '../types/ipc';
+import appIconUrl from '../assets/app-icon.png';
 
 export interface TitleBarProps {
   collectorWatching: boolean;
@@ -236,17 +237,13 @@ export function TitleBar({
         data-tauri-drag-region
         className="flex items-center gap-2 h-full min-w-[196px]"
       >
-        <span
-          className="inline-flex items-center justify-center w-5 h-5 rounded-lg text-[10.5px] font-semibold tracking-tight"
-          style={{
-            backgroundColor: 'var(--accent-tonal-bg)',
-            boxShadow: 'var(--border-specular)',
-            border: '1px solid var(--border-hairline)',
-            color: 'var(--accent-tonal-text)',
-          }}
-        >
-          TT
-        </span>
+        <img
+          src={appIconUrl}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="w-5 h-5 shrink-0 select-none pointer-events-none"
+        />
         <span
           className="text-[12.5px] font-semibold tracking-tight"
           style={{ color: 'var(--text-primary)' }}
