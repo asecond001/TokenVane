@@ -14,6 +14,7 @@ public struct CodingLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             let now = Date()
             let isStale = isActivityStale(context: context, now: now)
+            let remainingPct = TokenVaneFormatters.remainingPercent(fromUsed: context.state.usedPercent)
             let severityColor = isStale
                 ? Color.secondary
                 : TokenVaneFormatters.quotaSeverityColor(usedPercent: context.state.usedPercent)
@@ -37,7 +38,7 @@ public struct CodingLiveActivityWidget: Widget {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text(TokenVaneFormatters.formatPercent(context.state.usedPercent, decimals: 1))
+                            Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: context.state.usedPercent, decimals: 1))
                                 .font(.headline.weight(.bold))
                                 .monospacedDigit()
                                 .foregroundStyle(severityColor)
@@ -63,7 +64,7 @@ public struct CodingLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: isStale ? 0.0 : min(1.0, max(0.0, context.state.usedPercent / 100.0)))
+                        ProgressView(value: isStale ? 0.0 : min(1.0, max(0.0, remainingPct / 100.0)))
                             .tint(severityColor)
                             .opacity(isStale ? 0.45 : 1.0)
                         HStack {
@@ -88,13 +89,13 @@ public struct CodingLiveActivityWidget: Widget {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("\(Int(context.state.usedPercent.rounded()))%")
+                    Text("\(Int(remainingPct.rounded()))%")
                         .font(.caption2.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(severityColor)
                 }
             } minimal: {
-                let pct = isStale ? 0.0 : min(100.0, max(0.0, context.state.usedPercent))
+                let pct = isStale ? 0.0 : remainingPct
                 Gauge(value: pct, in: 0...100) {
                     Text(TokenVaneFormatters.providerShortCode(context.attributes.providerId))
                 }
@@ -119,6 +120,7 @@ public struct CodingLiveActivityWidget: Widget {
     private func lockScreenBanner(context: ActivityViewContext<CodingSessionAttributes>) -> some View {
         let now = Date()
         let isStale = isActivityStale(context: context, now: now)
+        let remainingPct = TokenVaneFormatters.remainingPercent(fromUsed: context.state.usedPercent)
         let severityColor = isStale
             ? Color.white.opacity(0.55)
             : TokenVaneFormatters.quotaSeverityColor(usedPercent: context.state.usedPercent)
@@ -140,7 +142,7 @@ public struct CodingLiveActivityWidget: Widget {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.65))
                     } else {
-                        Text(TokenVaneFormatters.formatPercent(context.state.usedPercent, decimals: 1))
+                        Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: context.state.usedPercent, decimals: 1))
                             .font(.title3.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(severityColor)
@@ -167,7 +169,7 @@ public struct CodingLiveActivityWidget: Widget {
                 }
             }
 
-            ProgressView(value: isStale ? 0.0 : min(1.0, max(0.0, context.state.usedPercent / 100.0)))
+            ProgressView(value: isStale ? 0.0 : min(1.0, max(0.0, remainingPct / 100.0)))
                 .tint(severityColor)
                 .opacity(isStale ? 0.45 : 1.0)
 

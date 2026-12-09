@@ -2869,6 +2869,12 @@
         "en": { "stringUnit": { "state": "translated", "value": "Done" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } }
       }
+    },
+    "quota.remaining_pct": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 %@" } }
+      }
     }
   }
 }

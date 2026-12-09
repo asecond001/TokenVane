@@ -193,6 +193,16 @@ public enum TokenVaneFormatters {
         return String(format: "%.\(decimals)f%%", locale: posixLocale, clamped)
     }
 
+    public static func remainingPercent(fromUsed usedPercent: Double) -> Double {
+        let clampedUsed = usedPercent.isFinite ? min(100.0, max(0.0, usedPercent)) : 0.0
+        return min(100.0, max(0.0, 100.0 - clampedUsed))
+    }
+
+    public static func formatRemainingPercent(fromUsed usedPercent: Double, decimals: Int = 1) -> String {
+        let remaining = remainingPercent(fromUsed: usedPercent)
+        return L10n.trFormat("quota.remaining_pct", default: "剩余 %@", formatPercent(remaining, decimals: decimals))
+    }
+
     public static func formatTps(_ tps: Double?) -> String {
         guard let tps, tps.isFinite, tps > 0 else { return "—" }
         return String(format: "%.1f tok/s", locale: posixLocale, tps)

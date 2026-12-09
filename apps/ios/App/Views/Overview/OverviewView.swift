@@ -607,7 +607,7 @@ public struct OverviewView: View {
                                     .layoutPriority(1)
                                 if let label = row.activeWindowLabel, let pct = row.activeWindowUsedPercent {
                                     let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: pct)
-                                    Text("\(TokenVaneFormatters.formatWindowLabel(label)) \(TokenVaneFormatters.formatPercent(pct, decimals: 0))")
+                                    Text("\(TokenVaneFormatters.formatWindowLabel(label)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: pct, decimals: 0))")
                                         .font(.caption2.weight(.medium))
                                         .tabularMetrics()
                                         .lineLimit(1)
@@ -675,13 +675,13 @@ public struct OverviewView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(TokenVaneFormatters.formatPercent(sub.usedPercent))
+                            Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: sub.usedPercent, decimals: 1))
                                 .font(.caption.weight(.semibold))
                                 .tabularMetrics()
                                 .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent))
                         }
                         LinearProgressStrip(
-                            progressPercent: sub.usedPercent,
+                            progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: sub.usedPercent),
                             tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent)
                         )
                         HStack {

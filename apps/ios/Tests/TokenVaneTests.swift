@@ -1925,4 +1925,22 @@ final class TokenVaneTests: XCTestCase {
         await store.ensureAnalyticsSubModeLoaded(.monthly)
         XCTAssertNotNil(store.monthly)
     }
+
+    func testRemainingPercentFormattingFromUsedPercent() {
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: 0.0), 100.0, accuracy: 0.001)
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: 36.5), 63.5, accuracy: 0.001)
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: 100.0), 0.0, accuracy: 0.001)
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: 125.0), 0.0, accuracy: 0.001)
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: -5.0), 100.0, accuracy: 0.001)
+        XCTAssertEqual(TokenVaneFormatters.remainingPercent(fromUsed: .nan), 100.0, accuracy: 0.001)
+
+        XCTAssertEqual(
+            TokenVaneFormatters.formatRemainingPercent(fromUsed: 36.5, decimals: 1),
+            L10n.trFormat("quota.remaining_pct", default: "剩余 %@", "63.5%")
+        )
+        XCTAssertEqual(
+            TokenVaneFormatters.formatRemainingPercent(fromUsed: 42.0, decimals: 0),
+            L10n.trFormat("quota.remaining_pct", default: "剩余 %@", "58%")
+        )
+    }
 }

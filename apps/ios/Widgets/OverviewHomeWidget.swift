@@ -141,12 +141,12 @@ private struct OverviewHomeWidgetEntryView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer()
-                        Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
+                        Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: quota.usedPercent, decimals: 0))
                             .font(.caption2.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: quota.usedPercent))
                     }
-                    widgetBar(percent: quota.usedPercent)
+                    widgetBar(usedPercent: quota.usedPercent)
                     QuotaCountdownText(resetsAtMs: quota.resetsAtMs, referenceDate: entry.date)
                         .font(.system(size: 10))
                         .monospacedDigit()
@@ -244,12 +244,12 @@ private struct OverviewHomeWidgetEntryView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                 Spacer()
-                                Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
+                                Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: quota.usedPercent, decimals: 0))
                                     .font(.system(size: 11, weight: .semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: quota.usedPercent))
                             }
-                            widgetBar(percent: quota.usedPercent)
+                            widgetBar(usedPercent: quota.usedPercent)
                         }
                     }
                 }
@@ -385,13 +385,13 @@ private struct OverviewHomeWidgetEntryView: View {
                                     .font(.system(size: 10))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
-                                Text(TokenVaneFormatters.formatPercent(quota.usedPercent, decimals: 0))
+                                Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: quota.usedPercent, decimals: 0))
                                     .font(.system(size: 11, weight: .semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: quota.usedPercent))
-                                    .frame(width: 34, alignment: .trailing)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            widgetBar(percent: quota.usedPercent)
+                            widgetBar(usedPercent: quota.usedPercent)
                         }
                     }
                 }
@@ -484,14 +484,15 @@ private struct OverviewHomeWidgetEntryView: View {
         .frame(height: 5)
     }
 
-    private func widgetBar(percent: Double) -> some View {
-        GeometryReader { geo in
-            let ratio = min(1.0, max(0.0, percent / 100.0))
+    private func widgetBar(usedPercent: Double) -> some View {
+        let remaining = TokenVaneFormatters.remainingPercent(fromUsed: usedPercent)
+        return GeometryReader { geo in
+            let ratio = min(1.0, max(0.0, remaining / 100.0))
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(Color.primary.opacity(0.12))
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(TokenVaneFormatters.quotaSeverityColor(usedPercent: percent))
+                    .fill(TokenVaneFormatters.quotaSeverityColor(usedPercent: usedPercent))
                     .frame(width: max(ratio > 0 ? 3 : 0, geo.size.width * ratio))
             }
         }

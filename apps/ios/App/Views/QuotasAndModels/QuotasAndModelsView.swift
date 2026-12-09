@@ -350,13 +350,16 @@ public struct QuotasAndModelsView: View {
 
                 Spacer()
 
-                Text(TokenVaneFormatters.formatPercent(sub.usedPercent))
+                Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: sub.usedPercent, decimals: 1))
                     .font(.subheadline.weight(.semibold))
                     .tabularMetrics()
                     .foregroundStyle(severityColor)
             }
 
-            LinearProgressStrip(progressPercent: sub.usedPercent, tint: severityColor)
+            LinearProgressStrip(
+                progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: sub.usedPercent),
+                tint: severityColor
+            )
 
             HStack {
                 Text(
@@ -507,12 +510,15 @@ public struct QuotasAndModelsView: View {
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
-                                Text(TokenVaneFormatters.formatPercent(win.usedPercent))
+                                Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: win.usedPercent, decimals: 1))
                                     .font(.caption.weight(.semibold))
                                     .tabularMetrics()
                                     .foregroundStyle(color)
                             }
-                            LinearProgressStrip(progressPercent: win.usedPercent, tint: color)
+                            LinearProgressStrip(
+                                progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: win.usedPercent),
+                                tint: color
+                            )
                             HStack {
                                 Text(win.source == "local_estimation" ? L10n.tr("overview.quotas.source.estimated", default: "推算") : L10n.tr("overview.quotas.source.official", default: "官方"))
                                     .font(.caption2)
@@ -631,12 +637,14 @@ public struct QuotasAndModelsView: View {
             .foregroundStyle(.secondary)
 
             if let budgetPct = status.budgetUsedPercent, let budgetMicro = acct.monthlyBudgetMicroUsd, budgetMicro > 0 {
+                let remainingBudgetPct = TokenVaneFormatters.remainingPercent(fromUsed: budgetPct)
+                let remainingBudgetMicro = max(Int64(0), budgetMicro - status.monthCostMicroUsd)
                 HStack(spacing: 8) {
                     LinearProgressStrip(
-                        progressPercent: budgetPct,
+                        progressPercent: remainingBudgetPct,
                         tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: budgetPct)
                     )
-                    Text("\(TokenVaneFormatters.formatPercent(budgetPct, decimals: 0)) / \(TokenVaneFormatters.formatCurrency(budgetMicro, currency: store.currency, rateString: store.usdToCnyRate))")
+                    Text("\(TokenVaneFormatters.formatRemainingPercent(fromUsed: budgetPct, decimals: 0)) · \(TokenVaneFormatters.formatCurrency(remainingBudgetMicro, currency: store.currency, rateString: store.usdToCnyRate)) / \(TokenVaneFormatters.formatCurrency(budgetMicro, currency: store.currency, rateString: store.usdToCnyRate))")
                         .font(.caption2)
                         .tabularMetrics()
                         .foregroundStyle(.secondary)
@@ -806,12 +814,14 @@ public struct QuotasAndModelsView: View {
             .foregroundStyle(.secondary)
 
             if let budgetMicro, budgetMicro > 0, let budgetPct {
+                let remainingBudgetPct = TokenVaneFormatters.remainingPercent(fromUsed: budgetPct)
+                let remainingBudgetMicro = max(Int64(0), budgetMicro - remote.monthCostMicroUsd)
                 HStack(spacing: 8) {
                     LinearProgressStrip(
-                        progressPercent: budgetPct,
+                        progressPercent: remainingBudgetPct,
                         tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: budgetPct)
                     )
-                    Text("\(TokenVaneFormatters.formatPercent(budgetPct, decimals: 0)) / \(TokenVaneFormatters.formatCurrency(budgetMicro, currency: store.currency, rateString: store.usdToCnyRate))")
+                    Text("\(TokenVaneFormatters.formatRemainingPercent(fromUsed: budgetPct, decimals: 0)) · \(TokenVaneFormatters.formatCurrency(remainingBudgetMicro, currency: store.currency, rateString: store.usdToCnyRate)) / \(TokenVaneFormatters.formatCurrency(budgetMicro, currency: store.currency, rateString: store.usdToCnyRate))")
                         .font(.caption2)
                         .tabularMetrics()
                         .foregroundStyle(.secondary)
@@ -853,7 +863,7 @@ private struct QuotaWindowDetailSheet: View {
                                 .font(.headline.weight(.semibold))
                                 .tracking(VaneTypography.Tracking.title)
                             Spacer()
-                            Text(TokenVaneFormatters.formatPercent(subscription.usedPercent))
+                            Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: subscription.usedPercent, decimals: 1))
                                 .font(.title3.weight(.bold))
                                 .tabularMetrics()
                                 .foregroundStyle(severityColor)
@@ -863,7 +873,10 @@ private struct QuotaWindowDetailSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
-                        LinearProgressStrip(progressPercent: subscription.usedPercent, tint: severityColor)
+                        LinearProgressStrip(
+                            progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: subscription.usedPercent),
+                            tint: severityColor
+                        )
                     }
                     .padding(.vertical, 6)
                 }

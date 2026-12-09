@@ -29,7 +29,7 @@ private struct QuotaLockScreenEntryView: View {
 
         switch family {
         case .accessoryCircular:
-            let pct = min(100.0, max(0.0, primary?.usedPercent ?? 0.0))
+            let pct = primary.map { TokenVaneFormatters.remainingPercent(fromUsed: $0.usedPercent) } ?? 0.0
             Gauge(value: pct, in: 0...100) {
                 Text(primary.map { TokenVaneFormatters.providerShortCode($0.providerId) } ?? "TV")
                     .minimumScaleFactor(0.6)
@@ -47,10 +47,11 @@ private struct QuotaLockScreenEntryView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                 if let primary {
-                    ProgressView(value: min(1.0, max(0.0, primary.usedPercent / 100.0)))
+                    let remainingPct = TokenVaneFormatters.remainingPercent(fromUsed: primary.usedPercent)
+                    ProgressView(value: min(1.0, max(0.0, remainingPct / 100.0)))
                         .progressViewStyle(.linear)
                     HStack(spacing: 4) {
-                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatWindowLabel(primary.windowLabel)) \(TokenVaneFormatters.formatPercent(primary.usedPercent, decimals: 0)) ·")
+                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatWindowLabel(primary.windowLabel)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0)) ·")
                         QuotaCountdownText(resetsAtMs: primary.resetsAtMs, referenceDate: entry.date)
                     }
                     .font(.caption2)
@@ -65,7 +66,7 @@ private struct QuotaLockScreenEntryView: View {
 
         default: // .accessoryInline
             if let primary {
-                Text("TV \(cost) · \(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(Int(primary.usedPercent.rounded()))%")
+                Text("TV \(cost) · \(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0))")
                     .monospacedDigit()
             } else {
                 Text("TV \(cost) · \(tokens)")
