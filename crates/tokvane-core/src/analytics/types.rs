@@ -141,6 +141,10 @@ pub struct OverviewReport {
     pub today_cost_delta_pct: Option<f64>,
     #[serde(default)]
     pub today_hourly_pulse: Vec<TimeBucketPoint>,
+    #[serde(default)]
+    pub today_hourly_provider_series: Vec<TrendSeries>,
+    #[serde(default)]
+    pub today_hourly_model_series: Vec<TrendSeries>,
     pub cache_hit_ratio: f64,
     pub avg_output_tps: f64,
     pub peak_output_tps: f64,

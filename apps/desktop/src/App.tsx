@@ -47,7 +47,9 @@ const FloatingMonitorPage = lazy(() =>
   import('./pages/FloatingMonitorPage').then((m) => ({ default: m.FloatingMonitorPage }))
 );
 import {
+  THEME_MODE_STORAGE_KEY,
   type NavPage,
+  hydrateThemeFromBackend,
   syncDocumentAndNativeTheme,
   useWorkspaceStore,
 } from './stores/workspaceStore';
@@ -133,6 +135,7 @@ export function App() {
   } = useWorkspaceStore();
 
   const hydratedPrefsRef = useRef(false);
+  const revealedMainRef = useRef(false);
   const inFlightPrefsWritesRef = useRef(0);
   const latestPrefsWriteIdRef = useRef(0);
   const [livePulseSeq, setLivePulseSeq] = useState(0);
@@ -185,7 +188,7 @@ export function App() {
     };
   }, [isFloatingView, isTrayView]);
 
-  const { data: bootstrap } = useQuery({
+  const { data: bootstrap, isError: bootstrapError } = useQuery({
     queryKey: ['bootstrap'],
     queryFn: () => ipc.getBootstrapState(),
     enabled: !isAuxView,
@@ -205,7 +208,7 @@ export function App() {
     refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
-  // Sync persisted preferences once on bootstrap
+  // Sync persisted preferences once on bootstrap, then reveal the hidden main window
   useEffect(() => {
     if (!bootstrap?.preferences || hydratedPrefsRef.current) return;
     hydratedPrefsRef.current = true;
@@ -213,10 +216,23 @@ export function App() {
     setCurrency(p.currency);
     setUsdToCnyRate(p.usd_to_cny_rate);
     const savedTheme = normalizeThemeMode(p.theme);
-    setTheme(savedTheme);
-    syncDocumentAndNativeTheme(savedTheme);
+    hydrateThemeFromBackend(savedTheme);
     queryClient.setQueryData<AppPreferences>(['preferences'], (prev) => prev ?? p);
-  }, [bootstrap, queryClient, setCurrency, setUsdToCnyRate, setTheme]);
+  }, [bootstrap, queryClient, setCurrency, setUsdToCnyRate]);
+
+  useEffect(() => {
+    if (isAuxView || revealedMainRef.current) return;
+    if (!bootstrap?.preferences && !bootstrapError) return;
+    revealedMainRef.current = true;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      const rafId = window.requestAnimationFrame(() => {
+        void ipc.revealMainWindow();
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+    void ipc.revealMainWindow();
+    return undefined;
+  }, [isAuxView, bootstrap, bootstrapError]);
 
   // Sync theme accent CSS tokens on load and across main/tray/floating windows
   useEffect(() => {
@@ -228,6 +244,10 @@ export function App() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === THEME_ACCENT_STORAGE_KEY) {
         setThemeAccentHex(event.newValue ?? DEFAULT_THEME_ACCENT_HEX);
+      } else if (event.key === THEME_MODE_STORAGE_KEY) {
+        const nextMode: ThemeMode =
+          event.newValue === 'light' || event.newValue === 'dark' ? event.newValue : 'system';
+        hydrateThemeFromBackend(nextMode);
       }
     };
     window.addEventListener('storage', onStorage);
@@ -236,7 +256,7 @@ export function App() {
 
   // Keep resolvedTheme + DOM + native window theme synced with OS preference changes when theme === 'system'
   useEffect(() => {
-    syncDocumentAndNativeTheme(theme);
+    syncDocumentAndNativeTheme(theme, { syncNative: false });
     if (
       theme !== 'system' ||
       typeof window === 'undefined' ||

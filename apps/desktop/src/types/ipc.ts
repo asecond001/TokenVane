@@ -175,6 +175,8 @@ export interface OverviewReport {
   today_tokens_delta_pct?: number | null;
   today_cost_delta_pct?: number | null;
   today_hourly_pulse?: TimeBucketPoint[];
+  today_hourly_provider_series?: TrendSeries[];
+  today_hourly_model_series?: TrendSeries[];
   cache_hit_ratio: number;
   avg_output_tps: number;
   peak_output_tps: number;

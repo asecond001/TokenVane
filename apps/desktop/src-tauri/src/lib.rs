@@ -116,6 +116,7 @@ pub fn run() {
             commands::toggle_floating_window,
             commands::get_floating_window_visible,
             commands::set_floating_window_compact,
+            commands::reveal_main_window,
         ])
         .setup(|app| {
             if let Err(err) = setup_tray(app.handle()) {
@@ -143,6 +144,12 @@ pub fn run() {
                 }
             }
             state.start_background_services(app.handle().clone());
+            // Safety fallback so the main window still reveals if WebView bootstrap stalls.
+            let reveal_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                tray::reveal_main_window_once(&reveal_handle);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

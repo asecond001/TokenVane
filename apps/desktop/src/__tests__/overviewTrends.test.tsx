@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ipc } from '../lib/ipc';
-import { OverviewPage } from '../pages/OverviewPage';
+import { OVERVIEW_PULSE_GROUP_BY_KEY, OverviewPage } from '../pages/OverviewPage';
 import { TrendsPage } from '../pages/TrendsPage';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import {
@@ -25,7 +25,7 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     vi.restoreAllMocks();
   });
 
-  it('queries strictly today bounds on OverviewPage regardless of global timePreset and renders intraday pulse', async () => {
+  it('queries strictly today bounds on OverviewPage regardless of global timePreset and switches 24h pulse between model and provider', async () => {
     const overviewSpy = vi
       .spyOn(ipc, 'getOverview')
       .mockResolvedValue(makeOverviewReport());
@@ -36,9 +36,34 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     expect(screen.queryByTestId('time-range-control')).not.toBeInTheDocument();
 
     const chart = await screen.findByTestId('echart-stub');
-    expect(chart).toHaveAttribute('data-series-names', 'Input,Output,Cache Read,Cache Write');
+    const modelBtn = screen.getByRole('button', { name: '按模型' });
+    const providerBtn = screen.getByRole('button', { name: '按提供商' });
+    expect(modelBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(providerBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(chart).toHaveAttribute('data-series-names', 'claude-sonnet-4-5,gpt-5.3-codex');
     expect(screen.getByText('较昨日 +9.8%')).toBeInTheDocument();
     expect(screen.getByText('较昨日 +14.5%')).toBeInTheDocument();
+
+    // Switch to provider grouping and verify persistence across remount
+    fireEvent.click(providerBtn);
+    expect(providerBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(modelBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('echart-stub')).toHaveAttribute(
+      'data-series-names',
+      'Claude Code,Codex'
+    );
+    expect(window.localStorage.getItem(OVERVIEW_PULSE_GROUP_BY_KEY)).toBe('provider');
+
+    cleanup();
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByTestId('echart-stub')).toHaveAttribute(
+      'data-series-names',
+      'Claude Code,Codex'
+    );
+    expect(screen.getByRole('button', { name: '按提供商' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
 
     // Even if global timePreset becomes 'all', OverviewPage continues querying only today's bounds
     act(() => {
@@ -49,6 +74,34 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     );
     expect(overviewSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ all_time: true })
+    );
+  });
+
+  it('collapses 7th+ models into 其他模型 in OverviewPage 24h model pulse', async () => {
+    const bucketTs = 1_770_000_000_000;
+    const manyModels = Array.from({ length: 8 }, (_, idx) => ({
+      key: `model-${idx + 1}`,
+      label: `model-${idx + 1}`,
+      total_tokens: (8 - idx) * 10_000,
+      total_cost_micro_usd: (8 - idx) * 100_000,
+      points: [
+        {
+          bucket_start_ms: bucketTs,
+          tokens: (8 - idx) * 10_000,
+          cost_micro_usd: (8 - idx) * 100_000,
+          requests: 1,
+        },
+      ],
+    }));
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(
+      makeOverviewReport({ today_hourly_model_series: manyModels })
+    );
+
+    renderWithQuery(<OverviewPage />);
+    const chart = await screen.findByTestId('echart-stub');
+    expect(chart).toHaveAttribute(
+      'data-series-names',
+      'model-1,model-2,model-3,model-4,model-5,model-6,其他模型'
     );
   });
 

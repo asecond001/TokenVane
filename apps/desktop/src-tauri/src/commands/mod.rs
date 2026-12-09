@@ -49,12 +49,28 @@ pub fn parse_tauri_theme(theme: &str) -> Option<tauri::Theme> {
     }
 }
 
+pub fn theme_canvas_color(theme: &str, win: Option<&tauri::WebviewWindow>) -> tauri::window::Color {
+    const LIGHT: tauri::window::Color = tauri::window::Color(244, 245, 247, 255);
+    const DARK: tauri::window::Color = tauri::window::Color(13, 16, 20, 255);
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => LIGHT,
+        "dark" => DARK,
+        _ => match win.and_then(|w| w.theme().ok()) {
+            Some(tauri::Theme::Light) => LIGHT,
+            _ => DARK,
+        },
+    }
+}
+
 pub fn apply_theme_to_app(app: &AppHandle, theme: &str) {
     let target = parse_tauri_theme(theme);
     app.set_theme(target);
     for label in ["main", TRAY_POPUP_LABEL, FLOATING_MONITOR_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_theme(target);
+            if label != FLOATING_MONITOR_LABEL {
+                let _ = win.set_background_color(Some(theme_canvas_color(theme, Some(&win))));
+            }
         }
     }
 }
@@ -1493,6 +1509,11 @@ pub fn set_floating_window_compact(
     resize_floating_window_internal(&app, compact, width, height);
 }
 
+#[tauri::command]
+pub fn reveal_main_window(app: AppHandle) {
+    crate::tray::reveal_main_window_once(&app);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1520,6 +1541,26 @@ mod tests {
         assert_eq!(parse_tauri_theme(" LIGHT "), Some(tauri::Theme::Light));
         assert_eq!(parse_tauri_theme("system"), None);
         assert_eq!(parse_tauri_theme("auto"), None);
+    }
+
+    #[test]
+    fn theme_canvas_color_maps_light_and_dark() {
+        assert_eq!(
+            theme_canvas_color("light", None),
+            tauri::window::Color(244, 245, 247, 255)
+        );
+        assert_eq!(
+            theme_canvas_color("LIGHT", None),
+            tauri::window::Color(244, 245, 247, 255)
+        );
+        assert_eq!(
+            theme_canvas_color("dark", None),
+            tauri::window::Color(13, 16, 20, 255)
+        );
+        assert_eq!(
+            theme_canvas_color("system", None),
+            tauri::window::Color(13, 16, 20, 255)
+        );
     }
 
     #[test]

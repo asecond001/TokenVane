@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import { AnimatedNumber } from '../components/AnimatedNumber';
@@ -7,7 +7,6 @@ import { InlineProgressBar } from '../components/InlineProgressBar';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
 import { useChartTheme } from '../lib/chartTheme';
 import {
-  TOKEN_TYPE_COLORS,
   formatBucketInTz,
   formatCost,
   formatExactInt,
@@ -25,8 +24,65 @@ import {
   getPresetDateInputs,
   useWorkspaceStore,
 } from '../stores/workspaceStore';
-import type { AnalyticsFilter } from '../types/ipc';
+import type { AnalyticsFilter, TrendSeries } from '../types/ipc';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
+
+export type PulseGroupBy = 'model' | 'provider';
+export const OVERVIEW_PULSE_GROUP_BY_KEY = 'tokenvane.overview.pulse_group_by';
+
+const PULSE_MODEL_PALETTE = [
+  '#4F6BF0',
+  '#249B74',
+  '#D96B43',
+  '#1B9BB5',
+  '#8B5CF6',
+  '#D99126',
+  '#CF4F86',
+];
+const PULSE_OTHER_COLOR = '#64748B';
+const MAX_MODEL_SERIES = 6;
+
+const PULSE_GROUP_OPTIONS: ReadonlyArray<{ id: PulseGroupBy; label: string }> = [
+  { id: 'model', label: '按模型' },
+  { id: 'provider', label: '按提供商' },
+];
+
+function loadStoredPulseGroupBy(): PulseGroupBy {
+  try {
+    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+      return 'model';
+    }
+    return window.localStorage.getItem(OVERVIEW_PULSE_GROUP_BY_KEY) === 'provider'
+      ? 'provider'
+      : 'model';
+  } catch {
+    return 'model';
+  }
+}
+
+function saveStoredPulseGroupBy(mode: PulseGroupBy): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.setItem(OVERVIEW_PULSE_GROUP_BY_KEY, mode);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function alignSeriesValues(series: TrendSeries, buckets: number[]): number[] {
+  const byBucket = new Map(series.points.map((pt) => [pt.bucket_start_ms, pt.tokens]));
+  return buckets.map((ts) => byBucket.get(ts) ?? 0);
+}
 
 function DeltaBadge({ pct, prefix = '较昨日' }: { pct: number | null | undefined; prefix?: string }) {
   if (pct === null || pct === undefined || !Number.isFinite(pct)) {
@@ -59,6 +115,12 @@ export function OverviewPage() {
     setActivePage,
   } = useWorkspaceStore();
   const chartTheme = useChartTheme();
+  const [pulseGroupBy, setPulseGroupBy] = useState<PulseGroupBy>(() => loadStoredPulseGroupBy());
+
+  const handlePulseGroupByChange = useCallback((next: PulseGroupBy) => {
+    saveStoredPulseGroupBy(next);
+    setPulseGroupBy(next);
+  }, []);
 
   const todayDateStr = useMemo(() => getPresetDateInputs('today').start, []);
 
@@ -95,51 +157,74 @@ export function OverviewPage() {
     [data]
   );
 
+  const pulseBuckets = useMemo(() => {
+    if (pulsePoints.length > 0) {
+      return pulsePoints.map((pt) => pt.bucket_start_ms);
+    }
+    const candidate =
+      pulseGroupBy === 'model'
+        ? data?.today_hourly_model_series?.[0]
+        : (data?.today_hourly_provider_series?.[0] ?? data?.provider_series?.[0]);
+    if (candidate && candidate.points.length > 0) {
+      return candidate.points.map((pt) => pt.bucket_start_ms);
+    }
+    return (data?.series ?? []).map((pt) => pt.bucket_start_ms);
+  }, [pulsePoints, pulseGroupBy, data]);
+
+  const pulseSeriesDefs = useMemo(() => {
+    if (pulseGroupBy === 'provider') {
+      const source = (
+        data?.today_hourly_provider_series && data.today_hourly_provider_series.length > 0
+          ? data.today_hourly_provider_series
+          : (data?.provider_series ?? [])
+      ).filter((s) => s.total_tokens > 0);
+      return source
+        .map((item) => ({
+          id: `pulse-provider-${item.key}`,
+          name: providerDisplayName(item.key),
+          color: providerAccentColor(item.key),
+          values: alignSeriesValues(item, pulseBuckets),
+        }))
+        .filter((entry) => entry.values.some((v) => v > 0));
+    }
+
+    const source = (data?.today_hourly_model_series ?? []).filter((s) => s.total_tokens > 0);
+    const primary = source.slice(0, MAX_MODEL_SERIES).map((item, idx) => ({
+      id: `pulse-model-${item.key}`,
+      name: item.label || item.key,
+      color: PULSE_MODEL_PALETTE[idx % PULSE_MODEL_PALETTE.length],
+      values: alignSeriesValues(item, pulseBuckets),
+    }));
+
+    const rest = source.slice(MAX_MODEL_SERIES);
+    if (rest.length > 0) {
+      const otherValues = pulseBuckets.map(() => 0);
+      for (const item of rest) {
+        const aligned = alignSeriesValues(item, pulseBuckets);
+        for (let i = 0; i < aligned.length; i += 1) {
+          otherValues[i] += aligned[i];
+        }
+      }
+      primary.push({
+        id: 'pulse-model-other',
+        name: '其他模型',
+        color: PULSE_OTHER_COLOR,
+        values: otherValues,
+      });
+    }
+
+    return primary.filter((entry) => entry.values.some((v) => v > 0));
+  }, [pulseGroupBy, data, pulseBuckets]);
+
   const hasPulseData = useMemo(
-    () =>
-      pulsePoints.some(
-        (p) =>
-          p.input_tokens +
-            p.output_tokens +
-            p.cache_read_tokens +
-            p.cache_write_tokens +
-            p.reasoning_tokens >
-          0
-      ),
-    [pulsePoints]
+    () => pulseSeriesDefs.some((entry) => entry.values.some((v) => v > 0)),
+    [pulseSeriesDefs]
   );
 
   const pulseChartOption = useMemo<EChartsOption>(() => {
-    const xLabels = pulsePoints.map((pt) =>
-      formatBucketInTz(pt.bucket_start_ms, 'hour_only', tzOffsetMinutes)
+    const xLabels = pulseBuckets.map((ts) =>
+      formatBucketInTz(ts, 'hour_only', tzOffsetMinutes)
     );
-
-    const seriesDefs = [
-      {
-        id: 'pulse-input',
-        name: 'Input',
-        color: TOKEN_TYPE_COLORS.input,
-        values: pulsePoints.map((p) => p.input_tokens),
-      },
-      {
-        id: 'pulse-output',
-        name: 'Output',
-        color: TOKEN_TYPE_COLORS.output,
-        values: pulsePoints.map((p) => p.output_tokens + p.reasoning_tokens),
-      },
-      {
-        id: 'pulse-cache-read',
-        name: 'Cache Read',
-        color: TOKEN_TYPE_COLORS.cache_read,
-        values: pulsePoints.map((p) => p.cache_read_tokens),
-      },
-      {
-        id: 'pulse-cache-write',
-        name: 'Cache Write',
-        color: TOKEN_TYPE_COLORS.cache_write,
-        values: pulsePoints.map((p) => p.cache_write_tokens),
-      },
-    ].filter((entry) => entry.values.some((v) => v > 0));
 
     return {
       backgroundColor: 'transparent',
@@ -150,8 +235,45 @@ export function OverviewPage() {
         backgroundColor: chartTheme.tooltipBg,
         borderColor: chartTheme.tooltipBorder,
         textStyle: { color: chartTheme.tooltipText, fontSize: 12 },
+        formatter: (rawParams: unknown) => {
+          const list = Array.isArray(rawParams) ? rawParams : [rawParams];
+          const first = list[0] as { axisValueLabel?: string } | undefined;
+          const header = escapeHtml(String(first?.axisValueLabel ?? ''));
+          const activeItems: Array<{ color: string; name: string; value: number }> = [];
+          for (const raw of list) {
+            const item = raw as {
+              color?: unknown;
+              seriesName?: unknown;
+              value?: unknown;
+            };
+            const val = typeof item.value === 'number' ? item.value : Number(item.value ?? 0);
+            if (!Number.isFinite(val) || val <= 0) continue;
+            activeItems.push({
+              color: typeof item.color === 'string' ? item.color : PULSE_OTHER_COLOR,
+              name: String(item.seriesName ?? ''),
+              value: val,
+            });
+          }
+
+          if (activeItems.length === 0) {
+            return `<div style="font-weight:600;margin-bottom:2px">${header}</div><div style="opacity:0.75">0</div>`;
+          }
+
+          const rows = activeItems.map((entry) => {
+            const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${escapeHtml(entry.color)};margin-right:6px"></span>`;
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px">${dot}<span style="flex:1">${escapeHtml(entry.name)}</span><strong style="font-variant-numeric:tabular-nums">${formatTokens(entry.value)}</strong></div>`;
+          });
+          if (activeItems.length > 1) {
+            const sum = activeItems.reduce((acc, entry) => acc + entry.value, 0);
+            rows.push(
+              `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;border-top:1px solid ${escapeHtml(chartTheme.tooltipBorder)};margin-top:4px;padding-top:4px"><strong>合计</strong><strong style="font-variant-numeric:tabular-nums">${formatTokens(sum)}</strong></div>`
+            );
+          }
+          return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${rows.join('')}`;
+        },
       },
       legend: {
+        type: 'scroll',
         top: 0,
         right: 0,
         textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
@@ -175,7 +297,7 @@ export function OverviewPage() {
           formatter: (val: number) => formatTokens(val),
         },
       },
-      series: seriesDefs.map((entry) => ({
+      series: pulseSeriesDefs.map((entry) => ({
         id: entry.id,
         name: entry.name,
         type: 'bar' as const,
@@ -191,7 +313,7 @@ export function OverviewPage() {
         data: entry.values,
       })),
     };
-  }, [pulsePoints, tzOffsetMinutes, chartTheme]);
+  }, [pulseBuckets, pulseSeriesDefs, tzOffsetMinutes, chartTheme]);
 
   const liveSessions = data?.active_sessions ?? [];
   const activeCount = liveSessions.filter((s) => s.activity_state === 'active').length;
@@ -593,7 +715,7 @@ export function OverviewPage() {
 
       {/* Today 24h Intraday Pulse */}
       <section className="surface-card p-5">
-        <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-[13.5px] font-semibold">今日 24h 分时活跃度</h2>
             <span
@@ -606,14 +728,37 @@ export function OverviewPage() {
               按小时
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setActivePage('trends')}
-            className="btn-interactive px-2 py-0.5 rounded-md text-[11px] cursor-pointer whitespace-nowrap"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            跨日趋势对比 →
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="seg-group" role="group" aria-label="分时活跃度分类">
+              {PULSE_GROUP_OPTIONS.map((opt) => {
+                const active = pulseGroupBy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-active={active}
+                    onClick={() => handlePulseGroupByChange(opt.id)}
+                    className="seg-pill px-2.5 py-0.5 text-[11px] cursor-pointer whitespace-nowrap"
+                    style={{
+                      color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
+                      fontWeight: active ? 500 : 400,
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePage('trends')}
+              className="btn-interactive px-2 py-0.5 rounded-md text-[11px] cursor-pointer whitespace-nowrap"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              跨日趋势对比 →
+            </button>
+          </div>
         </div>
 
         {hasPulseData ? (

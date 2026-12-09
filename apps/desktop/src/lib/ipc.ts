@@ -398,6 +398,8 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
         today_tokens_delta_pct: null,
         today_cost_delta_pct: null,
         today_hourly_pulse: [],
+        today_hourly_provider_series: [],
+        today_hourly_model_series: [],
         cache_hit_ratio: 0,
         avg_output_tps: 0,
         peak_output_tps: 0,
@@ -757,6 +759,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
     case 'get_floating_window_visible':
       return previewFloatingVisible as T;
     case 'set_floating_window_compact':
+    case 'reveal_main_window':
       return undefined as T;
     default:
       return {} as T;
@@ -1070,4 +1073,6 @@ export const ipc = {
       'set_floating_window_compact',
       width !== undefined && height !== undefined ? { compact, width, height } : { compact }
     ),
+
+  revealMainWindow: (): Promise<void> => callIpc('reveal_main_window'),
 };

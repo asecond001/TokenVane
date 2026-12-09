@@ -212,6 +212,8 @@ impl Storage {
                     requests: 0,
                 })
                 .collect();
+            let mut today_prov_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
+            let mut today_model_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
             for r in today_hourly_rows {
                 if r.bucket_start_ms >= today_start_ms && r.bucket_start_ms <= today_day_end_ms {
                     let idx = ((r.bucket_start_ms - today_start_ms) / HOUR_MS) as usize;
@@ -223,9 +225,32 @@ impl Storage {
                         pt.reasoning_tokens += r.reasoning_tokens;
                         pt.cost_micro_usd += r.cost_micro_usd;
                         pt.requests += r.requests;
+
+                        let tokens = r.total_tokens();
+                        let prov_slot =
+                            &mut today_prov_hourly.entry(r.provider_id.clone()).or_default()[idx];
+                        prov_slot.0 += tokens;
+                        prov_slot.1 += r.cost_micro_usd;
+                        prov_slot.2 += r.requests;
+
+                        let model_slot =
+                            &mut today_model_hourly.entry(r.model_id.clone()).or_default()[idx];
+                        model_slot.0 += tokens;
+                        model_slot.1 += r.cost_micro_usd;
+                        model_slot.2 += r.requests;
                     }
                 }
             }
+            let today_hourly_provider_series = build_today_hourly_series(
+                StackDimension::Provider,
+                today_start_ms,
+                today_prov_hourly,
+            );
+            let today_hourly_model_series = build_today_hourly_series(
+                StackDimension::Model,
+                today_start_ms,
+                today_model_hourly,
+            );
 
             let plans = load_subscription_plans(conn)?;
             let observed = load_observed_rate_limits(conn)?;
@@ -397,6 +422,8 @@ impl Storage {
                 today_tokens_delta_pct,
                 today_cost_delta_pct,
                 today_hourly_pulse,
+                today_hourly_provider_series,
+                today_hourly_model_series,
                 cache_hit_ratio: current.cache_hit_ratio(),
                 avg_output_tps: current.avg_tps(),
                 peak_output_tps: current.max_tps,
@@ -1074,4 +1101,46 @@ pub(super) fn query_active_sessions(
     }
 
     Ok(out)
+}
+
+fn build_today_hourly_series(
+    dimension: StackDimension,
+    today_start_ms: i64,
+    buckets: BTreeMap<String, [(i64, i64, i64); 24]>,
+) -> Vec<TrendSeries> {
+    let mut series: Vec<TrendSeries> = buckets
+        .into_iter()
+        .filter_map(|(key, slots)| {
+            let mut total_tokens = 0i64;
+            let mut total_cost = 0i64;
+            let mut points = Vec::with_capacity(24);
+            for (hour_idx, &(tokens, cost_micro_usd, requests)) in slots.iter().enumerate() {
+                total_tokens += tokens;
+                total_cost += cost_micro_usd;
+                points.push(TrendPoint {
+                    bucket_start_ms: today_start_ms.saturating_add(hour_idx as i64 * HOUR_MS),
+                    tokens,
+                    cost_micro_usd,
+                    requests,
+                    cache_hit_ratio: 0.0,
+                });
+            }
+            if total_tokens <= 0 {
+                return None;
+            }
+            Some(TrendSeries {
+                label: format_dimension_label(dimension, &key),
+                key,
+                total_tokens,
+                total_cost_micro_usd: total_cost,
+                points,
+            })
+        })
+        .collect();
+    series.sort_by(|a, b| {
+        b.total_tokens
+            .cmp(&a.total_tokens)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    series
 }

@@ -38,7 +38,7 @@ import {
 } from '../lib/format';
 import { ipc, isTauriRuntime, onFloatingVisibilityChanged } from '../lib/ipc';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
-import { syncDocumentAndNativeTheme, useWorkspaceStore } from '../stores/workspaceStore';
+import { hydrateThemeFromBackend, useWorkspaceStore } from '../stores/workspaceStore';
 import type { AnalyticsFilter, ThemeMode, TraySummary } from '../types/ipc';
 import { LIVE_CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
@@ -108,7 +108,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     currency: storeCurrency,
     usdToCnyRate: storeRate,
     resolvedTheme,
-    setTheme,
     setCurrency,
     setUsdToCnyRate,
   } = useWorkspaceStore();
@@ -174,11 +173,10 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
   useEffect(() => {
     if (!prefs) return;
     const nextTheme = normalizeThemeMode(prefs.theme);
-    setTheme(nextTheme);
-    syncDocumentAndNativeTheme(nextTheme);
+    hydrateThemeFromBackend(nextTheme);
     setCurrency(prefs.currency);
     setUsdToCnyRate(prefs.usd_to_cny_rate);
-  }, [prefs, setTheme, setCurrency, setUsdToCnyRate]);
+  }, [prefs, setCurrency, setUsdToCnyRate]);
 
   const { data: summary } = useQuery({
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],

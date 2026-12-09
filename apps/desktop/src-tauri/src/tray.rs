@@ -19,6 +19,8 @@ use crate::state::AppState;
 static FLOATING_WANT_VISIBLE: AtomicBool = AtomicBool::new(false);
 /// Set once the floating window's page has finished its first load.
 static FLOATING_PAGE_READY: AtomicBool = AtomicBool::new(false);
+/// Set once the main window has been revealed after startup theme/first-paint hydration.
+static MAIN_REVEALED: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "tokenvane-tray";
 pub const TRAY_POPUP_LABEL: &str = "tray-popup";
@@ -93,6 +95,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    MAIN_REVEALED.store(true, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -103,6 +106,13 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = popup.hide();
         let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
     }
+}
+
+pub fn reveal_main_window_once(app: &AppHandle) {
+    if MAIN_REVEALED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    show_main_window(app);
 }
 
 fn ensure_tray_popup(app: &AppHandle) -> Option<tauri::WebviewWindow> {
@@ -385,6 +395,12 @@ fn apply_saved_theme_async(app: &AppHandle, win: tauri::WebviewWindow) {
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(prefs) = storage.get_preferences() {
             let _ = win.set_theme(crate::commands::parse_tauri_theme(&prefs.theme));
+            if win.label() != FLOATING_MONITOR_LABEL {
+                let _ = win.set_background_color(Some(crate::commands::theme_canvas_color(
+                    &prefs.theme,
+                    Some(&win),
+                )));
+            }
         }
     });
 }

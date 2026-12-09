@@ -20,6 +20,43 @@ export type NavPage =
 export type TimePreset = 'today' | '7d' | '30d' | 'month' | 'all' | 'custom';
 export type ResolvedTheme = 'dark' | 'light';
 
+export const THEME_MODE_STORAGE_KEY = 'tokenvane.theme.mode';
+
+export function loadStoredThemeMode(): ThemeMode | null {
+  try {
+    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+      return null;
+    }
+    const raw = window.localStorage.getItem(THEME_MODE_STORAGE_KEY);
+    return raw === 'light' || raw === 'dark' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredThemeMode(mode: ThemeMode): void {
+  try {
+    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+      return;
+    }
+    if (mode === 'system') {
+      window.localStorage.removeItem(THEME_MODE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function syncColorSchemeMeta(mode: ThemeMode): void {
+  if (typeof document === 'undefined') return;
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute('content', mode === 'system' ? 'light dark' : mode);
+  }
+}
+
 export interface CustomTimeRange {
   start?: string;
   end?: string;
@@ -56,15 +93,32 @@ export function resolveThemeMode(mode: ThemeMode | string): ResolvedTheme {
  */
 let lastNativeTheme: ThemeMode | undefined;
 
-function applyDomAndNativeTheme(mode: ThemeMode, resolved: ResolvedTheme): void {
+export function resetNativeThemeCacheForTests(): void {
+  lastNativeTheme = undefined;
+}
+
+interface ApplyThemeOptions {
+  syncNative?: boolean;
+  persistStorage?: boolean;
+}
+
+function applyDomAndNativeTheme(
+  mode: ThemeMode,
+  resolved: ResolvedTheme,
+  options: ApplyThemeOptions = {}
+): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = resolved;
+    syncColorSchemeMeta(mode);
+  }
+  if (options.persistStorage) {
+    saveStoredThemeMode(mode);
   }
   applyThemeAccentToDocument(
     useWorkspaceStore?.getState().themeAccentHex ?? loadStoredThemeAccentHex(),
     resolved
   );
-  if (isTauriRuntime() && lastNativeTheme !== mode) {
+  if (options.syncNative !== false && isTauriRuntime() && lastNativeTheme !== mode) {
     lastNativeTheme = mode;
     try {
       const nativeTheme = mode === 'system' ? null : mode;
@@ -75,12 +129,27 @@ function applyDomAndNativeTheme(mode: ThemeMode, resolved: ResolvedTheme): void 
   }
 }
 
-export function syncDocumentAndNativeTheme(mode: ThemeMode): ResolvedTheme {
+export function syncDocumentAndNativeTheme(
+  mode: ThemeMode,
+  options: ApplyThemeOptions = {}
+): ResolvedTheme {
   const resolved = resolveThemeMode(mode);
-  applyDomAndNativeTheme(mode, resolved);
+  applyDomAndNativeTheme(mode, resolved, options);
   if (useWorkspaceStore.getState().resolvedTheme !== resolved) {
     useWorkspaceStore.setState({ resolvedTheme: resolved });
   }
+  return resolved;
+}
+
+/**
+ * Applies the backend-persisted theme without re-invoking Tauri `setTheme` because
+ * Rust `setup()` / `apply_saved_theme_async` already pushed it before the window showed.
+ */
+export function hydrateThemeFromBackend(mode: ThemeMode): ResolvedTheme {
+  lastNativeTheme = mode;
+  const resolved = resolveThemeMode(mode);
+  applyDomAndNativeTheme(mode, resolved, { syncNative: false, persistStorage: true });
+  useWorkspaceStore.setState({ theme: mode, resolvedTheme: resolved });
   return resolved;
 }
 
@@ -342,6 +411,8 @@ function toDateInputString(d: Date): string {
 
 const nowDate = new Date();
 const weekAgo = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 6, 0, 0, 0, 0);
+const initialTheme: ThemeMode = loadStoredThemeMode() ?? 'system';
+const initialResolvedTheme: ResolvedTheme = resolveThemeMode(initialTheme);
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activePage: 'overview',
@@ -355,8 +426,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   deviceFilter: 'all',
   currency: 'USD',
   usdToCnyRate: '7.25',
-  theme: 'dark',
-  resolvedTheme: 'dark',
+  theme: initialTheme,
+  resolvedTheme: initialResolvedTheme,
   themeAccentHex: loadStoredThemeAccentHex(),
   tzOffsetMinutes: new Date().getTimezoneOffset() * -1,
 
@@ -381,7 +452,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setUsdToCnyRate: (usdToCnyRate) => set({ usdToCnyRate }),
   setTheme: (theme) => {
     const resolvedTheme = resolveThemeMode(theme);
-    applyDomAndNativeTheme(theme, resolvedTheme);
+    applyDomAndNativeTheme(theme, resolvedTheme, { syncNative: true, persistStorage: true });
     set({ theme, resolvedTheme });
   },
   setThemeAccentHex: (rawHex) => {

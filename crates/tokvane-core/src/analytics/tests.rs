@@ -1813,3 +1813,133 @@ fn query_active_sessions_idle_fast_path_and_active_accuracy() {
     assert_eq!(sess.started_at_ms, now_ms - 7_200_000);
     assert_eq!(live_tray.live_model_speeds.len(), 1);
 }
+
+#[test]
+fn today_hourly_pulse_breaks_down_by_provider_and_model_with_24_aligned_hours() {
+    let storage = Storage::open_in_memory().expect("db");
+    let dev = storage.local_device().expect("device").device_id;
+    let tz_offset_minutes = 480;
+    // 2026-11-17 local (+8):
+    //   02:15 local -> 2026-11-16T18:15:00Z
+    //   05:30 local -> 2026-11-16T21:30:00Z
+    //   09:00 local -> 2026-11-17T01:00:00Z (now_ms)
+    let ts_h2 = Utc
+        .with_ymd_and_hms(2026, 11, 16, 18, 15, 0)
+        .single()
+        .expect("valid date")
+        .timestamp_millis();
+    let ts_h5 = Utc
+        .with_ymd_and_hms(2026, 11, 16, 21, 30, 0)
+        .single()
+        .expect("valid date")
+        .timestamp_millis();
+    let now_ms = Utc
+        .with_ymd_and_hms(2026, 11, 17, 1, 0, 0)
+        .single()
+        .expect("valid date")
+        .timestamp_millis();
+
+    let events = vec![
+        NormalizedUsageEvent {
+            event_id: compute_event_id("claude_code", "s1", "m1", ts_h2),
+            device_id: dev.clone(),
+            provider_id: "claude_code".to_string(),
+            session_id: "s1".to_string(),
+            project_label: "app".to_string(),
+            model_id: "claude-sonnet-4-5".to_string(),
+            timestamp_ms: ts_h2,
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            observable_only: false,
+            duration_ms: Some(1_000),
+            ttft_ms: None,
+            output_tps: Some(50.0),
+            estimated_cost_micro_usd: 1_200,
+            cache_saved_micro_usd: 0,
+        },
+        NormalizedUsageEvent {
+            event_id: compute_event_id("codex", "s2", "m2", ts_h5),
+            device_id: dev.clone(),
+            provider_id: "codex".to_string(),
+            session_id: "s2".to_string(),
+            project_label: "cli".to_string(),
+            model_id: "gpt-5.3-codex".to_string(),
+            timestamp_ms: ts_h5,
+            input_tokens: 4_000,
+            output_tokens: 1_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            observable_only: false,
+            duration_ms: Some(1_000),
+            ttft_ms: None,
+            output_tps: Some(80.0),
+            estimated_cost_micro_usd: 3_400,
+            cache_saved_micro_usd: 0,
+        },
+        // Observable-only event with 0 tokens must be excluded from token series
+        NormalizedUsageEvent {
+            event_id: compute_event_id("antigravity", "s3", "m3", ts_h5 + 60_000),
+            device_id: dev,
+            provider_id: "antigravity".to_string(),
+            session_id: "s3".to_string(),
+            project_label: "agt".to_string(),
+            model_id: "antigravity-default".to_string(),
+            timestamp_ms: ts_h5 + 60_000,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            observable_only: true,
+            duration_ms: None,
+            ttft_ms: None,
+            output_tps: None,
+            estimated_cost_micro_usd: 0,
+            cache_saved_micro_usd: 0,
+        },
+    ];
+    storage
+        .ingest_events_with_cursor(&events, None, &[])
+        .expect("ingest");
+
+    let filter = AnalyticsFilter {
+        start_ms: now_ms - 9 * HOUR_MS,
+        end_ms: now_ms,
+        provider_id: None,
+        device_id: None,
+        tz_offset_minutes,
+        all_time: false,
+    };
+    let ov = storage.query_overview(&filter, now_ms).expect("overview");
+
+    assert_eq!(ov.today_hourly_provider_series.len(), 2);
+    assert_eq!(ov.today_hourly_provider_series[0].key, "codex");
+    assert_eq!(ov.today_hourly_provider_series[0].total_tokens, 5_000);
+    assert_eq!(ov.today_hourly_provider_series[1].key, "claude_code");
+    assert_eq!(ov.today_hourly_provider_series[1].total_tokens, 1_500);
+
+    assert_eq!(ov.today_hourly_model_series.len(), 2);
+    assert_eq!(ov.today_hourly_model_series[0].key, "gpt-5.3-codex");
+    assert_eq!(ov.today_hourly_model_series[0].points.len(), 24);
+    assert_eq!(ov.today_hourly_model_series[0].points[5].tokens, 5_000);
+    assert_eq!(ov.today_hourly_model_series[0].points[5].cost_micro_usd, 3_400);
+    assert_eq!(ov.today_hourly_model_series[0].points[5].requests, 1);
+
+    assert_eq!(ov.today_hourly_model_series[1].key, "claude-sonnet-4-5");
+    assert_eq!(ov.today_hourly_model_series[1].points.len(), 24);
+    assert_eq!(ov.today_hourly_model_series[1].points[2].tokens, 1_500);
+
+    for s in ov
+        .today_hourly_provider_series
+        .iter()
+        .chain(ov.today_hourly_model_series.iter())
+    {
+        for (idx, pt) in s.points.iter().enumerate() {
+            assert_eq!(pt.bucket_start_ms, ov.today_hourly_pulse[idx].bucket_start_ms);
+        }
+    }
+}

@@ -5,7 +5,12 @@ import {
   THEME_ACCENT_STORAGE_KEY,
   applyThemeAccentToDocument,
 } from '../lib/themeAccent';
-import { useWorkspaceStore } from '../stores/workspaceStore';
+import { OVERVIEW_PULSE_GROUP_BY_KEY } from '../pages/OverviewPage';
+import {
+  THEME_MODE_STORAGE_KEY,
+  resetNativeThemeCacheForTests,
+  useWorkspaceStore,
+} from '../stores/workspaceStore';
 import type {
   AppPreferences,
   BootstrapState,
@@ -145,6 +150,66 @@ export function makeOverviewReport(overrides: Partial<OverviewReport> = {}): Ove
         reasoning_tokens: 0,
         cost_micro_usd: 2_500_000,
         requests: 12,
+      },
+    ],
+    today_hourly_provider_series: [
+      {
+        key: 'claude_code',
+        label: 'Claude Code',
+        total_tokens: 90_000,
+        total_cost_micro_usd: 1_400_000,
+        points: [
+          {
+            bucket_start_ms: bucketTs,
+            tokens: 90_000,
+            cost_micro_usd: 1_400_000,
+            requests: 7,
+          },
+        ],
+      },
+      {
+        key: 'codex',
+        label: 'Codex',
+        total_tokens: 60_000,
+        total_cost_micro_usd: 1_100_000,
+        points: [
+          {
+            bucket_start_ms: bucketTs,
+            tokens: 60_000,
+            cost_micro_usd: 1_100_000,
+            requests: 5,
+          },
+        ],
+      },
+    ],
+    today_hourly_model_series: [
+      {
+        key: 'claude-sonnet-4-5',
+        label: 'claude-sonnet-4-5',
+        total_tokens: 90_000,
+        total_cost_micro_usd: 1_400_000,
+        points: [
+          {
+            bucket_start_ms: bucketTs,
+            tokens: 90_000,
+            cost_micro_usd: 1_400_000,
+            requests: 7,
+          },
+        ],
+      },
+      {
+        key: 'gpt-5.3-codex',
+        label: 'gpt-5.3-codex',
+        total_tokens: 60_000,
+        total_cost_micro_usd: 1_100_000,
+        points: [
+          {
+            bucket_start_ms: bucketTs,
+            tokens: 60_000,
+            cost_micro_usd: 1_100_000,
+            requests: 5,
+          },
+        ],
       },
     ],
     cache_hit_ratio: 0.64,
@@ -548,9 +613,12 @@ export function makeTemplates(): SubscriptionPlanTemplate[] {
 export function resetWorkspaceState() {
   try {
     window.localStorage.removeItem(THEME_ACCENT_STORAGE_KEY);
+    window.localStorage.removeItem(THEME_MODE_STORAGE_KEY);
+    window.localStorage.removeItem(OVERVIEW_PULSE_GROUP_BY_KEY);
   } catch {
     // ignore storage errors in restricted environments
   }
+  resetNativeThemeCacheForTests();
   useWorkspaceStore.setState({
     activePage: 'overview',
     timePreset: '7d',
@@ -565,5 +633,9 @@ export function resetWorkspaceState() {
     themeAccentHex: DEFAULT_THEME_ACCENT_HEX,
   });
   document.documentElement.dataset.theme = 'dark';
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute('content', 'light dark');
+  }
   applyThemeAccentToDocument(DEFAULT_THEME_ACCENT_HEX, 'dark');
 }

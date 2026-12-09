@@ -3,6 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var params = new URLSearchParams(window.location.search);
+        if (params.get('view') === 'floating') {
+          document.documentElement.dataset.floatingView = 'true';
+        }
+        var storedTheme = window.localStorage.getItem('tokenvane.theme.mode');
+        var mode = storedTheme === 'light' || storedTheme === 'dark' ? storedTheme : 'system';
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) {
+          meta.setAttribute('content', mode === 'system' ? 'light dark' : mode);
+        }
+        var resolved =
+          mode === 'light'
+            ? 'light'
+            : mode === 'dark'
+              ? 'dark'
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+        document.documentElement.dataset.theme = resolved;
+      } catch (_) {}
+    </script>
     <title>TokenVane</title>
   </head>
   <body>

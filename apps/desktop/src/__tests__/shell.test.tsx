@@ -5,7 +5,7 @@ import { App } from '../App';
 import { TitleBar } from '../components/TitleBar';
 import { WorkspaceBackdrop } from '../components/WorkspaceBackdrop';
 import { getChartTheme } from '../lib/chartTheme';
-import { TOKEN_TYPE_COLORS } from '../lib/format';
+import { TOKEN_TYPE_COLORS, providerAccentColor } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import { DEFAULT_THEME_ACCENT_HEX, THEME_ACCENT_STORAGE_KEY } from '../lib/themeAccent';
 import { ModelsPricingPage } from '../pages/ModelsPricingPage';
@@ -14,7 +14,12 @@ import { OverviewPage } from '../pages/OverviewPage';
 import { PreferencesPage } from '../pages/PreferencesPage';
 import { TrayPopupPage } from '../pages/TrayPopupPage';
 import { TrendsPage } from '../pages/TrendsPage';
-import { useWorkspaceStore } from '../stores/workspaceStore';
+import {
+  THEME_MODE_STORAGE_KEY,
+  hydrateThemeFromBackend,
+  loadStoredThemeMode,
+  useWorkspaceStore,
+} from '../stores/workspaceStore';
 import type { CatalogSyncResult, ModelStatsReport } from '../types/ipc';
 import {
   originalMatchMedia,
@@ -181,6 +186,52 @@ describe('Theme switching & TrayPopup hydration', () => {
       expect(useWorkspaceStore.getState().currency).toBe('CNY');
     });
     expect(await screen.findByText('¥7.10')).toBeInTheDocument();
+  });
+
+  it('persists light/dark overrides, clears storage on system, and reveals main window after bootstrap hydration', async () => {
+    installMatchMediaStub(true);
+    let meta = document.querySelector('meta[name="color-scheme"]');
+    let createdMeta = false;
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.setAttribute('name', 'color-scheme');
+      meta.setAttribute('content', 'light dark');
+      document.head.appendChild(meta);
+      createdMeta = true;
+    }
+
+    try {
+      hydrateThemeFromBackend('light');
+      expect(window.localStorage.getItem(THEME_MODE_STORAGE_KEY)).toBe('light');
+      expect(loadStoredThemeMode()).toBe('light');
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(meta.getAttribute('content')).toBe('light');
+
+      hydrateThemeFromBackend('system');
+      expect(window.localStorage.getItem(THEME_MODE_STORAGE_KEY)).toBeNull();
+      expect(loadStoredThemeMode()).toBeNull();
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(meta.getAttribute('content')).toBe('light dark');
+
+      const lightPrefs = makePreferences({ theme: 'light' });
+      vi.spyOn(ipc, 'getBootstrapState').mockResolvedValue(makeBootstrap(lightPrefs));
+      vi.spyOn(ipc, 'getPreferences').mockResolvedValue(lightPrefs);
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+      vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+      const revealSpy = vi.spyOn(ipc, 'revealMainWindow').mockResolvedValue(undefined);
+
+      renderWithQuery(<App />);
+
+      await waitFor(() => {
+        expect(document.documentElement.dataset.theme).toBe('light');
+        expect(revealSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(meta.getAttribute('content')).toBe('light');
+    } finally {
+      if (createdMeta) {
+        meta.remove();
+      }
+    }
   });
 });
 
@@ -482,8 +533,15 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     const pulseOption = JSON.parse(
       pulseChart.getAttribute('data-option-json') || '{}'
     ) as EChartMockOption;
-    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe(TOKEN_TYPE_COLORS.input);
     expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#4F6BF0');
+    fireEvent.click(screen.getByRole('button', { name: '按提供商' }));
+    const providerPulseOption = JSON.parse(
+      screen.getByTestId('echart-stub').getAttribute('data-option-json') || '{}'
+    ) as EChartMockOption;
+    expect(providerPulseOption.series?.[0]?.itemStyle?.color).toBe(
+      providerAccentColor('claude_code')
+    );
+    expect(TOKEN_TYPE_COLORS.input).toBe('#4F6BF0');
     cleanup();
 
     vi.spyOn(ipc, 'getTrends').mockResolvedValue(
