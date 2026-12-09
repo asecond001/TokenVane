@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 public enum ScrubberWindowSpan: String, CaseIterable, Identifiable, Sendable {
     case day24h = "24h"
@@ -109,17 +108,19 @@ public enum TimeRangeScrubberMath {
 public struct TimeRangeControlBar: View {
     @Namespace private var activeNamespace
     @Bindable var store: AppStore
+    @State private var visualPreset: TimeRangePreset
     @State private var showingCustomSheet = false
     @State private var showingScrubber = false
     @State private var windowSpan: ScrubberWindowSpan = .day24h
-    @State private var windowEndMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    @State private var scrubStartMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000) - 6 * 3_600_000
-    @State private var scrubEndMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    @State private var windowEndMs: Int64 = 0
+    @State private var scrubStartMs: Int64 = 0
+    @State private var scrubEndMs: Int64 = 0
     @State private var lastLiveCommitTime: TimeInterval = 0
     @State private var pendingThrottleTask: Task<Void, Never>?
 
     public init(store: AppStore) {
         self.store = store
+        self._visualPreset = State(initialValue: store.timeRange)
     }
 
     public var body: some View {
@@ -127,7 +128,7 @@ public struct TimeRangeControlBar: View {
             LiquidGlassContainer(spacing: 0) {
                 HStack(spacing: 1) {
                     ForEach(TimeRangePreset.allCases) { preset in
-                        let active = store.timeRange == preset
+                        let active = visualPreset == preset
                         Button {
                             if preset == .custom {
                                 if showingScrubber {
@@ -144,7 +145,9 @@ public struct TimeRangeControlBar: View {
                                     }
                                 }
                                 guard store.timeRange != preset else { return }
-                                store.timeRange = preset
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                    visualPreset = preset
+                                }
                                 Task { await store.selectTimeRange(preset) }
                             }
                         } label: {
@@ -170,16 +173,22 @@ public struct TimeRangeControlBar: View {
                         .accessibilityIdentifier("rangeBar.\(preset.rawValue)")
                     }
                 }
-                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: store.timeRange)
                 .padding(3)
                 .liquidGlassControl(in: Capsule(style: .continuous), interactive: true, isEnabled: true)
             }
             .accessibilityIdentifier("global.timeRangeBar")
-            .sensoryFeedback(.selection, trigger: store.timeRange)
+            .sensoryFeedback(.selection, trigger: visualPreset)
 
             if showingScrubber {
                 scrubberPanel
                     .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .onChange(of: store.timeRange) { _, next in
+            if visualPreset != next {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    visualPreset = next
+                }
             }
         }
         .onDisappear {
@@ -363,7 +372,7 @@ private struct TimeRangeScrubberTrack: View {
 
     @State private var dragState: ScrubberDragState?
     @State private var lastEmitted: (start: Int64, end: Int64)?
-    @State private var selectionFeedback = UISelectionFeedbackGenerator()
+    @State private var scrubStepTick = 0
 
     var body: some View {
         let span = max(Int64(1), windowEndMs - windowStartMs)
@@ -423,7 +432,6 @@ private struct TimeRangeScrubberTrack: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             if dragState == nil {
-                                selectionFeedback.prepare()
                                 let originX = value.startLocation.x
                                 let originMs = msFromX(originX, width: width, span: span)
                                 let distL = abs(originX - leftX)
@@ -473,6 +481,7 @@ private struct TimeRangeScrubberTrack: View {
                             onCommit(finalPair.start, finalPair.end)
                         }
                 )
+                .sensoryFeedback(.selection, trigger: scrubStepTick)
             }
             .frame(height: 36)
 
@@ -525,7 +534,7 @@ private struct TimeRangeScrubberTrack: View {
             return
         }
         lastEmitted = (finalLo, finalHi)
-        selectionFeedback.selectionChanged()
+        scrubStepTick &+= 1
         onChange(finalLo, finalHi)
     }
 }

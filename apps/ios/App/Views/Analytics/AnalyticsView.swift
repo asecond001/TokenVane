@@ -120,7 +120,6 @@ public struct AnalyticsView: View {
     @State private var ledgerSort: LedgerSortMode = .date
     @State private var chartModel: TrendsChartModel = .empty
     @State private var heatmapGrid: HeatmapGridModel = .empty
-    @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
     public init(store: AppStore) {
         self.store = store
@@ -181,11 +180,6 @@ public struct AnalyticsView: View {
         }
         .task(id: store.selectedAnalyticsSubMode) {
             await store.ensureAnalyticsSubModeLoaded(store.selectedAnalyticsSubMode)
-        }
-        .task(id: store.selectedTab) {
-            if store.selectedTab == .analytics {
-                await store.ensureAnalyticsSubModeLoaded(store.selectedAnalyticsSubMode)
-            }
         }
         .onChange(of: trendsRenderKey, initial: true) { oldKey, nextKey in
             if oldKey.trends?.buckets != nextKey.trends?.buckets {
@@ -570,6 +564,7 @@ public struct AnalyticsView: View {
             }
             .chartXSelection(value: $selectedChartDate)
             .animation(nil, value: selectedBucketMs)
+            .sensoryFeedback(.selection, trigger: selectedBucketMs)
             .onChange(of: selectedChartDate) { _, newDate in
                 guard let newDate, !model.buckets.isEmpty else {
                     selectedBucketMs = nil
@@ -582,7 +577,6 @@ public struct AnalyticsView: View {
                 })
                 if let nearest, nearest != selectedBucketMs {
                     selectedBucketMs = nearest
-                    selectionFeedback.selectionChanged()
                 }
             }
         }
@@ -1618,7 +1612,6 @@ private struct Heatmap365InteractiveView: View {
     let grid: HeatmapGridModel
     let accentColor: Color
     @Binding var selectedDateKey: String?
-    @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
     private let topMargin: CGFloat = 14
     private let gridOriginX: CGFloat = 16
@@ -1691,19 +1684,16 @@ private struct Heatmap365InteractiveView: View {
                         let row = min(max(Int((value.location.y - topMargin) / step), 0), HeatmapGridModel.rows - 1)
                         if let slot = grid.slot(col: col, row: row) {
                             if selectedDateKey != slot.dateKey {
-                                selectionFeedback.prepare()
                                 selectedDateKey = slot.dateKey
-                                selectionFeedback.selectionChanged()
                             }
                         } else if let colFallback = (0..<HeatmapGridModel.rows).reversed().compactMap({ grid.slot(col: col, row: $0) }).first {
                             if selectedDateKey != colFallback.dateKey {
-                                selectionFeedback.prepare()
                                 selectedDateKey = colFallback.dateKey
-                                selectionFeedback.selectionChanged()
                             }
                         }
                     }
             )
+            .sensoryFeedback(.selection, trigger: selectedDateKey)
         }
     }
 

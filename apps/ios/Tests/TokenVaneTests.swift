@@ -1814,17 +1814,35 @@ final class TokenVaneTests: XCTestCase {
     }
 
     func testQuotaResetNotificationCopyMatchesInAppWording() {
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h"), "5h限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h 限额"), "5h限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h 滚动窗口"), "5h限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d"), "周限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d 周限额"), "周限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d 周额度"), "周限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "周额度"), "周限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "24h 日限额"), "日限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "30d 月限额"), "月限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 5h 限额"), "Gemini 模型池 · 5h限额重置")
-        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 7d 周限额"), "Gemini 模型池 · 周限额重置")
+        let fiveHour = L10n.tr("notification.quota_reset.window.5h", default: "5h限额重置")
+        let weekly = L10n.tr("notification.quota_reset.window.weekly", default: "周限额重置")
+        let daily = L10n.tr("notification.quota_reset.window.daily", default: "日限额重置")
+        let monthly = L10n.tr("notification.quota_reset.window.monthly", default: "月限额重置")
+
+        for label in ["5h", "5h 限额", "5h 滚动窗口"] {
+            let body = QuotaResetDetector.formatResetBody(windowLabel: label)
+            XCTAssertEqual(body, fiveHour)
+            XCTAssertFalse(body.contains("滚动窗口"))
+            XCTAssertFalse(body.contains("已到"))
+        }
+
+        for label in ["7d", "7d 周限额", "7d 周额度", "周额度"] {
+            let body = QuotaResetDetector.formatResetBody(windowLabel: label)
+            XCTAssertEqual(body, weekly)
+            XCTAssertFalse(body.contains("7d"))
+            XCTAssertFalse(body.contains("周额度"))
+        }
+
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "24h 日限额"), daily)
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "30d 月限额"), monthly)
+        XCTAssertEqual(
+            QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 5h 限额"),
+            "Gemini 模型池 · \(fiveHour)"
+        )
+        XCTAssertEqual(
+            QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 7d 周限额"),
+            "Gemini 模型池 · \(weekly)"
+        )
 
         XCTAssertEqual(
             QuotaResetDetector.formatNotificationTitle(planName: "Claude Max 5x", providerId: "claude_code"),

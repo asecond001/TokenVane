@@ -30,6 +30,9 @@ public struct RootSplitOrTabView: View {
         .overlay(alignment: .top) {
             resetToastOverlay
         }
+        .task(id: store.selectedTab) {
+            await store.reloadVisibleRangeData()
+        }
         .task(id: store.latestResetBanner) {
             guard let activeBanner = store.latestResetBanner else { return }
             try? await Task.sleep(for: .seconds(3.5))

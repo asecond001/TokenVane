@@ -77,11 +77,6 @@ public struct ModelsCompareView: View {
         .refreshable {
             await store.triggerManualSync()
         }
-        .task(id: store.selectedTab) {
-            if store.selectedTab == .models {
-                await store.ensureModelsLoaded()
-            }
-        }
         .background(Color.clear)
         .sheet(item: $editingPricingDraft) { draft in
             ModelPricingOverrideSheet(draft: draft) { entry in
