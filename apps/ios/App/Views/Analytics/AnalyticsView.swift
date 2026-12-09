@@ -2,20 +2,6 @@ import Charts
 import SwiftUI
 import UIKit
 
-private enum AnalyticsSubMode: String, CaseIterable, Identifiable {
-    case trends
-    case monthly
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .trends: return L10n.tr("analytics.mode.trends", default: "趋势")
-        case .monthly: return L10n.tr("analytics.mode.monthly", default: "统计")
-        }
-    }
-}
-
 private enum LedgerSortMode: String, CaseIterable, Identifiable {
     case date
     case cost
@@ -59,18 +45,110 @@ private struct SeriesScaleEntry {
     let color: Color
 }
 
+private struct TrendBucketSeriesItem: Identifiable {
+    let key: String
+    let label: String
+    let color: Color
+    let value: Double
+
+    var id: String { key }
+}
+
+private struct TrendBucketBreakdown {
+    let tokens: Int64
+    let costMicroUsd: Int64
+    let requests: Int64
+    let cacheHitPct: Double?
+    let previousValue: Double?
+    let items: [TrendBucketSeriesItem]
+}
+
+private struct TrendsChartRenderKey: Equatable {
+    let trends: TrendsReportDTO?
+    let previousTrends: TrendsReportDTO?
+    let granularity: TrendGranularityDTO
+    let dimension: StackDimensionDTO
+    let metric: TrendMetricMode
+    let chartStyle: TrendChartStyleMode
+    let comparePrevious: Bool
+    let timeRange: TimeRangePreset
+    let focusedSeriesKey: String?
+    let currency: String
+    let usdToCnyRate: String
+}
+
+private struct TrendsChartModel {
+    let flatPoints: [FlatTrendPoint]
+    let activePointByBucket: [Int64: [FlatTrendPoint]]
+    let overlayPoints: [PreviousOverlayPoint]
+    let scaleEntries: [SeriesScaleEntry]
+    let activeScaleEntries: [SeriesScaleEntry]
+    let colorByKey: [String: Color]
+    let domainRange: ClosedRange<Date>
+    let tickDates: [Date]
+    let stepSec: TimeInterval
+    let stepMs: Int64
+    let isSubDay: Bool
+    let buckets: [Int64]
+    let bucketBreakdownByMs: [Int64: TrendBucketBreakdown]
+
+    static let empty = TrendsChartModel(
+        flatPoints: [],
+        activePointByBucket: [:],
+        overlayPoints: [],
+        scaleEntries: [],
+        activeScaleEntries: [],
+        colorByKey: [:],
+        domainRange: Date()...Date().addingTimeInterval(3600),
+        tickDates: [],
+        stepSec: 3600,
+        stepMs: 3_600_000,
+        isSubDay: false,
+        buckets: [],
+        bucketBreakdownByMs: [:]
+    )
+}
+
 public struct AnalyticsView: View {
     @Bindable var store: AppStore
-    @State private var subMode: AnalyticsSubMode = .trends
     @State private var selectedBucketMs: Int64?
     @State private var selectedChartDate: Date?
+    @State private var selectedHeatmapDate: String?
     @State private var exportItem: ExportFileItem?
     @State private var showingShareReceipt = false
     @State private var roiExpanded = true
     @State private var ledgerSort: LedgerSortMode = .date
+    @State private var chartModel: TrendsChartModel = .empty
+    @State private var heatmapGrid: HeatmapGridModel = .empty
+    @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
     public init(store: AppStore) {
         self.store = store
+    }
+
+    private var trendsRenderKey: TrendsChartRenderKey {
+        TrendsChartRenderKey(
+            trends: store.trends,
+            previousTrends: store.previousPeriodTrends,
+            granularity: store.trendGranularity,
+            dimension: store.trendDimension,
+            metric: store.trendMetric,
+            chartStyle: store.trendChartStyle,
+            comparePrevious: store.comparePreviousPeriod,
+            timeRange: store.timeRange,
+            focusedSeriesKey: store.focusedSeriesKey,
+            currency: store.currency,
+            usdToCnyRate: store.usdToCnyRate
+        )
+    }
+
+    private var heatmapRenderKey: HeatmapRenderKey {
+        let mo = store.monthly
+        return HeatmapRenderKey(
+            cells: mo?.heatmap365d ?? [],
+            year: mo?.year ?? store.selectedYear,
+            month: mo?.month ?? store.selectedMonth
+        )
     }
 
     public var body: some View {
@@ -78,7 +156,7 @@ public struct AnalyticsView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 CapsuleSegmentedControl(
                     options: AnalyticsSubMode.allCases,
-                    selection: $subMode,
+                    selection: $store.selectedAnalyticsSubMode,
                     style: .floating
                 ) { $0.title }
                 .accessibilityIdentifier("analytics.subModePicker")
@@ -86,13 +164,13 @@ public struct AnalyticsView: View {
                 TimeRangeControlBar(store: store)
 
                 Group {
-                    if subMode == .trends {
+                    if store.selectedAnalyticsSubMode == .trends {
                         trendsSection
                     } else {
                         monthlySection
                     }
                 }
-                .animation(.snappy(duration: 0.24), value: subMode)
+                .animation(.snappy(duration: 0.22), value: store.selectedAnalyticsSubMode)
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -100,6 +178,32 @@ public struct AnalyticsView: View {
         }
         .refreshable {
             await store.triggerManualSync()
+        }
+        .task(id: store.selectedAnalyticsSubMode) {
+            await store.ensureAnalyticsSubModeLoaded(store.selectedAnalyticsSubMode)
+        }
+        .task(id: store.selectedTab) {
+            if store.selectedTab == .analytics {
+                await store.ensureAnalyticsSubModeLoaded(store.selectedAnalyticsSubMode)
+            }
+        }
+        .onChange(of: trendsRenderKey, initial: true) { oldKey, nextKey in
+            if oldKey.trends?.buckets != nextKey.trends?.buckets {
+                selectedBucketMs = nil
+                selectedChartDate = nil
+            }
+            chartModel = buildTrendsChartModel(from: nextKey)
+        }
+        .onChange(of: heatmapRenderKey, initial: true) { _, nextKey in
+            let nextGrid = HeatmapGridModel.build(
+                cells: nextKey.cells,
+                year: Int(nextKey.year),
+                month: Int(nextKey.month)
+            )
+            heatmapGrid = nextGrid
+            if let sel = selectedHeatmapDate, nextGrid.slot(forDateKey: sel) == nil {
+                selectedHeatmapDate = nil
+            }
         }
         .background(Color.clear)
         .sheet(item: $exportItem) { item in
@@ -119,21 +223,8 @@ public struct AnalyticsView: View {
 
     private var trendsSection: some View {
         let report = store.trends
+        let model = chartModel
         let granularity = report?.effectiveGranularity ?? store.trendGranularity
-        let stepSec = bucketDurationSeconds(for: granularity)
-        let stepMs = Int64(stepSec * 1000.0)
-        let isSubDay = (granularity == .hourly || granularity == .fifteenMinutes)
-        let isDateOnly = !isSubDay
-        let flatPoints = flattenedPoints(from: report, stepSec: stepSec)
-        let overlayPoints = previousOverlayPoints(
-            current: report,
-            previous: store.previousPeriodTrends,
-            stepSec: stepSec
-        )
-        let scaleEntries = buildScaleEntries(from: report)
-        let colorByKey = Dictionary(scaleEntries.map { ($0.key, $0.color) }, uniquingKeysWith: { first, _ in first })
-        let domainRange = xScaleDomain(buckets: report?.buckets ?? [], stepSec: stepSec)
-        let tickDates = sampledTickDates(buckets: report?.buckets ?? [], stepSec: stepSec)
 
         return VStack(alignment: .leading, spacing: 14) {
             // Single-row primary metric selector directly on neutral canvas
@@ -154,9 +245,9 @@ public struct AnalyticsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     if let bucketMs = selectedBucketMs,
-                       let summary = bucketSummary(bucketMs: bucketMs, report: report) {
+                       let summary = model.bucketBreakdownByMs[bucketMs] {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: isDateOnly))
+                            Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: !model.isSubDay))
                                 .font(.caption.weight(.semibold))
                                 .tabularMetrics()
                             Text("\(TokenVaneFormatters.formatCompactTokens(summary.tokens)) · \(TokenVaneFormatters.formatCurrency(summary.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(summary.requests) req")
@@ -174,7 +265,7 @@ public struct AnalyticsView: View {
 
                     Spacer()
 
-                    if store.comparePreviousPeriod && store.timeRange != .all && !overlayPoints.isEmpty {
+                    if store.comparePreviousPeriod && store.timeRange != .all && !model.overlayPoints.isEmpty {
                         HStack(spacing: 4) {
                             Rectangle()
                                 .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
@@ -302,27 +393,17 @@ public struct AnalyticsView: View {
                     }
                 }
 
-                if flatPoints.isEmpty {
+                if model.flatPoints.isEmpty {
                     Text(L10n.tr("analytics.trends.waiting", default: "等待趋势数据"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 40)
                 } else {
-                    trendsChart(
-                        flatPoints: flatPoints,
-                        overlayPoints: overlayPoints,
-                        scaleEntries: scaleEntries,
-                        domainRange: domainRange,
-                        tickDates: tickDates,
-                        stepSec: stepSec,
-                        stepMs: stepMs,
-                        isSubDay: isSubDay,
-                        buckets: report?.buckets ?? []
-                    )
+                    trendsChart(model: model)
                 }
 
-                if !scaleEntries.isEmpty {
+                if !model.scaleEntries.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             Button {
@@ -340,7 +421,7 @@ public struct AnalyticsView: View {
                             }
                             .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
 
-                            ForEach(scaleEntries, id: \.key) { entry in
+                            ForEach(model.scaleEntries, id: \.key) { entry in
                                 let focused = store.focusedSeriesKey == entry.key
                                 let dimmed = (store.focusedSeriesKey != nil && !focused)
                                 Button {
@@ -380,7 +461,7 @@ public struct AnalyticsView: View {
                         .padding(.vertical, 6)
                 } else {
                     ForEach(Array(comparisons.enumerated()), id: \.element.id) { idx, row in
-                        let dotColor = colorByKey[row.key]
+                        let dotColor = model.colorByKey[row.key]
                             ?? TokenVaneFormatters.seriesColor(
                                 dimensionKey: store.trendDimension.rawValue,
                                 seriesKey: row.key,
@@ -440,50 +521,30 @@ public struct AnalyticsView: View {
     }
 
     @ViewBuilder
-    private func trendsChart(
-        flatPoints: [FlatTrendPoint],
-        overlayPoints: [PreviousOverlayPoint],
-        scaleEntries: [SeriesScaleEntry],
-        domainRange: ClosedRange<Date>,
-        tickDates: [Date],
-        stepSec: TimeInterval,
-        stepMs: Int64,
-        isSubDay: Bool,
-        buckets: [Int64]
-    ) -> some View {
-        let activeEntries = store.focusedSeriesKey.flatMap { focused in
-            let matched = scaleEntries.filter { $0.key == focused }
-            return matched.isEmpty ? nil : matched
-        } ?? scaleEntries
-
+    private func trendsChart(model: TrendsChartModel) -> some View {
         GeometryReader { geo in
             let barWidth = computedBarWidth(
                 chartWidth: geo.size.width,
-                buckets: buckets,
-                stepMs: stepMs
+                buckets: model.buckets,
+                stepMs: model.stepMs
             )
             Chart {
-                trendsMarks(
-                    flatPoints: flatPoints,
-                    overlayPoints: overlayPoints,
-                    barWidth: barWidth,
-                    stepSec: stepSec
-                )
+                trendsMarks(model: model, barWidth: barWidth)
             }
             .chartForegroundStyleScale(
-                domain: activeEntries.map(\.label),
-                range: activeEntries.map(\.color)
+                domain: model.activeScaleEntries.map(\.label),
+                range: model.activeScaleEntries.map(\.color)
             )
-            .chartXScale(domain: domainRange)
+            .chartXScale(domain: model.domainRange)
             .chartLegend(.hidden)
             .chartXAxis {
-                AxisMarks(values: tickDates) { value in
+                AxisMarks(values: model.tickDates) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                         .foregroundStyle(SemanticColors.hairline)
                     AxisValueLabel {
                         if let d = value.as(Date.self) {
-                            let bucketStart = d.addingTimeInterval(-stepSec * 0.5)
-                            Text(TokenVaneFormatters.formatChartAxisDate(bucketStart, subDay: isSubDay))
+                            let bucketStart = d.addingTimeInterval(-model.stepSec * 0.5)
+                            Text(TokenVaneFormatters.formatChartAxisDate(bucketStart, subDay: model.isSubDay))
                                 .font(.caption2)
                                 .tracking(VaneTypography.Tracking.compact)
                                 .tabularMetrics()
@@ -508,35 +569,30 @@ public struct AnalyticsView: View {
                 }
             }
             .chartXSelection(value: $selectedChartDate)
+            .animation(nil, value: selectedBucketMs)
             .onChange(of: selectedChartDate) { _, newDate in
-                guard let newDate, !buckets.isEmpty else {
+                guard let newDate, !model.buckets.isEmpty else {
                     selectedBucketMs = nil
                     return
                 }
                 let targetMs = Int64(newDate.timeIntervalSince1970 * 1000.0)
-                let halfStep = stepMs / 2
-                let nearest = buckets.min(by: {
+                let halfStep = model.stepMs / 2
+                let nearest = model.buckets.min(by: {
                     abs(($0 + halfStep) - targetMs) < abs(($1 + halfStep) - targetMs)
                 })
                 if let nearest, nearest != selectedBucketMs {
                     selectedBucketMs = nearest
-                    let gen = UIImpactFeedbackGenerator(style: .light)
-                    gen.impactOccurred()
+                    selectionFeedback.selectionChanged()
                 }
             }
         }
-        .frame(height: 224)
+        .frame(height: 228)
     }
 
     @ChartContentBuilder
-    private func trendsMarks(
-        flatPoints: [FlatTrendPoint],
-        overlayPoints: [PreviousOverlayPoint],
-        barWidth: CGFloat,
-        stepSec: TimeInterval
-    ) -> some ChartContent {
+    private func trendsMarks(model: TrendsChartModel, barWidth: CGFloat) -> some ChartContent {
         if store.trendChartStyle == .bar {
-            ForEach(flatPoints) { pt in
+            ForEach(model.flatPoints) { pt in
                 BarMark(
                     x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
                     y: .value(store.trendMetric.label, pt.value),
@@ -546,7 +602,7 @@ public struct AnalyticsView: View {
                 .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
             }
         } else {
-            ForEach(flatPoints) { pt in
+            ForEach(model.flatPoints) { pt in
                 LineMark(
                     x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
                     y: .value(store.trendMetric.label, pt.value),
@@ -559,7 +615,7 @@ public struct AnalyticsView: View {
         }
 
         if store.comparePreviousPeriod && store.timeRange != .all {
-            ForEach(overlayPoints) { prevPt in
+            ForEach(model.overlayPoints) { prevPt in
                 LineMark(
                     x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
                     y: .value(store.trendMetric.label, prevPt.value),
@@ -571,12 +627,98 @@ public struct AnalyticsView: View {
             }
         }
 
-        if let selectedBucketMs {
-            let center = Date(timeIntervalSince1970: Double(selectedBucketMs) / 1000.0 + stepSec * 0.5)
-            RuleMark(x: .value(L10n.tr("chart.axis.selected", default: "选中"), center))
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                .foregroundStyle(store.themeAccentColor)
+        if store.trendChartStyle == .line,
+           let selectedBucketMs,
+           let highlightedPoints = model.activePointByBucket[selectedBucketMs] {
+            ForEach(highlightedPoints) { pt in
+                PointMark(
+                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
+                    y: .value(store.trendMetric.label, pt.value)
+                )
+                .symbolSize(48)
+                .foregroundStyle(model.colorByKey[pt.seriesKey] ?? store.themeAccentColor)
+            }
         }
+
+        if let selectedBucketMs {
+            let center = Date(timeIntervalSince1970: Double(selectedBucketMs) / 1000.0 + model.stepSec * 0.5)
+            RuleMark(x: .value(L10n.tr("chart.axis.selected", default: "选中"), center))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                .foregroundStyle(store.themeAccentColor)
+                .annotation(
+                    position: .top,
+                    spacing: 6,
+                    overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
+                ) {
+                    if let breakdown = model.bucketBreakdownByMs[selectedBucketMs] {
+                        chartTooltipAnnotation(
+                            bucketMs: selectedBucketMs,
+                            isSubDay: model.isSubDay,
+                            breakdown: breakdown
+                        )
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func chartTooltipAnnotation(
+        bucketMs: Int64,
+        isSubDay: Bool,
+        breakdown: TrendBucketBreakdown
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: !isSubDay))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text("\(breakdown.requests) req")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(breakdown.items.prefix(4)) { item in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(item.color)
+                        .frame(width: 6, height: 6)
+                    Text(item.label)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(formatMetricScalar(item.value))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+            }
+
+            if let prevVal = breakdown.previousValue, store.trendMetric != .cacheHit {
+                HStack(spacing: 5) {
+                    Rectangle()
+                        .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [2, 2]))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 8, height: 1.5)
+                    Text(L10n.tr("trends.prev_period", default: "上期"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(formatMetricScalar(prevVal))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .tabularMetrics()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(width: 184, alignment: .leading)
+        .background(SemanticColors.surfaceCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 6, y: 2)
     }
 
     private var monthlySection: some View {
@@ -675,7 +817,7 @@ public struct AnalyticsView: View {
                 billSharesCard(mo: mo)
             }
 
-            // Card 3: 365-day Quartile Heatmap
+            // Card 3: 365-day Interactive Quartile Heatmap
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(L10n.tr("analytics.heatmap.title", default: "年度活跃"))
@@ -696,13 +838,48 @@ public struct AnalyticsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Heatmap365Canvas(
-                    cells: mo?.heatmap365d ?? [],
-                    year: Int(mo?.year ?? store.selectedYear),
-                    month: Int(mo?.month ?? store.selectedMonth),
-                    accentColor: store.themeAccentColor
+
+                if let selDate = selectedHeatmapDate,
+                   let slot = heatmapGrid.slot(forDateKey: selDate) {
+                    let cellTokens = slot.cell?.totalTokens ?? 0
+                    let cellReqs = slot.cell?.requests ?? 0
+                    let cellCost = slot.cell?.costMicroUsd ?? 0
+                    HStack(spacing: 8) {
+                        Text(slot.dateKey)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("\(TokenVaneFormatters.formatCompactTokens(cellTokens)) · \(TokenVaneFormatters.formatCurrency(cellCost, currency: store.currency, rateString: store.usdToCnyRate)) · \(cellReqs) req")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(store.themeAccentColor)
+                            .lineLimit(1)
+                        if let modelName = slot.cell?.topModel, !modelName.isEmpty {
+                            Text("· \(modelName)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            selectedHeatmapDate = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .tabularMetrics()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(SemanticColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+
+                Heatmap365InteractiveView(
+                    grid: heatmapGrid,
+                    accentColor: store.themeAccentColor,
+                    selectedDateKey: $selectedHeatmapDate
                 )
-                .frame(height: 82)
+                .frame(height: 92)
             }
             .surfaceCard()
 
@@ -774,39 +951,41 @@ public struct AnalyticsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(rows) { day in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(day.date)
-                                        .font(.caption.weight(.medium))
-                                        .tabularMetrics()
-                                    if let topModel = day.topModel {
-                                        Text(topModel)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { day in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(day.date)
+                                            .font(.caption.weight(.medium))
+                                            .tabularMetrics()
+                                        if let topModel = day.topModel {
+                                            Text(topModel)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
+                                    Text("In \(TokenVaneFormatters.formatCompactTokens(day.inputTokens)) · Out \(TokenVaneFormatters.formatCompactTokens(day.outputTokens)) · Cache \(TokenVaneFormatters.formatCompactTokens(day.cacheReadTokens))")
+                                        .font(.caption2)
+                                        .tabularMetrics()
+                                        .foregroundStyle(.secondary)
                                 }
-                                Text("In \(TokenVaneFormatters.formatCompactTokens(day.inputTokens)) · Out \(TokenVaneFormatters.formatCompactTokens(day.outputTokens)) · Cache \(TokenVaneFormatters.formatCompactTokens(day.cacheReadTokens))")
-                                    .font(.caption2)
-                                    .tabularMetrics()
-                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text(TokenVaneFormatters.formatCurrency(day.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                                        .font(.caption.weight(.semibold))
+                                        .tabularMetrics()
+                                    Text("\(TokenVaneFormatters.formatCompactTokens(day.totalTokens)) · \(day.requests) req")
+                                        .font(.caption2)
+                                        .tabularMetrics()
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 3) {
-                                Text(TokenVaneFormatters.formatCurrency(day.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
-                                    .font(.caption.weight(.semibold))
-                                    .tabularMetrics()
-                                Text("\(TokenVaneFormatters.formatCompactTokens(day.totalTokens)) · \(day.requests) req")
-                                    .font(.caption2)
-                                    .tabularMetrics()
-                                    .foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                            if day.id != rows.last?.id {
+                                HairlineDivider()
                             }
-                        }
-                        .padding(.vertical, 6)
-                        if day.id != rows.last?.id {
-                            HairlineDivider()
                         }
                     }
                 }
@@ -1117,6 +1296,186 @@ public struct AnalyticsView: View {
         return (tokens, cost, requests)
     }
 
+    private func formatMetricScalar(_ v: Double) -> String {
+        switch store.trendMetric {
+        case .tokens:
+            return TokenVaneFormatters.formatCompactTokens(Int64(v.rounded()))
+        case .cost:
+            let symbol = store.currency.uppercased() == "CNY" ? "¥" : "$"
+            let decimals = abs(v) >= 100.0 ? 1 : (abs(v) >= 1.0 || abs(v) < 0.0001 ? 2 : 3)
+            return String(format: "%@%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), symbol, v)
+        case .cacheHit:
+            return String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), v)
+        case .requests:
+            return TokenVaneFormatters.formatExactInt(Int64(v.rounded()))
+        }
+    }
+
+    private func buildTrendsChartModel(from key: TrendsChartRenderKey) -> TrendsChartModel {
+        let report = key.trends
+        let granularity = report?.effectiveGranularity ?? key.granularity
+        let stepSec = bucketDurationSeconds(for: granularity)
+        let stepMs = Int64(stepSec * 1000.0)
+        let isSubDay = (granularity == .hourly || granularity == .fifteenMinutes)
+        let dimRaw = key.dimension.rawValue
+
+        var seenLabels = Set<String>()
+        var scaleEntries: [SeriesScaleEntry] = []
+        var colorByKey: [String: Color] = [:]
+        if let report {
+            for (idx, s) in report.series.prefix(6).enumerated() {
+                if seenLabels.insert(s.label).inserted {
+                    let c = TokenVaneFormatters.seriesColor(dimensionKey: dimRaw, seriesKey: s.key, index: idx)
+                    scaleEntries.append(SeriesScaleEntry(key: s.key, label: s.label, color: c))
+                    colorByKey[s.key] = c
+                }
+            }
+        }
+
+        let activeScaleEntries = key.focusedSeriesKey.flatMap { focused in
+            let matched = scaleEntries.filter { $0.key == focused }
+            return matched.isEmpty ? nil : matched
+        } ?? scaleEntries
+
+        let selectedSeries = (report?.series ?? []).prefix(6).filter { s in
+            key.focusedSeriesKey == nil || key.focusedSeriesKey == s.key
+        }
+
+        func scalarValue(for pt: TrendPointDTO) -> Double {
+            switch key.metric {
+            case .tokens:
+                return Double(pt.tokens)
+            case .cost:
+                return TokenVaneFormatters.convertMicroUsd(pt.costMicroUsd, currency: key.currency, rateString: key.usdToCnyRate)
+            case .cacheHit:
+                return pt.cacheHitRatio * 100.0
+            case .requests:
+                return Double(pt.requests)
+            }
+        }
+
+        var flatPoints: [FlatTrendPoint] = []
+        var activePointByBucket: [Int64: [FlatTrendPoint]] = [:]
+        var seriesItemsByBucket: [Int64: [TrendBucketSeriesItem]] = [:]
+        var tokensByBucket: [Int64: Int64] = [:]
+        var costByBucket: [Int64: Int64] = [:]
+        var requestsByBucket: [Int64: Int64] = [:]
+
+        for s in selectedSeries {
+            let color = colorByKey[s.key] ?? store.themeAccentColor
+            for p in s.points {
+                tokensByBucket[p.bucketStartMs, default: 0] += p.tokens
+                costByBucket[p.bucketStartMs, default: 0] += p.costMicroUsd
+                requestsByBucket[p.bucketStartMs, default: 0] += p.requests
+
+                let val = scalarValue(for: p)
+                let pt = FlatTrendPoint(
+                    seriesKey: s.key,
+                    seriesLabel: s.label,
+                    date: Date(timeIntervalSince1970: Double(p.bucketStartMs) / 1000.0 + stepSec * 0.5),
+                    bucketMs: p.bucketStartMs,
+                    value: val,
+                    tokens: p.tokens,
+                    costMicroUsd: p.costMicroUsd,
+                    requests: p.requests
+                )
+
+                if p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0 {
+                    seriesItemsByBucket[p.bucketStartMs, default: []].append(
+                        TrendBucketSeriesItem(key: s.key, label: s.label, color: color, value: val)
+                    )
+                    activePointByBucket[p.bucketStartMs, default: []].append(pt)
+                } else if key.chartStyle == .line {
+                    activePointByBucket[p.bucketStartMs, default: []].append(pt)
+                }
+
+                if p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0 || key.chartStyle == .line {
+                    if key.chartStyle == .bar && val <= 0 { continue }
+                    flatPoints.append(pt)
+                }
+            }
+        }
+
+        var overlayPoints: [PreviousOverlayPoint] = []
+        var prevByBucket: [Int64: Double] = [:]
+        if key.comparePrevious,
+           key.timeRange != .all,
+           let current = report,
+           let previous = key.previousTrends,
+           !current.buckets.isEmpty,
+           !previous.buckets.isEmpty {
+            let targetPrevSeries = previous.series.filter { s in
+                key.focusedSeriesKey == nil || key.focusedSeriesKey == s.key
+            }
+            let pointMaps: [[Int64: TrendPointDTO]] = targetPrevSeries.map { s in
+                Dictionary(s.points.map { ($0.bucketStartMs, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            let count = min(current.buckets.count, previous.buckets.count)
+            overlayPoints.reserveCapacity(count)
+            for i in 0..<count {
+                let curMs = current.buckets[i]
+                let prevMs = previous.buckets[i]
+                let date = Date(timeIntervalSince1970: Double(curMs) / 1000.0 + stepSec * 0.5)
+                if key.metric == .cacheHit {
+                    var sumRatio = 0.0
+                    var samples = 0
+                    for map in pointMaps {
+                        if let pt = map[prevMs], pt.tokens > 0 {
+                            sumRatio += pt.cacheHitRatio * 100.0
+                            samples += 1
+                        }
+                    }
+                    let avg = samples > 0 ? sumRatio / Double(samples) : 0.0
+                    overlayPoints.append(PreviousOverlayPoint(date: date, bucketMs: curMs, value: avg))
+                    prevByBucket[curMs] = avg
+                } else {
+                    var total = 0.0
+                    for map in pointMaps {
+                        if let pt = map[prevMs] {
+                            total += scalarValue(for: pt)
+                        }
+                    }
+                    overlayPoints.append(PreviousOverlayPoint(date: date, bucketMs: curMs, value: total))
+                    prevByBucket[curMs] = total
+                }
+            }
+        }
+
+        let buckets = report?.buckets ?? []
+        var bucketBreakdownByMs: [Int64: TrendBucketBreakdown] = [:]
+        bucketBreakdownByMs.reserveCapacity(buckets.count)
+        for b in buckets {
+            let sortedItems = (seriesItemsByBucket[b] ?? []).sorted { $0.value > $1.value }
+            bucketBreakdownByMs[b] = TrendBucketBreakdown(
+                tokens: tokensByBucket[b] ?? 0,
+                costMicroUsd: costByBucket[b] ?? 0,
+                requests: requestsByBucket[b] ?? 0,
+                cacheHitPct: nil,
+                previousValue: prevByBucket[b],
+                items: sortedItems
+            )
+        }
+
+        let domainRange = xScaleDomain(buckets: buckets, stepSec: stepSec)
+        let tickDates = sampledTickDates(buckets: buckets, stepSec: stepSec)
+
+        return TrendsChartModel(
+            flatPoints: flatPoints,
+            activePointByBucket: activePointByBucket,
+            overlayPoints: overlayPoints,
+            scaleEntries: scaleEntries,
+            activeScaleEntries: activeScaleEntries,
+            colorByKey: colorByKey,
+            domainRange: domainRange,
+            tickDates: tickDates,
+            stepSec: stepSec,
+            stepMs: stepMs,
+            isSubDay: isSubDay,
+            buckets: buckets,
+            bucketBreakdownByMs: bucketBreakdownByMs
+        )
+    }
+
     private func formatDelta(_ delta: Double?) -> String {
         guard let delta, delta.isFinite else { return "—" }
         let prefix = delta > 0 ? "+" : ""
@@ -1141,116 +1500,218 @@ private func heatmapColor(for level: Int, accent: Color) -> Color {
     }
 }
 
-private struct Heatmap365Canvas: View {
-    let cells: [HeatmapDayCellDTO]
-    let year: Int
-    let month: Int
-    let accentColor: Color
+private struct HeatmapSlot: Identifiable {
+    let col: Int
+    let row: Int
+    let dateKey: String
+    let level: Int
+    let cell: HeatmapDayCellDTO?
 
-    var body: some View {
-        let levelLookup = ReceiptModelBuilder.computeHeatmapIntensityLevels(cells)
+    var id: String { dateKey }
+}
+
+private struct HeatmapMonthLabel: Identifiable {
+    let col: Int
+    let text: String
+
+    var id: Int { col }
+}
+
+private struct HeatmapRenderKey: Equatable {
+    let cells: [HeatmapDayCellDTO]
+    let year: Int32
+    let month: UInt32
+}
+
+private struct HeatmapGridModel {
+    static let cols = 53
+    static let rows = 7
+
+    let slots: [HeatmapSlot?]
+    let slotByDateKey: [String: HeatmapSlot]
+    let monthLabels: [HeatmapMonthLabel]
+
+    static let empty = HeatmapGridModel(slots: Array(repeating: nil, count: 53 * 7), slotByDateKey: [:], monthLabels: [])
+
+    func slot(col: Int, row: Int) -> HeatmapSlot? {
+        guard col >= 0, col < Self.cols, row >= 0, row < Self.rows else { return nil }
+        return slots[col * Self.rows + row]
+    }
+
+    func slot(forDateKey key: String) -> HeatmapSlot? {
+        slotByDateKey[key]
+    }
+
+    static func build(cells: [HeatmapDayCellDTO], year: Int, month: Int) -> HeatmapGridModel {
         let cal = Calendar(identifier: .gregorian)
-        let endDate = resolvedEndDate(calendar: cal)
+        let today = cal.startOfDay(for: Date())
+        let endDate: Date = {
+            var comps = DateComponents()
+            comps.year = year
+            comps.month = month
+            comps.day = 1
+            guard let firstOfMonth = cal.date(from: comps),
+                  let nextMonth = cal.date(byAdding: .month, value: 1, to: firstOfMonth),
+                  let lastOfMonth = cal.date(byAdding: .day, value: -1, to: nextMonth) else {
+                return today
+            }
+            return min(lastOfMonth, today)
+        }()
+
         let endWeekdayRow = (cal.component(.weekday, from: endDate) + 5) % 7
         let lastWeekMonday = cal.date(byAdding: .day, value: -endWeekdayRow, to: endDate) ?? endDate
         let firstWeekMonday = cal.date(byAdding: .day, value: -52 * 7, to: lastWeekMonday) ?? endDate
-        let monthLabels = buildMonthLabels(firstWeekMonday: firstWeekMonday, endDate: endDate, calendar: cal)
 
-        Canvas { context, size in
-            let cols = 53
-            let rows = 7
-            let topMargin: CGFloat = 14
-            let gridOriginX: CGFloat = 16
-            let spacing: CGFloat = 2
-            let cellW = max(2, (size.width - gridOriginX - CGFloat(cols - 1) * spacing) / CGFloat(cols))
-            let cellH = max(2, (size.height - topMargin - CGFloat(rows - 1) * spacing) / CGFloat(rows))
-            let cellSide = min(cellW, cellH)
+        let levelLookup = ReceiptModelBuilder.computeHeatmapIntensityLevels(cells)
+        let cellByDate = Dictionary(cells.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+        let symbols = cal.shortMonthSymbols
 
-            let weekdayMarks: [(row: Int, text: String)] = [
-                (0, L10n.tr("analytics.heatmap.mon", default: "一")),
-                (2, L10n.tr("analytics.heatmap.wed", default: "三")),
-                (4, L10n.tr("analytics.heatmap.fri", default: "五"))
-            ]
-            for mark in weekdayMarks {
-                let centerY = topMargin + CGFloat(mark.row) * (cellSide + spacing) + cellSide * 0.5
-                let resolved = context.resolve(
-                    Text(mark.text)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                )
-                context.draw(resolved, at: CGPoint(x: 0, y: centerY), anchor: .leading)
-            }
-
-            for label in monthLabels {
-                let x = gridOriginX + CGFloat(label.col) * (cellSide + spacing)
-                let resolved = context.resolve(
-                    Text(label.text)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                )
-                context.draw(resolved, at: CGPoint(x: x, y: 0), anchor: .topLeading)
-            }
-
-            for col in 0..<cols {
-                for row in 0..<rows {
-                    let dayOffset = col * 7 + row
-                    guard let cellDate = cal.date(byAdding: .day, value: dayOffset, to: firstWeekMonday),
-                          cellDate <= endDate else {
-                        continue
-                    }
-                    let x = gridOriginX + CGFloat(col) * (cellSide + spacing)
-                    let y = topMargin + CGFloat(row) * (cellSide + spacing)
-                    let rect = CGRect(x: x, y: y, width: cellSide, height: cellSide)
-
-                    let key = ymdString(cellDate, calendar: cal)
-                    let level = levelLookup[key] ?? 0
-                    let color = heatmapColor(for: level, accent: accentColor)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(color))
-                }
-            }
-        }
-    }
-
-    private func resolvedEndDate(calendar: Calendar) -> Date {
-        let today = calendar.startOfDay(for: Date())
-        var comps = DateComponents()
-        comps.year = year
-        comps.month = month
-        comps.day = 1
-        guard let firstOfMonth = calendar.date(from: comps),
-              let nextMonth = calendar.date(byAdding: .month, value: 1, to: firstOfMonth),
-              let lastOfMonth = calendar.date(byAdding: .day, value: -1, to: nextMonth) else {
-            return today
-        }
-        return min(lastOfMonth, today)
-    }
-
-    private func ymdString(_ date: Date, calendar: Calendar) -> String {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
-    }
-
-    private func buildMonthLabels(firstWeekMonday: Date, endDate: Date, calendar: Calendar) -> [(col: Int, text: String)] {
-        let symbols = calendar.shortMonthSymbols
-        var labels: [(col: Int, text: String)] = []
+        var monthLabels: [HeatmapMonthLabel] = []
         var prevMonth = -1
         var lastLabelCol = -4
-        for col in 0..<53 {
-            guard let colDate = calendar.date(byAdding: .day, value: col * 7, to: firstWeekMonday),
+        for col in 0..<Self.cols {
+            guard let colDate = cal.date(byAdding: .day, value: col * 7, to: firstWeekMonday),
                   colDate <= endDate else {
                 continue
             }
-            let m = calendar.component(.month, from: colDate)
+            let m = cal.component(.month, from: colDate)
             if m != prevMonth {
                 prevMonth = m
-                if col - lastLabelCol >= 3 && (53 - col) >= 2 {
+                if col - lastLabelCol >= 3 && (Self.cols - col) >= 2 {
                     let symbol = (m >= 1 && m <= symbols.count) ? symbols[m - 1] : "\(m)"
-                    labels.append((col: col, text: symbol))
+                    monthLabels.append(HeatmapMonthLabel(col: col, text: symbol))
                     lastLabelCol = col
                 }
             }
         }
-        return labels
+
+        var slots: [HeatmapSlot?] = Array(repeating: nil, count: Self.cols * Self.rows)
+        var slotByDateKey: [String: HeatmapSlot] = [:]
+        slotByDateKey.reserveCapacity(371)
+
+        for col in 0..<Self.cols {
+            for row in 0..<Self.rows {
+                let dayOffset = col * Self.rows + row
+                guard let cellDate = cal.date(byAdding: .day, value: dayOffset, to: firstWeekMonday),
+                      cellDate <= endDate else {
+                    continue
+                }
+                let c = cal.dateComponents([.year, .month, .day], from: cellDate)
+                let key = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+                let slot = HeatmapSlot(
+                    col: col,
+                    row: row,
+                    dateKey: key,
+                    level: levelLookup[key] ?? 0,
+                    cell: cellByDate[key]
+                )
+                slots[dayOffset] = slot
+                slotByDateKey[key] = slot
+            }
+        }
+
+        return HeatmapGridModel(slots: slots, slotByDateKey: slotByDateKey, monthLabels: monthLabels)
+    }
+}
+
+private struct Heatmap365InteractiveView: View {
+    let grid: HeatmapGridModel
+    let accentColor: Color
+    @Binding var selectedDateKey: String?
+    @State private var selectionFeedback = UISelectionFeedbackGenerator()
+
+    private let topMargin: CGFloat = 14
+    private let gridOriginX: CGFloat = 16
+    private let spacing: CGFloat = 2
+
+    var body: some View {
+        GeometryReader { geo in
+            let metrics = layoutMetrics(size: geo.size)
+            let selectedSlot = selectedDateKey.flatMap { grid.slot(forDateKey: $0) }
+
+            Canvas { context, _ in
+                let weekdayMarks: [(row: Int, text: String)] = [
+                    (0, L10n.tr("analytics.heatmap.mon", default: "一")),
+                    (2, L10n.tr("analytics.heatmap.wed", default: "三")),
+                    (4, L10n.tr("analytics.heatmap.fri", default: "五"))
+                ]
+                for mark in weekdayMarks {
+                    let centerY = topMargin + CGFloat(mark.row) * (metrics.cellSide + spacing) + metrics.cellSide * 0.5
+                    let resolved = context.resolve(
+                        Text(mark.text)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    )
+                    context.draw(resolved, at: CGPoint(x: 0, y: centerY), anchor: .leading)
+                }
+
+                for label in grid.monthLabels {
+                    let x = gridOriginX + CGFloat(label.col) * (metrics.cellSide + spacing)
+                    let resolved = context.resolve(
+                        Text(label.text)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    )
+                    context.draw(resolved, at: CGPoint(x: x, y: 0), anchor: .topLeading)
+                }
+
+                if let selectedSlot {
+                    let colCenterX = gridOriginX + CGFloat(selectedSlot.col) * (metrics.cellSide + spacing) + metrics.cellSide * 0.5
+                    var guidePath = Path()
+                    guidePath.move(to: CGPoint(x: colCenterX, y: topMargin - 2))
+                    guidePath.addLine(to: CGPoint(x: colCenterX, y: topMargin + CGFloat(HeatmapGridModel.rows) * (metrics.cellSide + spacing) - spacing))
+                    context.stroke(guidePath, with: .color(accentColor.opacity(0.35)), lineWidth: 1)
+                }
+
+                for col in 0..<HeatmapGridModel.cols {
+                    for row in 0..<HeatmapGridModel.rows {
+                        guard let slot = grid.slot(col: col, row: row) else { continue }
+                        let x = gridOriginX + CGFloat(col) * (metrics.cellSide + spacing)
+                        let y = topMargin + CGFloat(row) * (metrics.cellSide + spacing)
+                        let rect = CGRect(x: x, y: y, width: metrics.cellSide, height: metrics.cellSide)
+                        let color = heatmapColor(for: slot.level, accent: accentColor)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(color))
+                    }
+                }
+
+                if let selectedSlot {
+                    let x = gridOriginX + CGFloat(selectedSlot.col) * (metrics.cellSide + spacing)
+                    let y = topMargin + CGFloat(selectedSlot.row) * (metrics.cellSide + spacing)
+                    let ringRect = CGRect(x: x, y: y, width: metrics.cellSide, height: metrics.cellSide).insetBy(dx: -0.75, dy: -0.75)
+                    context.stroke(Path(roundedRect: ringRect, cornerRadius: 2), with: .color(Color.primary), lineWidth: 1.5)
+                }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let step = metrics.cellSide + spacing
+                        guard step > 0 else { return }
+                        let col = min(max(Int((value.location.x - gridOriginX) / step), 0), HeatmapGridModel.cols - 1)
+                        let row = min(max(Int((value.location.y - topMargin) / step), 0), HeatmapGridModel.rows - 1)
+                        if let slot = grid.slot(col: col, row: row) {
+                            if selectedDateKey != slot.dateKey {
+                                selectionFeedback.prepare()
+                                selectedDateKey = slot.dateKey
+                                selectionFeedback.selectionChanged()
+                            }
+                        } else if let colFallback = (0..<HeatmapGridModel.rows).reversed().compactMap({ grid.slot(col: col, row: $0) }).first {
+                            if selectedDateKey != colFallback.dateKey {
+                                selectionFeedback.prepare()
+                                selectedDateKey = colFallback.dateKey
+                                selectionFeedback.selectionChanged()
+                            }
+                        }
+                    }
+            )
+        }
+    }
+
+    private func layoutMetrics(size: CGSize) -> (cellSide: CGFloat, step: CGFloat) {
+        let cellW = max(2, (size.width - gridOriginX - CGFloat(HeatmapGridModel.cols - 1) * spacing) / CGFloat(HeatmapGridModel.cols))
+        let cellH = max(2, (size.height - topMargin - CGFloat(HeatmapGridModel.rows - 1) * spacing) / CGFloat(HeatmapGridModel.rows))
+        let side = min(cellW, cellH)
+        return (side, side + spacing)
     }
 }
 

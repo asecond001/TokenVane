@@ -146,6 +146,20 @@ public enum TrendChartStyleMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum AnalyticsSubMode: String, CaseIterable, Identifiable, Sendable {
+    case trends
+    case monthly
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .trends: return L10n.tr("analytics.mode.trends", default: "趋势")
+        case .monthly: return L10n.tr("analytics.mode.monthly", default: "统计")
+        }
+    }
+}
+
 public enum MainTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     case overview
     case analytics
@@ -203,6 +217,7 @@ public final class AppStore {
     private static let themeAccentHexKey = "tokenvane.theme.accent_hex"
 
     public var selectedTab: MainTab = .overview
+    public var selectedAnalyticsSubMode: AnalyticsSubMode = .trends
     public var selectedDeviceId: String? = nil
     public var selectedProviderId: String? = nil
     public var timeRange: TimeRangePreset = .sevenDays
@@ -287,6 +302,20 @@ public final class AppStore {
     private var reloadGeneration = 0
     private var trendsGeneration = 0
     private var monthlyGeneration = 0
+    private var modelsGeneration = 0
+    private var overviewGeneration = 0
+
+    /// Epoch bumped whenever underlying DB/sync/preferences change; rangeRevision tracks scope/time changes.
+    private var dataEpoch = 0
+    private var rangeRevision = 0
+    private var loadedTrendsRangeRevision = -1
+    private var loadedMonthlyRangeRevision = -1
+    private var loadedModelsRangeRevision = -1
+
+    private static let maxReportCacheEntries = 24
+    private var trendsCache: [String: (current: TrendsReportDTO, previous: TrendsReportDTO?)] = [:]
+    private var monthlyCache: [String: MonthlyReportDTO] = [:]
+    private var modelsCache: [String: (models: ModelStatsReportDTO, speed: SpeedLatencyReportDTO)] = [:]
 
     private let core: CoreClientActor?
     private let secrets: SecretStoring
@@ -496,12 +525,18 @@ public final class AppStore {
 
     public func reloadAllData() async {
         guard let core else { return }
+        dataEpoch &+= 1
+        invalidateReportCaches()
         reloadGeneration &+= 1
         trendsGeneration &+= 1
         monthlyGeneration &+= 1
+        modelsGeneration &+= 1
+        overviewGeneration &+= 1
         let generation = reloadGeneration
         let tGen = trendsGeneration
         let mGen = monthlyGeneration
+        let mdGen = modelsGeneration
+        let targetRangeRev = rangeRevision
         isLoading = true
         defer {
             if generation == reloadGeneration {
@@ -556,12 +591,23 @@ public final class AppStore {
             if tGen == trendsGeneration {
                 self.trends = results.1
                 self.previousPeriodTrends = prevTrends
+                if targetRangeRev == rangeRevision {
+                    loadedTrendsRangeRevision = targetRangeRev
+                }
             }
             if mGen == monthlyGeneration {
                 self.monthly = results.2
+                if targetRangeRev == rangeRevision {
+                    loadedMonthlyRangeRevision = targetRangeRev
+                }
             }
-            self.modelsReport = results.3
-            self.speedReport = results.4
+            if mdGen == modelsGeneration {
+                self.modelsReport = results.3
+                self.speedReport = results.4
+                if targetRangeRev == rangeRevision {
+                    loadedModelsRangeRevision = targetRangeRev
+                }
+            }
             self.localSubscriptions = results.5
             self.subscriptionTemplates = results.6
             self.paygAccounts = results.7
@@ -584,32 +630,69 @@ public final class AppStore {
         }
     }
 
-    public func reloadTrendsOnly() async {
+    private func invalidateReportCaches() {
+        trendsCache.removeAll(keepingCapacity: true)
+        monthlyCache.removeAll(keepingCapacity: true)
+        modelsCache.removeAll(keepingCapacity: true)
+        loadedTrendsRangeRevision = -1
+        loadedMonthlyRangeRevision = -1
+        loadedModelsRangeRevision = -1
+    }
+
+    private func baseRangeCacheKey(filter: AnalyticsFilterDTO, nowMs: Int64) -> String {
+        let timeKey: String
+        if timeRange == .custom {
+            if customPrecise && customEndMs == nil {
+                timeKey = "custom-live:\(customStartMs ?? filter.startMs):\(nowMs / 60_000)"
+            } else {
+                timeKey = "custom:\(filter.startMs)-\(filter.endMs):\(customPrecise)"
+            }
+        } else {
+            timeKey = "\(timeRange.rawValue):\(nowMs / 60_000)"
+        }
+        return "\(dataEpoch)|\(timeKey)|\(selectedProviderId ?? "*")|\(selectedDeviceId ?? "*")"
+    }
+
+    public func reloadTrendsOnly(useCache: Bool = true) async {
         guard let core else { return }
         trendsGeneration &+= 1
         let gen = trendsGeneration
+        let targetRev = rangeRevision
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
+        let cacheKey = "\(baseRangeCacheKey(filter: filter, nowMs: nowMs))|\(trendGranularity.rawValue)|\(trendDimension.rawValue)|\(comparePreviousPeriod)"
+
+        if useCache, let cached = trendsCache[cacheKey] {
+            self.trends = cached.current
+            self.previousPeriodTrends = cached.previous
+            if targetRev == rangeRevision {
+                loadedTrendsRangeRevision = targetRev
+            }
+            self.lastErrorMessage = nil
+            return
+        }
+
         let query = TrendsQueryDTO(
             filter: filter,
             granularity: trendGranularity,
             dimension: trendDimension
         )
+        let prevFilter = (comparePreviousPeriod && !filter.allTime)
+            ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+            : nil
+
         do {
-            let report = try await core.queryTrends(query: query)
-            var prevReport: TrendsReportDTO? = nil
-            if comparePreviousPeriod && !filter.allTime {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                let prevFilter = makePreviousPeriodFilter(from: filter, nowMs: nowMs)
-                let prevQuery = TrendsQueryDTO(
-                    filter: prevFilter,
-                    granularity: report.effectiveGranularity,
-                    dimension: trendDimension
-                )
-                prevReport = try? await core.queryTrends(query: prevQuery)
-            }
+            let outcome = try await core.queryTrendsWithPrevious(query: query, previousFilter: prevFilter)
             guard gen == trendsGeneration else { return }
-            self.trends = report
-            self.previousPeriodTrends = prevReport
+            if trendsCache.count >= Self.maxReportCacheEntries {
+                trendsCache.removeAll(keepingCapacity: true)
+            }
+            trendsCache[cacheKey] = outcome
+            self.trends = outcome.current
+            self.previousPeriodTrends = outcome.previous
+            if targetRev == rangeRevision {
+                loadedTrendsRangeRevision = targetRev
+            }
             self.lastErrorMessage = nil
         } catch {
             if gen == trendsGeneration {
@@ -618,18 +701,123 @@ public final class AppStore {
         }
     }
 
-    public func reloadMonthlyOnly() async {
+    public func reloadMonthlyOnly(useCache: Bool = true) async {
         guard let core else { return }
         monthlyGeneration &+= 1
         let gen = monthlyGeneration
-        let query = makeMonthlyQuery(from: currentFilter)
+        let targetRev = rangeRevision
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let filter = currentFilter
+        let cacheKey = baseRangeCacheKey(filter: filter, nowMs: nowMs)
+
+        if useCache, let cached = monthlyCache[cacheKey] {
+            self.monthly = cached
+            if targetRev == rangeRevision {
+                loadedMonthlyRangeRevision = targetRev
+            }
+            self.lastErrorMessage = nil
+            return
+        }
+
+        let query = makeMonthlyQuery(from: filter)
         do {
             let report = try await core.queryMonthly(query: query)
             guard gen == monthlyGeneration else { return }
+            if monthlyCache.count >= Self.maxReportCacheEntries {
+                monthlyCache.removeAll(keepingCapacity: true)
+            }
+            monthlyCache[cacheKey] = report
             self.monthly = report
+            if targetRev == rangeRevision {
+                loadedMonthlyRangeRevision = targetRev
+            }
             self.lastErrorMessage = nil
         } catch {
             if gen == monthlyGeneration {
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func reloadModelsOnly(useCache: Bool = true) async {
+        guard let core else { return }
+        modelsGeneration &+= 1
+        let gen = modelsGeneration
+        let targetRev = rangeRevision
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let filter = currentFilter
+        let cacheKey = baseRangeCacheKey(filter: filter, nowMs: nowMs)
+
+        if useCache, let cached = modelsCache[cacheKey] {
+            self.modelsReport = cached.models
+            self.speedReport = cached.speed
+            if targetRev == rangeRevision {
+                loadedModelsRangeRevision = targetRev
+            }
+            self.lastErrorMessage = nil
+            return
+        }
+
+        do {
+            async let md = core.queryModelsPricing(filter: filter)
+            async let sp = core.querySpeedLatency(filter: filter)
+            let (models, speed) = try await (md, sp)
+            guard gen == modelsGeneration else { return }
+            if modelsCache.count >= Self.maxReportCacheEntries {
+                modelsCache.removeAll(keepingCapacity: true)
+            }
+            modelsCache[cacheKey] = (models, speed)
+            self.modelsReport = models
+            self.speedReport = speed
+            if targetRev == rangeRevision {
+                loadedModelsRangeRevision = targetRev
+            }
+            self.lastErrorMessage = nil
+        } catch {
+            if gen == modelsGeneration {
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func ensureAnalyticsSubModeLoaded(_ mode: AnalyticsSubMode) async {
+        switch mode {
+        case .trends:
+            guard loadedTrendsRangeRevision != rangeRevision else { return }
+            await reloadTrendsOnly(useCache: true)
+        case .monthly:
+            guard loadedMonthlyRangeRevision != rangeRevision else { return }
+            await reloadMonthlyOnly(useCache: true)
+        }
+    }
+
+    public func ensureModelsLoaded() async {
+        guard loadedModelsRangeRevision != rangeRevision else { return }
+        await reloadModelsOnly(useCache: true)
+    }
+
+    public func reloadVisibleRangeData() async {
+        switch selectedTab {
+        case .analytics:
+            await ensureAnalyticsSubModeLoaded(selectedAnalyticsSubMode)
+        case .models:
+            await ensureModelsLoaded()
+        case .overview, .quotas, .settings:
+            break
+        }
+    }
+
+    private func reloadOverviewOnly() async {
+        guard let core else { return }
+        overviewGeneration &+= 1
+        let gen = overviewGeneration
+        do {
+            let report = try await core.queryOverview(filter: overviewTodayFilter)
+            guard gen == overviewGeneration else { return }
+            self.overview = report
+            self.lastErrorMessage = nil
+        } catch {
+            if gen == overviewGeneration {
                 self.lastErrorMessage = error.localizedDescription
             }
         }
@@ -716,14 +904,9 @@ public final class AppStore {
         let events = await resetNotifier.processSubscriptions(subscriptions, nowMs: nowMs)
         notificationStatus = await resetNotifier.currentStatusSnapshot()
         if let first = events.first {
-            latestResetBanner = L10n.trFormat(
-                "notification.quota_reset.banner",
-                default: "%@ · %@ 已重置 (%lld%% → %lld%%)",
-                first.planName,
-                TokenVaneFormatters.formatWindowLabel(first.windowLabel),
-                Int64(first.previousPercent.rounded()),
-                Int64(first.currentPercent.rounded())
-            )
+            let title = QuotaResetDetector.formatNotificationTitle(planName: first.planName, providerId: first.providerId)
+            let body = QuotaResetDetector.formatResetBody(windowLabel: first.windowLabel)
+            latestResetBanner = "\(title) · \(body)"
         }
     }
 
@@ -744,7 +927,7 @@ public final class AppStore {
 
     @discardableResult
     public func sendTestResetNotification() async -> Bool {
-        let sent = await resetNotifier.sendTestNotification(delaySeconds: 3)
+        let sent = await resetNotifier.sendTestNotification(delaySeconds: 0)
         await refreshNotificationStatus()
         return sent
     }
@@ -803,12 +986,18 @@ public final class AppStore {
 
     public func selectDevice(_ deviceId: String?) async {
         selectedDeviceId = deviceId
-        await reloadAllData()
+        rangeRevision &+= 1
+        async let ov: Void = reloadOverviewOnly()
+        async let visible: Void = reloadVisibleRangeData()
+        _ = await (ov, visible)
     }
 
     public func selectProvider(_ providerId: String?) async {
         selectedProviderId = providerId
-        await reloadAllData()
+        rangeRevision &+= 1
+        async let ov: Void = reloadOverviewOnly()
+        async let visible: Void = reloadVisibleRangeData()
+        _ = await (ov, visible)
     }
 
     public func selectTimeRange(_ range: TimeRangePreset) async {
@@ -818,7 +1007,8 @@ public final class AppStore {
             customStartMs = nil
             customEndMs = nil
         }
-        await reloadAllData()
+        rangeRevision &+= 1
+        await reloadVisibleRangeData()
     }
 
     public func applyCustomDateRange(start: Date, end: Date) async {
@@ -831,7 +1021,8 @@ public final class AppStore {
         customStartMs = nil
         customEndMs = nil
         timeRange = .custom
-        await reloadAllData()
+        rangeRevision &+= 1
+        await reloadVisibleRangeData()
     }
 
     public func applyPreciseTimeRange(startMs: Int64, endMs: Int64?) async {
@@ -842,7 +1033,8 @@ public final class AppStore {
         customStartMs = min(startMs, endMs ?? startMs)
         customEndMs = endMs
         timeRange = .custom
-        await reloadAllData()
+        rangeRevision &+= 1
+        await reloadVisibleRangeData()
     }
 
     public func selectTrendDimension(_ dimension: StackDimensionDTO) async {

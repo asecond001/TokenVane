@@ -115,6 +115,84 @@ public enum QuotaResetDetector {
     public static let scheduleRescheduleToleranceMs: Int64 = 60_000
     public static let coveredResetToleranceMs: Int64 = 120_000
 
+    public static func formatNotificationTitle(planName: String, providerId: String) -> String {
+        let trimmed = planName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return TokenVaneFormatters.providerDisplayName(providerId)
+    }
+
+    public static func formatResetBody(windowLabel: String) -> String {
+        let normalized = TokenVaneFormatters.formatWindowLabel(windowLabel)
+        let poolPrefix: String?
+        let windowPart: String
+        if let separatorRange = normalized.range(of: " · ", options: .backwards) {
+            let prefix = String(normalized[..<separatorRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let suffix = String(normalized[separatorRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            poolPrefix = prefix.isEmpty ? nil : prefix
+            windowPart = suffix
+        } else {
+            poolPrefix = nil
+            windowPart = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let compactLower = windowPart
+            .replacingOccurrences(of: " ", with: "")
+            .lowercased()
+
+        let resetPhrase: String
+        switch compactLower {
+        case "5h", "5h限额", "5h滚动窗口", "5h窗口":
+            resetPhrase = L10n.tr("notification.quota_reset.window.5h", default: "5h限额重置")
+        case "7d", "周限额", "周额度", "7d周限额", "7d周额度", "weekly", "weeklylimit":
+            resetPhrase = L10n.tr("notification.quota_reset.window.weekly", default: "周限额重置")
+        case "24h", "1d", "日限额", "24h日限额", "daily", "dailylimit":
+            resetPhrase = L10n.tr("notification.quota_reset.window.daily", default: "日限额重置")
+        case "30d", "月限额", "30d月限额", "monthly", "monthlylimit":
+            resetPhrase = L10n.tr("notification.quota_reset.window.monthly", default: "月限额重置")
+        default:
+            if let hourCount = extractHourWindowCount(from: windowPart) {
+                resetPhrase = L10n.trFormat("notification.quota_reset.window.hours", default: "%@h限额重置", hourCount)
+            } else {
+                var cleaned = windowPart
+                    .replacingOccurrences(of: "滚动窗口", with: "")
+                    .replacingOccurrences(of: "窗口", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                while cleaned.contains(" 限额") {
+                    cleaned = cleaned.replacingOccurrences(of: " 限额", with: "限额")
+                }
+                if cleaned.isEmpty {
+                    resetPhrase = L10n.tr("notification.quota_reset.window.default", default: "限额重置")
+                } else if cleaned.hasSuffix("限额") {
+                    resetPhrase = L10n.trFormat("notification.quota_reset.window.generic", default: "%@重置", cleaned)
+                } else {
+                    resetPhrase = L10n.trFormat("notification.quota_reset.window.generic_limit", default: "%@限额重置", cleaned)
+                }
+            }
+        }
+
+        if let poolPrefix {
+            return "\(poolPrefix) · \(resetPhrase)"
+        }
+        return resetPhrase
+    }
+
+    private static func extractHourWindowCount(from text: String) -> String? {
+        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["滚动窗口", "窗口", "限额"] {
+            if cleaned.hasSuffix(suffix) {
+                cleaned = String(cleaned.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard cleaned.lowercased().hasSuffix("h") else { return nil }
+        let digits = cleaned.dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        return digits
+    }
+
     public static func scheduledNotificationIdentifier(subscriptionId: String) -> String {
         "\(scheduledIdentifierPrefix)\(subscriptionId)"
     }
@@ -439,12 +517,21 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         )
     }
 
-    public func sendTestNotification(delaySeconds: TimeInterval = 3) async -> Bool {
+    public func sendTestNotification(delaySeconds: TimeInterval = 0) async -> Bool {
         guard !Self.isRunningUnderTests else { return false }
         guard await requestAuthorizationExplicitly() else { return false }
 
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [QuotaResetDetector.testNotificationIdentifier])
+        let pending = await center.pendingNotificationRequests()
+        let oldPending = pending.map(\.identifier).filter { $0.hasPrefix(QuotaResetDetector.testNotificationIdentifier) }
+        if !oldPending.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: oldPending)
+        }
+        let delivered = await center.deliveredNotifications()
+        let oldDelivered = delivered.map(\.request.identifier).filter { $0.hasPrefix(QuotaResetDetector.testNotificationIdentifier) }
+        if !oldDelivered.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: oldDelivered)
+        }
 
         let content = UNMutableNotificationContent()
         content.title = L10n.tr("notification.test.title", default: "TokenVane 通知已就绪")
@@ -453,9 +540,12 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         content.interruptionLevel = .active
         content.relevanceScore = 0.9
 
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1.0, delaySeconds), repeats: false)
+        let trigger: UNNotificationTrigger? = delaySeconds > 0
+            ? UNTimeIntervalNotificationTrigger(timeInterval: max(1.0, delaySeconds), repeats: false)
+            : nil
+        let identifier = "\(QuotaResetDetector.testNotificationIdentifier)-\(Int64(Date().timeIntervalSince1970 * 1000))"
         let request = UNNotificationRequest(
-            identifier: QuotaResetDetector.testNotificationIdentifier,
+            identifier: identifier,
             content: content,
             trigger: trigger
         )
@@ -542,15 +632,8 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
 
         for event in events {
             let content = UNMutableNotificationContent()
-            content.title = L10n.trFormat("notification.quota_reset.title", default: "%@ 配额已重置", event.planName)
-            content.body = L10n.trFormat(
-                "notification.quota_reset.body",
-                default: "%@ · %@ %lld%% → %lld%%",
-                event.deviceDisplayName,
-                TokenVaneFormatters.formatWindowLabel(event.windowLabel),
-                Int64(event.previousPercent.rounded()),
-                Int64(event.currentPercent.rounded())
-            )
+            content.title = QuotaResetDetector.formatNotificationTitle(planName: event.planName, providerId: event.providerId)
+            content.body = QuotaResetDetector.formatResetBody(windowLabel: event.windowLabel)
             content.sound = .default
             content.interruptionLevel = .active
             content.relevanceScore = 0.9
@@ -596,14 +679,8 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
 
             let delaySeconds = max(1.0, Double(item.resetsAtMs - nowMs) / 1000.0)
             let content = UNMutableNotificationContent()
-            content.title = L10n.trFormat("notification.quota_reset.title", default: "%@ 配额已重置", item.planName)
-            content.body = L10n.trFormat(
-                "notification.quota_reset.scheduled_body",
-                default: "%@ · %@ 已到重置时间（此前已用 %lld%%）",
-                item.deviceDisplayName,
-                TokenVaneFormatters.formatWindowLabel(item.windowLabel),
-                Int64(item.usedPercent.rounded())
-            )
+            content.title = QuotaResetDetector.formatNotificationTitle(planName: item.planName, providerId: item.providerId)
+            content.body = QuotaResetDetector.formatResetBody(windowLabel: item.windowLabel)
             content.sound = .default
             content.interruptionLevel = .active
             content.relevanceScore = 0.9

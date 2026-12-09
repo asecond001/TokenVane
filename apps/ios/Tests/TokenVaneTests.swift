@@ -1812,4 +1812,99 @@ final class TokenVaneTests: XCTestCase {
         let reloaded = AppStore(core: actor, secrets: secrets, userDefaults: defaults)
         XCTAssertEqual(reloaded.themeAccentHex, "#E8683C")
     }
+
+    func testQuotaResetNotificationCopyMatchesInAppWording() {
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h"), "5h限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h 限额"), "5h限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "5h 滚动窗口"), "5h限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d"), "周限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d 周限额"), "周限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "7d 周额度"), "周限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "周额度"), "周限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "24h 日限额"), "日限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "30d 月限额"), "月限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 5h 限额"), "Gemini 模型池 · 5h限额重置")
+        XCTAssertEqual(QuotaResetDetector.formatResetBody(windowLabel: "Gemini 模型池 · 7d 周限额"), "Gemini 模型池 · 周限额重置")
+
+        XCTAssertEqual(
+            QuotaResetDetector.formatNotificationTitle(planName: "Claude Max 5x", providerId: "claude_code"),
+            "Claude Max 5x"
+        )
+        XCTAssertEqual(
+            QuotaResetDetector.formatNotificationTitle(planName: "   ", providerId: "codex"),
+            "Codex"
+        )
+    }
+
+    @MainActor
+    func testTimeRangeScrubberMathAndTargetedRangeCaching() async throws {
+        let nowMs: Int64 = 1_800_000_000_000
+        XCTAssertEqual(TimeRangeScrubberMath.pickWindow(startMs: nowMs - 3_600_000, nowMs: nowMs), .day24h)
+        XCTAssertEqual(TimeRangeScrubberMath.pickWindow(startMs: nowMs - 3 * 86_400_000, nowMs: nowMs), .days7)
+        XCTAssertEqual(TimeRangeScrubberMath.pickWindow(startMs: nowMs - 14 * 86_400_000, nowMs: nowMs), .days30)
+
+        XCTAssertEqual(TimeRangeScrubberMath.snapToStep(1_800_000_140_000, stepMs: 300_000), 1_800_000_000_000)
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let ticks24h = TimeRangeScrubberMath.buildTicks(
+            windowStartMs: nowMs - 86_400_000,
+            windowEndMs: nowMs,
+            calendar: utcCal
+        )
+        XCTAssertGreaterThanOrEqual(ticks24h.count, 3)
+        XCTAssertTrue(ticks24h.allSatisfy { $0.label.hasSuffix(":00") })
+
+        let ticks7d = TimeRangeScrubberMath.buildTicks(
+            windowStartMs: nowMs - 7 * 86_400_000,
+            windowEndMs: nowMs,
+            calendar: utcCal
+        )
+        XCTAssertGreaterThanOrEqual(ticks7d.count, 6)
+        XCTAssertTrue(ticks7d.allSatisfy { $0.label.contains("-") })
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "tokenvane.test.range.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("range.sqlite").path,
+            localDeviceName: "iPhone-Range",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        let coordinator = SyncCoordinator(core: actor, secrets: secrets, session: makeMockSession(id: "unused-range"))
+        let notifier = QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false)
+        let store = AppStore(
+            core: actor,
+            secrets: secrets,
+            syncCoordinator: coordinator,
+            resetNotifier: notifier,
+            userDefaults: defaults,
+            demoMode: true,
+            stageDemoPairing: false
+        )
+        await store.bootstrapAndSeedIfNeeded()
+
+        let baselineOverview = store.overview
+        let baselineMonthly = store.monthly
+        store.selectedTab = .analytics
+        store.selectedAnalyticsSubMode = .trends
+
+        await store.selectTimeRange(.thirtyDays)
+        XCTAssertEqual(store.overview, baselineOverview)
+        XCTAssertEqual(store.monthly, baselineMonthly)
+        XCTAssertNotNil(store.trends)
+
+        // Switching back hits cache cleanly without throwing or mutating unrelated reports
+        await store.selectTimeRange(.sevenDays)
+        await store.selectTimeRange(.thirtyDays)
+        XCTAssertEqual(store.overview, baselineOverview)
+
+        // Lazy monthly load executes on sub-mode switch
+        await store.ensureAnalyticsSubModeLoaded(.monthly)
+        XCTAssertNotNil(store.monthly)
+    }
 }

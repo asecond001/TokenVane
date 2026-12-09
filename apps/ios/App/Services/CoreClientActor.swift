@@ -40,6 +40,8 @@ public struct SyncIngestOutcomeDTO: Equatable, Sendable {
 public actor CoreClientActor {
     private let engine: MobileCoreEngine
     private let snapshotURL: URL?
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
 
     public init(dbPath: String, localDeviceName: String = "iPhone", snapshotURL: URL? = nil) throws {
         self.engine = try MobileCoreEngine.open(dbPath: dbPath, localDeviceName: localDeviceName)
@@ -107,6 +109,23 @@ public actor CoreClientActor {
         let queryJSON = try encodeJSON(query)
         let raw = try engine.queryTrendsJson(queryJson: queryJSON)
         return try decodeJSON(raw)
+    }
+
+    public func queryTrendsWithPrevious(
+        query: TrendsQueryDTO,
+        previousFilter: AnalyticsFilterDTO?
+    ) throws -> (current: TrendsReportDTO, previous: TrendsReportDTO?) {
+        let current = try queryTrends(query: query)
+        guard let previousFilter else {
+            return (current, nil)
+        }
+        let prevQuery = TrendsQueryDTO(
+            filter: previousFilter,
+            granularity: current.effectiveGranularity,
+            dimension: query.dimension
+        )
+        let previous = try? queryTrends(query: prevQuery)
+        return (current, previous)
     }
 
     public func queryMonthly(query: MonthlyQueryDTO) throws -> MonthlyReportDTO {
@@ -302,7 +321,7 @@ public actor CoreClientActor {
     }
 
     private func encodeJSON<T: Encodable>(_ value: T) throws -> String {
-        let data = try JSONEncoder().encode(value)
+        let data = try encoder.encode(value)
         guard let str = String(data: data, encoding: .utf8) else {
             throw NSError(domain: "TokenVaneCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode JSON"])
         }
@@ -313,6 +332,6 @@ public actor CoreClientActor {
         guard let data = raw.data(using: .utf8) else {
             throw NSError(domain: "TokenVaneCore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid UTF-8 JSON"])
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return try decoder.decode(T.self, from: data)
     }
 }

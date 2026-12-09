@@ -2584,8 +2584,8 @@
     },
     "settings.notifications.test_sent": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Test notification in 3s" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试通知将于 3 秒后弹出" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Test notification sent" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试通知已发送" } }
       }
     },
     "settings.notifications.test_denied": {
@@ -2796,6 +2796,78 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Granularity: %@" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "粒度: %@" } }
+      }
+    },
+    "notification.quota_reset.window.5h": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "5h Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "5h限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.weekly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.daily": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "日限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.monthly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.hours": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@h Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@h限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.default": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "限额重置" } }
+      }
+    },
+    "notification.quota_reset.window.generic": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@重置" } }
+      }
+    },
+    "notification.quota_reset.window.generic_limit": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Limit Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@限额重置" } }
+      }
+    },
+    "range.scrubber.24h": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "24h" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "24小时" } }
+      }
+    },
+    "range.scrubber.7d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "7d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "7天" } }
+      }
+    },
+    "range.scrubber.30d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "30d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "30天" } }
+      }
+    },
+    "range.scrubber.done": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } }
       }
     }
   }

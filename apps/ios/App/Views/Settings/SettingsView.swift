@@ -48,6 +48,9 @@ public struct SettingsView: View {
     @State private var showingQRScanner = false
     @State private var showingResetAlert = false
     @State private var statusBanner: String?
+    @State private var testNotificationFeedback: String?
+    @State private var testNotificationFeedbackIsError = false
+    @State private var testNotificationFeedbackToken = 0
     @State private var didHydratePreferences = false
     @State private var hydratedSyncRevision: Int?
     @State private var scannedPairingRaw: String?
@@ -87,6 +90,16 @@ public struct SettingsView: View {
             if let message {
                 statusBanner = message
                 store.pairingStatusMessage = nil
+            }
+        }
+        .task(id: testNotificationFeedbackToken) {
+            let capturedToken = testNotificationFeedbackToken
+            guard capturedToken > 0 else { return }
+            try? await Task.sleep(for: .seconds(3.5))
+            if testNotificationFeedbackToken == capturedToken {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    testNotificationFeedback = nil
+                }
             }
         }
         .sheet(isPresented: $showingQRScanner, onDismiss: {
@@ -753,24 +766,40 @@ public struct SettingsView: View {
                 .font(.caption)
                 .tabularMetrics()
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 Spacer()
+                if let feedback = testNotificationFeedback {
+                    Text(feedback)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(testNotificationFeedbackIsError ? SemanticColors.statusWarning : SemanticColors.statusLive)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .transition(.opacity)
+                }
                 Button(L10n.tr("settings.notifications.test", default: "测试通知")) {
                     Task {
                         let ok = await store.sendTestResetNotification()
-                        statusBanner = ok
-                            ? L10n.tr("settings.notifications.test_sent", default: "测试通知将于 3 秒后弹出")
-                            : L10n.tr("settings.notifications.test_denied", default: "请先在系统设置开启通知权限")
+                        withAnimation(.snappy(duration: 0.2)) {
+                            testNotificationFeedbackIsError = !ok
+                            testNotificationFeedback = ok
+                                ? L10n.tr("settings.notifications.test_sent", default: "测试通知已发送")
+                                : L10n.tr("settings.notifications.test_denied", default: "请先在系统设置开启通知权限")
+                            testNotificationFeedbackToken &+= 1
+                        }
                     }
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(store.themeAccentColor)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("settings.testNotificationButton")
             }
         }
     }
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.3"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.4"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }
