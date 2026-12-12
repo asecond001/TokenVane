@@ -600,13 +600,25 @@ fn agy_probe_dir() -> CollectorResult<PathBuf> {
 /// Detect explicit auth or interactive login errors that require manual sign-in rather
 /// than automated background retries.
 pub(crate) fn is_agy_auth_or_interactive_error(msg: &str) -> bool {
+    if crate::providers::is_transient_network_error(msg) {
+        return false;
+    }
     let lower = msg.to_ascii_lowercase();
     lower.contains("not signed in")
         || lower.contains("not logged in")
         || lower.contains("unauthenticated")
         || lower.contains("unauthorized")
         || lower.contains("invalid_grant")
-        || lower.contains("oauth")
+        || lower.contains("invalid_token")
+        || lower.contains("token expired")
+        || lower.contains("token has been expired or revoked")
+        || lower.contains("oauth error")
+        || lower.contains("oauth failed")
+        || lower.contains("oauth login")
+        || lower.contains("re-authenticate")
+        || lower.contains("reauthenticate")
+        || lower.contains("login required")
+        || lower.contains("sign in required")
         || lower.contains("accounts.google.com")
         || msg.contains("完成账号登录")
         || msg.contains("请先在终端运行 agy")
@@ -1741,6 +1753,18 @@ mod tests {
         assert!(is_agy_auth_or_interactive_error("agy CLI 返回状态 ERROR: Not signed in"));
         assert!(is_agy_auth_or_interactive_error("oauth invalid_grant from accounts.google.com"));
         assert!(is_agy_auth_or_interactive_error("请先在终端运行 agy 完成账号登录以获取配额读数"));
+        assert!(is_agy_auth_or_interactive_error(
+            r#"error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": 401 Unauthorized"#
+        ));
+        assert!(!is_agy_auth_or_interactive_error(
+            r#"Compliance or configuration error: agy CLI /usage 退出失败 (exit code: 1): error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF"#
+        ));
+        assert!(!is_agy_auth_or_interactive_error(
+            r#"Post "https://oauth2.googleapis.com/token": dial tcp 142.250.0.1:443: i/o timeout"#
+        ));
+        assert!(!is_agy_auth_or_interactive_error(
+            r#"Get "https://accounts.google.com/o/oauth2/v2/auth": proxyconnect tcp: EOF"#
+        ));
         assert!(!is_agy_auth_or_interactive_error("调用官方 agy CLI /usage 超时（>40s），请确认网络连通及 CLI 登录状态"));
         assert!(!is_agy_auth_or_interactive_error("agy CLI /usage 待返回有效 JSON"));
         assert!(!is_agy_auth_or_interactive_error("temporary dns lookup failure"));

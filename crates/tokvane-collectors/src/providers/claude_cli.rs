@@ -858,6 +858,9 @@ fn probe_auth_status(bin_path: &Path, cwd: &Path) -> CollectorResult<ClaudeAuthS
 }
 
 pub(crate) fn is_claude_auth_error(msg: &str) -> bool {
+    if crate::providers::is_transient_network_error(msg) {
+        return false;
+    }
     let lower = msg.to_ascii_lowercase();
     lower.contains("not logged in")
         || lower.contains("not signed in")
@@ -1069,6 +1072,9 @@ mod tests {
         assert!(is_claude_auth_error("Claude Code 当前为 API 计费登录"));
         assert!(!is_claude_auth_error("调用 Claude Code CLI 超时（>40s）"));
         assert!(!is_claude_auth_error("temporary parse glitch"));
+        assert!(!is_claude_auth_error(
+            r#"Get "https://api.anthropic.com/authentication": EOF"#
+        ));
 
         invalidate_claude_auth_cache();
         assert!(paused_claude_auth_error().is_none());

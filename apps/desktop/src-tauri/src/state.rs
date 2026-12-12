@@ -439,6 +439,17 @@ fn background_cli_quota_eligible(
     allow_background_cli && !fullscreen_busy && cli_installed && has_prior_snapshot && !auth_paused
 }
 
+fn resolve_cli_auth_paused(storage: &Storage, provider_id: &str) -> bool {
+    let Ok(Some(reason)) = storage.get_cli_auth_paused_reason(provider_id) else {
+        return false;
+    };
+    if tokvane_collectors::is_cli_auth_pause_error(provider_id, &reason) {
+        return true;
+    }
+    let _ = storage.set_cli_auth_paused_reason(provider_id, None);
+    false
+}
+
 /// Whether an enabled provider's official quota / balance can be refreshed in the background:
 /// CLI-backed providers require the user opt-in preference (`background_cli_quota_poll`), no
 /// fullscreen/DND state, the binary on disk, at least one prior successful snapshot (so unconfigured
@@ -466,11 +477,7 @@ fn quota_refresh_available(
                 .ok()
                 .flatten()
                 .is_some();
-            let auth_paused = storage
-                .get_cli_auth_paused_reason(&cfg.provider_id)
-                .ok()
-                .flatten()
-                .is_some();
+            let auth_paused = resolve_cli_auth_paused(storage, &cfg.provider_id);
             background_cli_quota_eligible(
                 allow_background_cli,
                 true,
@@ -675,5 +682,39 @@ mod tests {
         assert!(quota_refresh_available(&storage, &kimi_with_key, true, false));
         assert!(!quota_refresh_available(&storage, &kimi_without_key, true, false));
         assert!(!quota_refresh_available(&storage, &kimi_disabled, true, false));
+    }
+
+    #[test]
+    fn resolve_cli_auth_paused_self_heals_stale_network_errors_and_keeps_real_auth_pauses() {
+        let storage = Storage::open_in_memory().expect("in-memory db");
+
+        storage
+            .set_cli_auth_paused_reason(
+                provider_ids::ANTIGRAVITY,
+                Some(
+                    r#"Compliance or configuration error: agy CLI /usage 退出失败 (exit code: 1): error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF"#,
+                ),
+            )
+            .expect("seed stale network pause");
+        assert!(!resolve_cli_auth_paused(&storage, provider_ids::ANTIGRAVITY));
+        assert_eq!(
+            storage
+                .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+                .expect("read cleared reason"),
+            None
+        );
+
+        let genuine_reason = "agy CLI 返回状态 ERROR: Not signed in";
+        storage
+            .set_cli_auth_paused_reason(provider_ids::ANTIGRAVITY, Some(genuine_reason))
+            .expect("seed genuine auth pause");
+        assert!(resolve_cli_auth_paused(&storage, provider_ids::ANTIGRAVITY));
+        assert_eq!(
+            storage
+                .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+                .expect("read preserved reason")
+                .as_deref(),
+            Some(genuine_reason)
+        );
     }
 }

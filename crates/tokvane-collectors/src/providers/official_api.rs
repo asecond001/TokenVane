@@ -361,7 +361,9 @@ where
     .await
 }
 
-fn is_cli_auth_pause_error(provider_id: &str, msg: &str) -> bool {
+/// Classify whether an official CLI error message represents a genuine authentication/login
+/// failure that should pause automated background probes until the user signs in or manually syncs.
+pub fn is_cli_auth_pause_error(provider_id: &str, msg: &str) -> bool {
     match provider_id {
         provider_ids::ANTIGRAVITY => {
             crate::providers::antigravity::is_agy_auth_or_interactive_error(msg)
@@ -390,7 +392,10 @@ where
     Fut: Future<Output = CollectorResult<(ProviderBalanceSnapshot, Vec<ObservedRateLimitWindow>)>>,
 {
     if let Some(reason) = storage.get_cli_auth_paused_reason(provider_id)? {
-        return Err(CollectorError::Compliance(reason));
+        if is_cli_auth_pause_error(provider_id, &reason) {
+            return Err(CollectorError::Compliance(reason));
+        }
+        let _ = storage.set_cli_auth_paused_reason(provider_id, None);
     }
 
     if !bypass_cooldown {

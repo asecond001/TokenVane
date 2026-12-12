@@ -2129,6 +2129,69 @@ async fn antigravity_cli_quota_refresh_persists_pools_and_honors_cooldown() {
         None
     );
 
+    // Transient EOF hitting Google's OAuth userinfo URL must NOT persist cli_auth_paused_reason
+    let eof_err =
+        refresh_antigravity_cli_quota_with_runner(&storage, now_ms + 275_000, true, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                Err(tokvane_collectors::CollectorError::Compliance(
+                    r#"agy CLI /usage 退出失败 (exit code: 1): error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF"#
+                        .to_string(),
+                ))
+            }
+        })
+        .await
+        .expect_err("transient EOF fails");
+    assert!(eof_err.to_string().contains("EOF"));
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+            .expect("transient EOF on oauth2 URL does not persist auth pause"),
+        None
+    );
+
+    // Pre-existing stale non-auth pause persisted by older versions self-heals on next refresh
+    storage
+        .set_cli_auth_paused_reason(
+            provider_ids::ANTIGRAVITY,
+            Some(
+                r#"Compliance or configuration error: agy CLI /usage 退出失败 (exit code: 1): error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF"#,
+            ),
+        )
+        .expect("seed stale pause");
+    let healed =
+        refresh_antigravity_cli_quota_with_runner(&storage, now_ms + 278_000, true, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let sample = r#"{
+                  "status": "SUCCESS",
+                  "command": {
+                    "name": "usage",
+                    "data": {
+                      "groups": [
+                        {
+                          "name": "Gemini Models",
+                          "buckets": [
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9, "reset_time": "2026-11-16T17:13:50Z"}
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }"#;
+                parse_antigravity_cli_usage_output(sample, now_ms + 278_000, None)
+            }
+        })
+        .await
+        .expect("stale non-auth pause clears and refresh succeeds");
+    assert_eq!(healed.rate_limits_updated, 1);
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+            .expect("stale pause cleared after self-heal"),
+        None
+    );
+
     // Same for Claude Code: transient timeout does not persist pause, while explicit auth error does
     let claude_timeout = tokvane_collectors::refresh_cli_quota_with_runner(
         &storage,

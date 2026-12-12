@@ -351,3 +351,58 @@ pub(crate) fn compute_tps(output_tokens: i64, duration_ms: Option<i64>) -> Optio
 pub(crate) fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
+
+/// Detect transient transport, DNS, TLS, proxy, timeout, or upstream 5xx/429 errors so URL
+/// substrings like `oauth2/v2/userinfo` never trigger a permanent CLI auth pause.
+pub(crate) fn is_transient_network_error(msg: &str) -> bool {
+    let lower = msg.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    let is_eof = lower == "eof"
+        || lower.ends_with(": eof")
+        || lower.contains(": eof ")
+        || lower.contains("unexpected eof")
+        || lower.contains(" eof");
+    if is_eof {
+        return true;
+    }
+
+    const TRANSIENT_MARKERS: &[&str] = &[
+        "timeout",
+        "timed out",
+        "deadline exceeded",
+        "超时",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection closed",
+        "broken pipe",
+        "forcibly closed",
+        "wsarecv",
+        "wsasend",
+        "dial tcp",
+        "read tcp",
+        "write tcp",
+        "proxyconnect",
+        "http2: client connection lost",
+        "no such host",
+        "temporary failure in name resolution",
+        "dns",
+        "network is unreachable",
+        "host is unreachable",
+        "tls:",
+        "handshake",
+        "x509:",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "too many requests",
+    ];
+    TRANSIENT_MARKERS.iter().any(|marker| lower.contains(marker))
+}

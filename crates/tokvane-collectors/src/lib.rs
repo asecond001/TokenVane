@@ -20,9 +20,9 @@ pub use credentials::{CredentialManager, MemoryCredentialStore, OsKeyringStore};
 pub use error::{CollectorError, CollectorResult};
 pub use otlp::{start_loopback_otlp_server, validate_loopback_addr, OtlpServerHandle};
 pub use providers::official_api::{
-    refresh_cli_quota_with_runner, refresh_provider_balance, refresh_provider_balance_force,
-    refresh_provider_balance_with_fetcher, AuthHttpFetcher, BalanceApiEndpoints,
-    BalanceRefreshOutcome, ReqwestAuthFetcher, BALANCE_COOLDOWN_MS,
+    is_cli_auth_pause_error, refresh_cli_quota_with_runner, refresh_provider_balance,
+    refresh_provider_balance_force, refresh_provider_balance_with_fetcher, AuthHttpFetcher,
+    BalanceApiEndpoints, BalanceRefreshOutcome, ReqwestAuthFetcher, BALANCE_COOLDOWN_MS,
 };
 pub use sync_client::{
     build_sync_pairing_uri, clear_sync_credentials, has_sync_credentials, normalize_worker_url,
