@@ -12,11 +12,12 @@ use tokvane_collectors::providers::official_api::{
 use tokvane_collectors::quota_refresh::{activity_refresh_kind, QuotaRefreshKind};
 use tokvane_collectors::{
     build_sync_pairing_uri, clear_sync_credentials as clear_sync_creds, has_sync_credentials,
-    normalize_worker_url, provision_worker, refresh_provider_balance as collect_provider_balance,
+    is_cli_auth_pause_error, normalize_worker_url, provision_worker,
+    refresh_provider_balance as collect_provider_balance,
     refresh_provider_balance_force as collect_provider_balance_force,
-    set_sync_credentials as set_sync_creds, BalanceRefreshOutcome, CloudSyncProvisionRequest,
-    CredentialManager, ProvisionStep, ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
-    SYNC_E2EE_PASSPHRASE_KEY,
+    set_sync_credentials as set_sync_creds, BalanceRefreshOutcome, CliLoginSessionState,
+    CliLoginSessionStatus, CloudSyncProvisionRequest, CredentialManager, ProvisionStep,
+    ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY, SYNC_E2EE_PASSPHRASE_KEY,
 };
 use tokvane_core::analytics::{
     export_monthly_csv, export_monthly_json, AnalyticsFilter, ModelStatsReport, MonthlyQuery,
@@ -230,12 +231,31 @@ pub struct ExportReportResult {
     pub bytes: usize,
 }
 
+fn sanitize_provider_configs_auth_pause(
+    storage: &Storage,
+    configs: Vec<ProviderConfig>,
+) -> Vec<ProviderConfig> {
+    configs
+        .into_iter()
+        .map(|mut cfg| {
+            if let Some(reason) = cfg.cli_auth_paused_reason.as_deref() {
+                if !is_cli_auth_pause_error(&cfg.provider_id, reason) {
+                    let _ = storage.set_cli_auth_paused_reason(&cfg.provider_id, None);
+                    cfg.cli_auth_paused_reason = None;
+                }
+            }
+            cfg
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn get_bootstrap_state(
     state: State<'_, AppState>,
 ) -> Result<BootstrapState, IpcError> {
     let (device, preferences, providers) = run_storage(&state, |s| {
-        Ok((s.local_device()?, s.get_preferences()?, s.list_provider_configs()?))
+        let configs = sanitize_provider_configs_auth_pause(s, s.list_provider_configs()?);
+        Ok((s.local_device()?, s.get_preferences()?, configs))
     })
     .await?;
     let (otlp_running, otlp_port) = state.otlp_status();
@@ -418,7 +438,13 @@ pub async fn get_tray_summary(
 pub async fn get_provider_configs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderConfig>, IpcError> {
-    run_storage(&state, |s| Ok(s.list_provider_configs()?)).await
+    run_storage(&state, |s| {
+        Ok(sanitize_provider_configs_auth_pause(
+            s,
+            s.list_provider_configs()?,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -948,9 +974,18 @@ pub async fn refresh_provider_balance(
             .storage
             .set_cli_auth_paused_reason("antigravity", None);
     }
-    let outcome = collect_provider_balance(&state.storage, &provider_id, state.credentials.as_ref())
+    let outcome = match collect_provider_balance(&state.storage, &provider_id, state.credentials.as_ref())
         .await
-        .map_err(IpcError::from)?;
+    {
+        Ok(out) => out,
+        Err(err) => {
+            let msg = err.to_string();
+            if is_cli_auth_pause_error(&provider_id, &msg) {
+                let _ = app.emit("usage-updated", "cli_auth_paused");
+            }
+            return Err(IpcError::from(err));
+        }
+    };
     if !outcome.from_cache {
         let _ = state.storage.set_provider_sync_status(
             &provider_id,
@@ -1076,6 +1111,75 @@ fn launch_provider_cli_login_blocking(
     }
 
     Ok("已在系统终端打开登录窗口，完成授权后点击同步即可".to_string())
+}
+
+#[tauri::command]
+pub async fn start_antigravity_cli_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CliLoginSessionStatus, IpcError> {
+    let manager = Arc::clone(&state.agy_login_manager);
+    let status = run_blocking(move || manager.start_session().map_err(IpcError::from)).await?;
+    if status.state == CliLoginSessionState::Succeeded {
+        finalize_antigravity_login_success(&app, &state).await;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn submit_antigravity_cli_login_code(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    code: String,
+) -> Result<CliLoginSessionStatus, IpcError> {
+    let manager = Arc::clone(&state.agy_login_manager);
+    let status =
+        run_blocking(move || manager.submit_code(&session_id, &code).map_err(IpcError::from))
+            .await?;
+    if status.state == CliLoginSessionState::Succeeded {
+        finalize_antigravity_login_success(&app, &state).await;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn cancel_antigravity_cli_login(state: State<'_, AppState>) -> Result<(), IpcError> {
+    let manager = Arc::clone(&state.agy_login_manager);
+    run_blocking(move || {
+        manager.cancel();
+        Ok(())
+    })
+    .await
+}
+
+async fn finalize_antigravity_login_success(app: &AppHandle, state: &State<'_, AppState>) {
+    tokvane_collectors::providers::antigravity::reset_agy_probe_backoff();
+    let storage = state.storage.clone();
+    let _ = run_blocking(move || {
+        let _ = storage.reset_auto_subscription_dismissal("antigravity");
+        let _ = storage.set_cli_auth_paused_reason("antigravity", None);
+        let _ = storage.set_provider_sync_status("antigravity", None, None);
+        Ok(())
+    })
+    .await;
+
+    match collect_provider_balance_force(&state.storage, "antigravity", state.credentials.as_ref())
+        .await
+    {
+        Ok(outcome) => {
+            let _ = state.storage.set_provider_sync_status(
+                "antigravity",
+                Some(outcome.snapshot.fetched_at_ms),
+                None,
+            );
+            state.sync_client.notify_local_change();
+        }
+        Err(err) => {
+            tracing::debug!("Post-login Antigravity balance refresh warning: {err}");
+        }
+    }
+    let _ = app.emit("usage-updated", "antigravity_login_succeeded");
 }
 
 #[tauri::command]

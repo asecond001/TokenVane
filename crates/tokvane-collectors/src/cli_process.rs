@@ -42,6 +42,12 @@ impl ChildProcessGuard {
     #[cfg(windows)]
     pub fn attach(child: &std::process::Child) -> Self {
         use std::os::windows::io::AsRawHandle;
+        Self::attach_raw_handle(child.as_raw_handle())
+    }
+
+    /// Attach a raw Windows process `HANDLE` to a kill-on-close Job Object.
+    #[cfg(windows)]
+    pub fn attach_raw_handle(proc_handle: std::os::windows::io::RawHandle) -> Self {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -77,7 +83,6 @@ impl ChildProcessGuard {
             return Self { handle: None };
         }
 
-        let proc_handle = child.as_raw_handle();
         // SAFETY: `job` and `proc_handle` are valid handles for the job object and live child.
         let assign_ok = unsafe { AssignProcessToJobObject(job, proc_handle) };
         if assign_ok == 0 {

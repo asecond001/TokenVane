@@ -1,6 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type EventCallback, listen } from '@tauri-apps/api/event';
+import { AntigravityLoginModal } from './components/AntigravityLoginModal';
+import { CliAuthAlertBar } from './components/CliAuthAlertBar';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import {
@@ -158,12 +160,15 @@ export function App() {
     resolvedTheme,
     themeAccentHex,
     tzOffsetMinutes,
+    antigravityLoginModalOpen,
     setActivePage,
     setProviderFilter,
     setCurrency,
     setUsdToCnyRate,
     setTheme,
     setThemeAccentHex,
+    openAntigravityLoginModal,
+    closeAntigravityLoginModal,
   } = useWorkspaceStore();
 
   const hydratedPrefsRef = useRef(false);
@@ -575,12 +580,24 @@ export function App() {
         <div className="flex flex-1 min-h-0">
           <Sidebar traySummary={traySummary} hasBackdrop={false} />
           <main className="flex-1 h-full overflow-y-auto pl-6 pr-8 py-5 [scrollbar-gutter:stable]">
+            <CliAuthAlertBar
+              providers={bootstrap?.providers ?? []}
+              onReloginAntigravity={openAntigravityLoginModal}
+              onReloginClaude={() => {
+                void ipc.launchProviderCliLogin('claude_code');
+              }}
+            />
             <div key={activePage} className="page-transition-enter min-h-full">
               <Suspense fallback={null}>{renderPage()}</Suspense>
             </div>
           </main>
         </div>
       </div>
+
+      <AntigravityLoginModal
+        open={antigravityLoginModalOpen}
+        onClose={closeAntigravityLoginModal}
+      />
     </div>
   );
 }

@@ -2090,7 +2090,8 @@ fn v14_to_v15_migration_adds_background_cli_quota_poll_and_cli_auth_pause() {
             .as_deref(),
         Some("agy CLI Not signed in")
     );
-    // Regular sync status updates must not clear cli_auth_paused_reason.
+    // Regular sync status updates and config upserts must not clear cli_auth_paused_reason,
+    // and list_provider_configs must surface it cleanly.
     storage
         .set_provider_sync_status(provider_ids::ANTIGRAVITY, Some(12345), None)
         .expect("set sync status");
@@ -2099,6 +2100,28 @@ fn v14_to_v15_migration_adds_background_cli_quota_poll_and_cli_auth_pause() {
             .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
             .expect("retained auth pause")
             .as_deref(),
+        Some("agy CLI Not signed in")
+    );
+    let listed = storage.list_provider_configs().expect("list provider configs");
+    let mut ag_cfg = listed
+        .into_iter()
+        .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+        .expect("antigravity config exists");
+    assert_eq!(
+        ag_cfg.cli_auth_paused_reason.as_deref(),
+        Some("agy CLI Not signed in")
+    );
+    ag_cfg.cli_auth_paused_reason = None;
+    storage
+        .upsert_provider_config(&ag_cfg)
+        .expect("upsert config must preserve cli_auth_paused_reason");
+    let listed_after = storage.list_provider_configs().expect("list after upsert");
+    let ag_after = listed_after
+        .into_iter()
+        .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+        .expect("antigravity after upsert");
+    assert_eq!(
+        ag_after.cli_auth_paused_reason.as_deref(),
         Some("agy CLI Not signed in")
     );
     storage

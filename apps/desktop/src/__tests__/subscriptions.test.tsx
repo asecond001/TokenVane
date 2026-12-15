@@ -95,14 +95,25 @@ describe('Usage page unified account connection, observed rate limits & quota de
     fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
     expect(await screen.findByRole('heading', { name: '添加账户' })).toBeInTheDocument();
 
+    // Antigravity opens the in-app browser + auth-code modal instead of spawning a raw terminal
+    fireEvent.click(screen.getByRole('button', { name: '浏览器登录' }));
+    expect(useWorkspaceStore.getState().antigravityLoginModalOpen).toBe(true);
+    expect(loginSpy).not.toHaveBeenCalled();
+
+    // Re-open drawer and verify Claude Code still launches terminal CLI login
+    useWorkspaceStore.getState().closeAntigravityLoginModal();
+    fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
+    fireEvent.change(await screen.findByLabelText('登录提供商'), {
+      target: { value: 'claude_code' },
+    });
     fireEvent.click(screen.getByRole('button', { name: '启动终端登录' }));
     await waitFor(() => {
-      expect(loginSpy).toHaveBeenCalledWith('antigravity');
+      expect(loginSpy).toHaveBeenCalledWith('claude_code');
     });
 
     fireEvent.click(screen.getByRole('button', { name: '同步账户用量' }));
     await waitFor(() => {
-      expect(refreshSpy).toHaveBeenCalledWith('antigravity');
+      expect(refreshSpy).toHaveBeenCalledWith('claude_code');
     });
   });
 

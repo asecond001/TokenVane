@@ -84,6 +84,7 @@ fn replays_claude_codex_and_antigravity_fixtures_accurately() {
         has_credential: false,
         last_sync_at_ms: None,
         last_error: None,
+        cli_auth_paused_reason: None,
         updated_at_ms: 0,
     };
     let ag_files = discover_files_for_parser(&ag_parser, Some(&ag_cfg));
@@ -359,6 +360,7 @@ fn background_watcher_spawns_from_non_tokio_main_thread_without_panic() {
             has_credential: false,
             last_sync_at_ms: None,
             last_error: None,
+            cli_auth_paused_reason: None,
             updated_at_ms: 0,
         };
         if pid == provider_ids::CLAUDE_CODE {

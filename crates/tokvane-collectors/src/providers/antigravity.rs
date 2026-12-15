@@ -1,7 +1,8 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::DateTime;
@@ -586,7 +587,7 @@ static AGY_BACKOFF: Mutex<AgyProbeBackoff> = Mutex::new(AgyProbeBackoff {
 });
 
 /// Dedicated private working directory for `agy` probes so project-level files cannot affect it.
-fn agy_probe_dir() -> CollectorResult<PathBuf> {
+pub(crate) fn agy_probe_dir() -> CollectorResult<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("TokenVane"))
         .or_else(|| user_home_dir().map(|h| h.join(".tokenvane")))
@@ -595,6 +596,31 @@ fn agy_probe_dir() -> CollectorResult<PathBuf> {
     std::fs::create_dir_all(&dir)
         .map_err(|e| CollectorError::Compliance(format!("创建 agy CLI 探测目录失败: {e}")))?;
     Ok(dir)
+}
+
+/// Detect when `agy` stderr prints an interactive OAuth login prompt (e.g. under `SSH_CONNECTION`),
+/// so non-interactive usage probes can terminate immediately instead of hanging 60s for stdin.
+pub(crate) fn stderr_indicates_interactive_auth_prompt(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    // Never misclassify transport errors hitting Google's OAuth endpoints as interactive prompts.
+    if lower.contains("proxyconnect")
+        || lower.contains("dial tcp")
+        || lower.contains("i/o timeout")
+        || lower.ends_with(": eof")
+        || lower.contains(": eof ")
+        || lower.contains("tls:")
+        || lower.contains("x509:")
+    {
+        return false;
+    }
+    lower.contains("authentication required")
+        || lower.contains("please visit the url to log in")
+        || lower.contains("paste the authorization code")
+        || lower.contains("enter the authorization code")
+        || lower.contains("waiting for authentication")
 }
 
 /// Detect explicit auth or interactive login errors that require manual sign-in rather
@@ -606,6 +632,9 @@ pub(crate) fn is_agy_auth_or_interactive_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("not signed in")
         || lower.contains("not logged in")
+        || lower.contains("not authenticated")
+        || lower.contains("authentication required")
+        || lower.contains("authentication failed")
         || lower.contains("unauthenticated")
         || lower.contains("unauthorized")
         || lower.contains("invalid_grant")
@@ -619,10 +648,15 @@ pub(crate) fn is_agy_auth_or_interactive_error(msg: &str) -> bool {
         || lower.contains("reauthenticate")
         || lower.contains("login required")
         || lower.contains("sign in required")
+        || lower.contains("paste the authorization code")
+        || lower.contains("please visit the url to log in")
+        || lower.contains("agy login")
         || lower.contains("accounts.google.com")
         || msg.contains("完成账号登录")
         || msg.contains("请先在终端运行 agy")
         || msg.contains("待登录")
+        || msg.contains("登录已失效")
+        || msg.contains("重新登录")
 }
 
 /// Backoff applied after `failures` consecutive failed `agy` probes (30 min doubling, 6 h cap).
@@ -787,6 +821,12 @@ fn build_agy_cli_command_with_args(
         // Without this, `agy.exe` spawns `agy.exe --bg-updater` with `DETACHED_PROCESS` every 15 minutes,
         // flashing a Windows Terminal (`OpenConsole.exe` / `WindowsTerminal.exe`) window.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        // `agy.exe` ignores `NO_BROWSER=true` on local Windows and opens a browser tab on auth failure;
+        // setting SSH_* forces it into headless URL+code prompt mode, which `spawn_agy_cli_once` detects
+        // and aborts immediately without opening any browser tab.
+        .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22")
+        .env("SSH_CLIENT", "127.0.0.1 1 22")
+        .env("SSH_TTY", "/dev/null")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -823,6 +863,7 @@ fn spawn_agy_cli_once(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+    let auth_prompt_detected = Arc::new(AtomicBool::new(false));
 
     let (status, stdout_bytes, stderr_bytes) = std::thread::scope(|scope| {
         let stdout_handle = scope.spawn(move || -> Vec<u8> {
@@ -832,16 +873,37 @@ fn spawn_agy_cli_once(
             }
             buf
         });
+        let auth_flag_writer = Arc::clone(&auth_prompt_detected);
         let stderr_handle = scope.spawn(move || -> Vec<u8> {
             let mut buf = Vec::new();
             if let Some(mut reader) = stderr_pipe {
-                let _ = reader.read_to_end(&mut buf);
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&buf);
+                            if stderr_indicates_interactive_auth_prompt(&text) {
+                                auth_flag_writer.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                }
             }
             buf
         });
 
         let deadline = std::time::Instant::now() + AGY_CLI_TIMEOUT;
         let status = loop {
+            if auth_prompt_detected.load(Ordering::Acquire) {
+                job_guard.terminate_tree();
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(CollectorError::Compliance(
+                    "Antigravity CLI 登录已失效，请在应用内重新登录并完成授权".to_string(),
+                ));
+            }
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
                 Ok(None) => {
@@ -1754,7 +1816,16 @@ mod tests {
         assert!(is_agy_auth_or_interactive_error("oauth invalid_grant from accounts.google.com"));
         assert!(is_agy_auth_or_interactive_error("请先在终端运行 agy 完成账号登录以获取配额读数"));
         assert!(is_agy_auth_or_interactive_error(
+            "Antigravity CLI 登录已失效，请在应用内重新登录并完成授权"
+        ));
+        assert!(is_agy_auth_or_interactive_error(
             r#"error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": 401 Unauthorized"#
+        ));
+        assert!(stderr_indicates_interactive_auth_prompt(
+            "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?state=abc\nWaiting for authentication (timeout 60s)...\nOr, paste the authorization code here and press Enter:"
+        ));
+        assert!(!stderr_indicates_interactive_auth_prompt(
+            r#"Get "https://accounts.google.com/o/oauth2/v2/auth": proxyconnect tcp: EOF"#
         ));
         assert!(!is_agy_auth_or_interactive_error(
             r#"Compliance or configuration error: agy CLI /usage 退出失败 (exit code: 1): error: Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF"#
@@ -1854,6 +1925,12 @@ mod tests {
             .collect();
 
         assert!(envs.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), Some("true".to_string()))));
+        assert!(envs.contains(&(
+            "SSH_CONNECTION".to_string(),
+            Some("127.0.0.1 1 127.0.0.1 22".to_string())
+        )));
+        assert!(envs.contains(&("SSH_CLIENT".to_string(), Some("127.0.0.1 1 22".to_string()))));
+        assert!(envs.contains(&("SSH_TTY".to_string(), Some("/dev/null".to_string()))));
         assert!(envs.contains(&("NO_BROWSER".to_string(), Some("true".to_string()))));
         assert!(envs.contains(&("CI".to_string(), Some("true".to_string()))));
         assert!(envs.contains(&("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))));

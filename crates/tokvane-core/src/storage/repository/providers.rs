@@ -8,7 +8,8 @@ impl Storage {
             let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT provider_id, enabled, collection_mode, custom_log_paths_json,
-                       has_credential, last_sync_at_ms, last_error, updated_at_ms
+                       has_credential, last_sync_at_ms, last_error, updated_at_ms,
+                       cli_auth_paused_reason
                 FROM provider_configs
                 ORDER BY provider_id ASC
                 "#,
@@ -17,6 +18,10 @@ impl Storage {
                 let mode_str: String = row.get(2)?;
                 let paths_json: String = row.get(3)?;
                 let paths = serde_json::from_str::<Vec<String>>(&paths_json).unwrap_or_default();
+                let paused_reason = row
+                    .get::<_, Option<String>>(8)?
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 Ok(ProviderConfig {
                     provider_id: row.get(0)?,
                     enabled: row.get::<_, i64>(1)? != 0,
@@ -25,6 +30,7 @@ impl Storage {
                     has_credential: row.get::<_, i64>(4)? != 0,
                     last_sync_at_ms: row.get(5)?,
                     last_error: row.get(6)?,
+                    cli_auth_paused_reason: paused_reason,
                     updated_at_ms: row.get(7)?,
                 })
             })?;

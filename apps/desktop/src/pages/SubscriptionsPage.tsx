@@ -261,7 +261,8 @@ function computeLiveResetSeconds(
 
 export function SubscriptionsPage() {
   const queryClient = useQueryClient();
-  const { currency, usdToCnyRate, tzOffsetMinutes } = useWorkspaceStore();
+  const { currency, usdToCnyRate, tzOffsetMinutes, openAntigravityLoginModal } =
+    useWorkspaceStore();
 
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const [customFeeDraft, setCustomFeeDraft] = useState<{ planId: string; value: string } | null>(
@@ -421,9 +422,11 @@ export function SubscriptionsPage() {
   }, [observedRateLimits, boundQuotaProviders]);
 
   const invalidateUsageQueries = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
     await queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
     await queryClient.invalidateQueries({ queryKey: ['payg_accounts'] });
     await queryClient.invalidateQueries({ queryKey: ['provider_configs'] });
+    await queryClient.invalidateQueries({ queryKey: ['provider-configs'] });
     await queryClient.invalidateQueries({ queryKey: ['provider_balances'] });
     await queryClient.invalidateQueries({ queryKey: ['provider-balances'] });
     await queryClient.invalidateQueries({ queryKey: ['monthly'] });
@@ -504,11 +507,12 @@ export function SubscriptionsPage() {
       setNotice({ kind: 'success', text });
       await invalidateUsageQueries();
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : String(err),
       });
+      await invalidateUsageQueries();
     },
   });
 
@@ -518,8 +522,9 @@ export function SubscriptionsPage() {
       setNotice({ kind: 'success', text: message });
       setAccountFormError(null);
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setAccountFormError(err instanceof Error ? err.message : String(err));
+      await invalidateUsageQueries();
     },
   });
 
@@ -543,8 +548,9 @@ export function SubscriptionsPage() {
       setNotice({ kind: 'success', text });
       await invalidateUsageQueries();
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setAccountFormError(err instanceof Error ? err.message : String(err));
+      await invalidateUsageQueries();
     },
   });
 
@@ -574,8 +580,9 @@ export function SubscriptionsPage() {
       });
       await invalidateUsageQueries();
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setAccountFormError(err instanceof Error ? err.message : String(err));
+      await invalidateUsageQueries();
     },
   });
 
@@ -598,11 +605,12 @@ export function SubscriptionsPage() {
           : `${providerDisplayName(outcome.snapshot.provider_id)} 余额已刷新`,
       });
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : String(err),
       });
+      await invalidateUsageQueries();
     },
   });
 
@@ -1784,19 +1792,38 @@ export function SubscriptionsPage() {
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={launchLoginMutation.isPending}
-                      onClick={() => launchLoginMutation.mutate(accountDraft.provider_id)}
-                      className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer disabled:opacity-50"
-                      style={{
-                        border: '1px solid var(--border-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>启动终端登录</span>
-                    </button>
+                    {accountDraft.provider_id === 'antigravity' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountFormError(null);
+                          setAccountDraft(null);
+                          openAntigravityLoginModal();
+                        }}
+                        className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer"
+                        style={{
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>浏览器登录</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={launchLoginMutation.isPending}
+                        onClick={() => launchLoginMutation.mutate(accountDraft.provider_id)}
+                        className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer disabled:opacity-50"
+                        style={{
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>启动终端登录</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

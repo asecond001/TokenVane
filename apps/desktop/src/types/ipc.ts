@@ -30,6 +30,7 @@ export interface ProviderConfig {
   has_credential: boolean;
   last_sync_at_ms: number | null;
   last_error: string | null;
+  cli_auth_paused_reason?: string | null;
   updated_at_ms: number;
 }
 
@@ -726,4 +727,22 @@ export interface RemoteSubscriptionSnapshot {
   source: string;
   monthly_fee_micro_usd?: number;
   updated_at_ms: number;
+}
+
+export type CliLoginSessionState =
+  | 'idle'
+  | 'starting'
+  | 'awaiting_code'
+  | 'submitting'
+  | 'succeeded'
+  | 'failed';
+
+export interface CliLoginSessionStatus {
+  provider_id: string;
+  session_id: string;
+  state: CliLoginSessionState;
+  auth_url: string | null;
+  expires_at_ms: number | null;
+  message: string | null;
+  error: string | null;
 }

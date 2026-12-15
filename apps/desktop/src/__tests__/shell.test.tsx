@@ -768,4 +768,90 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     const reloadedInput = (await screen.findByLabelText('设备显示名')) as HTMLInputElement;
     expect(reloadedInput.value).toBe('Office-Workstation-X');
   });
+
+  it('shows in-app Antigravity auth failure banner with re-login modal and submits auth code', async () => {
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+    let authPausedReason: string | null = 'Antigravity CLI 登录已失效，请在应用内重新登录并完成授权';
+
+    vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => ({
+      ...baseBootstrap,
+      providers: [
+        {
+          provider_id: 'antigravity',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 60_000,
+          last_error: null,
+          cli_auth_paused_reason: authPausedReason,
+          updated_at_ms: now,
+        },
+      ],
+    }));
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+
+    const startLoginSpy = vi.spyOn(ipc, 'startAntigravityCliLogin').mockResolvedValue({
+      provider_id: 'antigravity',
+      session_id: 'agy-session-42',
+      state: 'awaiting_code',
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=xyz',
+      expires_at_ms: now + 55_000,
+      message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+      error: null,
+    });
+    const submitCodeSpy = vi
+      .spyOn(ipc, 'submitAntigravityCliLoginCode')
+      .mockImplementation(async () => {
+        authPausedReason = null;
+        return {
+          provider_id: 'antigravity',
+          session_id: 'agy-session-42',
+          state: 'succeeded',
+          auth_url: null,
+          expires_at_ms: null,
+          message: 'Antigravity 登录成功',
+          error: null,
+        };
+      });
+    const cancelSpy = vi.spyOn(ipc, 'cancelAntigravityCliLogin').mockResolvedValue(undefined);
+
+    renderWithQuery(<App />);
+
+    expect(
+      await screen.findByText('Antigravity 登录已失效，配额同步已暂停')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新登录' }));
+    await waitFor(() => {
+      expect(startLoginSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Antigravity 重新登录' });
+    const codeInput = within(dialog).getByLabelText('授权码') as HTMLInputElement;
+    fireEvent.change(codeInput, { target: { value: '4/0A-sample-auth-code' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交授权码' }));
+
+    await waitFor(() => {
+      expect(submitCodeSpy).toHaveBeenCalledWith('agy-session-42', '4/0A-sample-auth-code');
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Antigravity 登录已失效，配额同步已暂停')
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Antigravity 重新登录' })).not.toBeInTheDocument();
+    });
+
+    // Re-opening and cancelling must invoke cancelAntigravityCliLogin
+    useWorkspaceStore.getState().openAntigravityLoginModal();
+    const reopened = await screen.findByRole('dialog', { name: 'Antigravity 重新登录' });
+    fireEvent.click(within(reopened).getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

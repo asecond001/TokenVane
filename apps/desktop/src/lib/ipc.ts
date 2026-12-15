@@ -6,6 +6,7 @@ import type {
   BalanceRefreshOutcome,
   BootstrapState,
   CatalogSyncResult,
+  CliLoginSessionStatus,
   CloudSyncProvisionInput,
   CloudSyncProvisionResult,
   CloudSyncProvisionStep,
@@ -300,6 +301,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: now - 15_000,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -310,6 +312,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: now - 20_000,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -320,6 +323,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: now - 10_000,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -330,6 +334,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: null,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -340,6 +345,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: null,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -350,6 +356,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: null,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -360,6 +367,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: null,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
           {
@@ -370,6 +378,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
             has_credential: false,
             last_sync_at_ms: null,
             last_error: null,
+            cli_auth_paused_reason: null,
             updated_at_ms: now,
           },
         ],
@@ -510,6 +519,32 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
     }
     case 'launch_provider_cli_login':
       return '已在系统终端打开登录窗口' as T;
+    case 'start_antigravity_cli_login': {
+      const status: CliLoginSessionStatus = {
+        provider_id: 'antigravity',
+        session_id: 'preview-agy-login-session',
+        state: 'awaiting_code',
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?preview=1',
+        expires_at_ms: now + 60_000,
+        message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+        error: null,
+      };
+      return status as T;
+    }
+    case 'submit_antigravity_cli_login_code': {
+      const status: CliLoginSessionStatus = {
+        provider_id: 'antigravity',
+        session_id: (args?.sessionId as string | undefined) ?? 'preview-agy-login-session',
+        state: 'succeeded',
+        auth_url: null,
+        expires_at_ms: null,
+        message: 'Antigravity 登录成功',
+        error: null,
+      };
+      return status as T;
+    }
+    case 'cancel_antigravity_cli_login':
+      return undefined as T;
     case 'get_subscription_templates':
       return previewSubscriptionTemplates() as T;
     case 'get_speed_latency':
@@ -993,6 +1028,17 @@ export const ipc = {
 
   launchProviderCliLogin: (providerId: string): Promise<string> =>
     callIpc('launch_provider_cli_login', { providerId }),
+
+  startAntigravityCliLogin: (): Promise<CliLoginSessionStatus> =>
+    callIpc('start_antigravity_cli_login'),
+
+  submitAntigravityCliLoginCode: (
+    sessionId: string,
+    code: string
+  ): Promise<CliLoginSessionStatus> =>
+    callIpc('submit_antigravity_cli_login_code', { sessionId, code }),
+
+  cancelAntigravityCliLogin: (): Promise<void> => callIpc('cancel_antigravity_cli_login'),
 
   getPaygAccounts: (tzOffsetMinutes?: number): Promise<PaygAccountStatus[]> =>
     callIpc('get_payg_accounts', {

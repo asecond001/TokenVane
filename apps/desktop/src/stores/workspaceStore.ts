@@ -388,6 +388,7 @@ interface WorkspaceState {
   resolvedTheme: ResolvedTheme;
   themeAccentHex: string;
   tzOffsetMinutes: number;
+  antigravityLoginModalOpen: boolean;
 
   setActivePage: (page: NavPage) => void;
   setTimePreset: (preset: TimePreset) => void;
@@ -399,6 +400,8 @@ interface WorkspaceState {
   setUsdToCnyRate: (rate: string) => void;
   setTheme: (theme: ThemeMode) => void;
   setThemeAccentHex: (hex: string) => void;
+  openAntigravityLoginModal: () => void;
+  closeAntigravityLoginModal: () => void;
   getFilter: () => AnalyticsFilter;
 }
 
@@ -430,6 +433,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   resolvedTheme: initialResolvedTheme,
   themeAccentHex: loadStoredThemeAccentHex(),
   tzOffsetMinutes: new Date().getTimezoneOffset() * -1,
+  antigravityLoginModalOpen: false,
 
   setActivePage: (activePage) => set({ activePage }),
   setTimePreset: (timePreset) => set({ timePreset }),
@@ -460,6 +464,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     applyThemeAccentToDocument(normalized, get().resolvedTheme);
     set({ themeAccentHex: normalized });
   },
+  openAntigravityLoginModal: () => set({ antigravityLoginModalOpen: true }),
+  closeAntigravityLoginModal: () => set({ antigravityLoginModalOpen: false }),
 
   getFilter: () => {
     const state = get();

@@ -8,6 +8,7 @@ import {
   FlaskConical,
   FolderPlus,
   KeyRound,
+  LogIn,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -154,6 +155,7 @@ export function DataSourcesPage() {
   >({});
   const [otlpPortDraft, setOtlpPortDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const openAntigravityLoginModal = useWorkspaceStore((s) => s.openAntigravityLoginModal);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
   const clearErrorMsg = useCallback(() => setErrorMsg(null), []);
@@ -285,8 +287,9 @@ export function DataSourcesPage() {
       );
       await invalidateAllSources();
     },
-    onError: (err: unknown) => {
+    onError: async (err: unknown) => {
       setErrorMsg(err instanceof Error ? err.message : '刷新官方余额接口失败');
+      await invalidateAllSources();
     },
   });
 
@@ -899,20 +902,48 @@ export function DataSourcesPage() {
                           ? '后台静默轮询'
                           : '手动按需刷新'}
                       </span>
+                      {cfg.cli_auth_paused_reason && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                          style={{
+                            backgroundColor: 'var(--bg-hover)',
+                            border: '1px solid var(--accent-rose)',
+                            color: 'var(--accent-rose)',
+                          }}
+                        >
+                          登录已失效
+                        </span>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
-                      disabled={refreshBalanceMutation.isPending}
-                      className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--accent-primary)',
-                        color: 'var(--accent-primary-fg)',
-                      }}
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>刷新 CLI 配额</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {cfg.provider_id === 'antigravity' && cfg.cli_auth_paused_reason && (
+                        <button
+                          type="button"
+                          onClick={openAntigravityLoginModal}
+                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
+                          style={{
+                            border: '1px solid var(--accent-rose)',
+                            color: 'var(--accent-rose)',
+                          }}
+                        >
+                          <LogIn className="w-3 h-3" />
+                          <span>重新登录</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
+                        disabled={refreshBalanceMutation.isPending}
+                        className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--accent-primary)',
+                          color: 'var(--accent-primary-fg)',
+                        }}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>刷新 CLI 配额</span>
+                      </button>
+                    </div>
 
                     {balanceSnap && (
                       <div

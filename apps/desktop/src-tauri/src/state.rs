@@ -9,8 +9,8 @@ use tokvane_collectors::quota_refresh::{
     activity_refresh_kind, ActivityRefreshThrottle, QuotaRefreshKind,
 };
 use tokvane_collectors::{
-    start_loopback_otlp_server, sync_catalog_and_rate, CollectorCoordinator, CredentialManager,
-    OsKeyringStore, OtlpServerHandle, SyncClientHandle,
+    start_loopback_otlp_server, sync_catalog_and_rate, AgyLoginSessionManager,
+    CollectorCoordinator, CredentialManager, OsKeyringStore, OtlpServerHandle, SyncClientHandle,
 };
 use tokvane_core::domain::{provider_ids, CatalogSyncResult, ProviderConfig};
 use tokvane_core::{CoreResult, Storage};
@@ -63,6 +63,7 @@ pub struct AppState {
     pub watcher_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub catalog_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub sync_client: SyncClientHandle,
+    pub agy_login_manager: Arc<AgyLoginSessionManager>,
 }
 
 impl AppState {
@@ -84,6 +85,7 @@ impl AppState {
             watcher_shutdown_tx: Mutex::new(None),
             catalog_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_client,
+            agy_login_manager: Arc::new(AgyLoginSessionManager::new()),
         })
     }
 
@@ -298,6 +300,7 @@ impl AppState {
     }
 
     pub fn shutdown_background_services(&self) {
+        self.agy_login_manager.cancel();
         self.sync_client.shutdown();
         if let Ok(mut guard) = self.watcher_shutdown_tx.lock() {
             if let Some(tx) = guard.take() {
@@ -382,7 +385,11 @@ async fn poll_configured_provider_apis(
                 }
             }
             Err(err) => {
-                tracing::debug!("Background API poll warning for {}: {err}", cfg.provider_id);
+                let msg = err.to_string();
+                tracing::debug!("Background API poll warning for {}: {msg}", cfg.provider_id);
+                if tokvane_collectors::is_cli_auth_pause_error(&cfg.provider_id, &msg) {
+                    let _ = app.emit("usage-updated", "cli_auth_paused");
+                }
             }
         }
         if let Ok(mut guard) = throttle.lock() {
@@ -564,7 +571,11 @@ async fn run_activity_quota_refresher(
                     }
                 }
                 Err(err) => {
-                    tracing::debug!("Activity quota refresh warning for {provider_id}: {err}");
+                    let msg = err.to_string();
+                    tracing::debug!("Activity quota refresh warning for {provider_id}: {msg}");
+                    if tokvane_collectors::is_cli_auth_pause_error(&provider_id, &msg) {
+                        let _ = app.emit("usage-updated", "cli_auth_paused");
+                    }
                 }
             }
             if let Ok(mut guard) = throttle.lock() {
@@ -650,6 +661,7 @@ mod tests {
             has_credential,
             last_sync_at_ms: None,
             last_error: None,
+            cli_auth_paused_reason: None,
             updated_at_ms: 0,
         }
     }

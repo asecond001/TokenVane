@@ -815,4 +815,32 @@ describe('v0.3.0 Analytics Differentiation, Sync Pairing QR, TZ & UX Fixes', () 
     ) as EChartMockOption;
     expect(latOpt.series?.map((s) => s.name)).toEqual(['平均首字延迟', '平均总耗时']);
   });
+
+  it('shows Antigravity re-login button in DataSourcesPage when cli_auth_paused_reason is active', async () => {
+    const now = Date.now();
+    vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([
+      {
+        provider_id: 'antigravity',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 30_000,
+        last_error: 'Antigravity CLI 登录已失效',
+        cli_auth_paused_reason: 'Antigravity CLI 登录已失效，请在应用内重新登录并完成授权',
+        updated_at_ms: now,
+      },
+    ]);
+    vi.spyOn(ipc, 'getIngestionCursors').mockResolvedValue([]);
+    vi.spyOn(ipc, 'listCustomProviderRules').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getProviderBalances').mockResolvedValue([]);
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
+
+    renderWithQuery(<DataSourcesPage />);
+
+    expect(await screen.findByText('登录已失效')).toBeInTheDocument();
+    const reloginBtn = screen.getByRole('button', { name: '重新登录' });
+    fireEvent.click(reloginBtn);
+    expect(useWorkspaceStore.getState().antigravityLoginModalOpen).toBe(true);
+  });
 });

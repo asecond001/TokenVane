@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub mod antigravity_login;
 pub mod claude_cli;
 pub mod claude_code;
 pub mod codex;

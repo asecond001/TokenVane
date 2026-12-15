@@ -117,6 +117,8 @@ pub struct ProviderConfig {
     pub has_credential: bool,
     pub last_sync_at_ms: Option<i64>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub cli_auth_paused_reason: Option<String>,
     pub updated_at_ms: i64,
 }
 
