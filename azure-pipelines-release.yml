@@ -68,7 +68,7 @@ stages:
             inputs:
               key: 'apple-wheelhouse-v1 | "$(Agent.OS)" | ci/apple-tools-requirements.txt'
               path: $(WHEELHOUSE_DIR)
-          - bash: bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)"
+          - bash: bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)" --skip-rust-targets
             displayName: Setup Xcode 26.3, XcodeGen 2.44.1 & verified Apple wheelhouse
           - task: PublishPipelineArtifact@1
             displayName: Publish verified Apple tools wheelhouse artifact
@@ -144,8 +144,19 @@ stages:
               restoreKeys: |
                 cargo-registry-v2 | "$(Agent.OS)"
               path: $(CARGO_HOME)/registry
-          - bash: bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)"
-            displayName: Setup toolchain & install offline wheelhouse
+          - bash: |
+              set -euo pipefail
+              HOST_SIM_TARGET=$([[ "$(uname -m)" == "arm64" ]] && echo "aarch64-apple-ios-sim" || echo "x86_64-apple-ios")
+              bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)" --rust-targets "$HOST_SIM_TARGET"
+            displayName: Setup toolchain, host sim target & offline wheelhouse
+          - task: Cache@2
+            displayName: Cache Rust target directory (native)
+            inputs:
+              key: 'rust-ios-target-v1 | "native" | "$(Agent.OS)" | Cargo.lock'
+              restoreKeys: |
+                rust-ios-target-v1 | "native" | "$(Agent.OS)"
+              path: $(Build.SourcesDirectory)/target
+            continueOnError: true
           - bash: |
               set -euo pipefail
               export PATH="$(pwd)/.tools/apple-venv/bin:$PATH"
@@ -154,7 +165,7 @@ stages:
           - task: Cache@2
             displayName: Cache native simulator XCFramework
             inputs:
-              key: 'rust-ios-xcf-v1 | "native" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
+              key: 'rust-ios-xcf-v2 | "native" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
               path: $(XCFRAMEWORK_CACHE_DIR)
             continueOnError: true
           - bash: |
@@ -237,14 +248,22 @@ stages:
                 cargo-registry-v2 | "$(Agent.OS)"
               path: $(CARGO_HOME)/registry
           - task: Cache@2
-            displayName: Cache release device+sim XCFramework
+            displayName: Cache Rust target directory (release)
             inputs:
-              key: 'rust-ios-xcf-v1 | "release" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
+              key: 'rust-ios-target-v1 | "release" | "$(Agent.OS)" | Cargo.lock'
+              restoreKeys: |
+                rust-ios-target-v1 | "release" | "$(Agent.OS)"
+              path: $(Build.SourcesDirectory)/target
+            continueOnError: true
+          - task: Cache@2
+            displayName: Cache release device XCFramework
+            inputs:
+              key: 'rust-ios-xcf-v2 | "release" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
               path: $(XCFRAMEWORK_CACHE_DIR)
             continueOnError: true
           - bash: |
               set -euo pipefail
-              bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)"
+              bash scripts/ios/azure-setup.sh --with-apple-tools --wheelhouse-dir "$(WHEELHOUSE_DIR)" --rust-targets "aarch64-apple-ios"
               if [[ ! -d "apps/ios/CoreFFI/Artifacts/TokenVaneCoreFFI.xcframework" ]]; then
                 bash scripts/ios/build-xcframework.sh --mode release
               else

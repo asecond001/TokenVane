@@ -2240,3 +2240,177 @@ async fn antigravity_cli_quota_refresh_persists_pools_and_honors_cooldown() {
     );
 }
 
+#[test]
+fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_paths() {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use tokvane_collectors::providers::{FileParseContext, ParsedLineResult, ProviderLogParser};
+
+    struct ScopedAntigravityParser {
+        roots: Vec<PathBuf>,
+        inner: AntigravityParser,
+    }
+
+    impl ProviderLogParser for ScopedAntigravityParser {
+        fn provider_id(&self) -> &str {
+            self.inner.provider_id()
+        }
+        fn default_roots(&self) -> Vec<PathBuf> {
+            self.roots.clone()
+        }
+        fn matches_file(&self, path: &Path) -> bool {
+            self.inner.matches_file(path)
+        }
+        fn should_descend_dir(&self, dir: &Path) -> bool {
+            self.inner.should_descend_dir(dir)
+        }
+        fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext {
+            self.inner.init_context(path, device_id)
+        }
+        fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
+            self.inner.parse_line(line, ctx)
+        }
+        fn finalize_batch(
+            &self,
+            events: Vec<tokvane_core::domain::NormalizedUsageEvent>,
+        ) -> Vec<tokvane_core::domain::NormalizedUsageEvent> {
+            self.inner.finalize_batch(events)
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ide_brain = tmp.path().join(".gemini").join("antigravity").join("brain");
+    let cli_brain = tmp
+        .path()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain");
+
+    let ide_transcript = ide_brain
+        .join("ide-conv-1")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let cli_transcript = cli_brain
+        .join("lody-cli-conv-1")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let cli_bg_transcript = cli_brain
+        .join("lody-title-conv-2")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let cli_task_log = cli_brain
+        .join("lody-cli-conv-1")
+        .join(".system_generated")
+        .join("tasks")
+        .join("task-1.log");
+
+    for p in [&ide_transcript, &cli_transcript, &cli_bg_transcript, &cli_task_log] {
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    }
+
+    let now = chrono::Utc::now();
+    let now_ms = now.timestamp_millis();
+    let now_rfc3339 = now.to_rfc3339();
+    std::fs::write(
+        &ide_transcript,
+        format!(
+            concat!(
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>IDE session</USER_REQUEST>\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":5000,\"cache_read_tokens\":1000,\"output_tokens\":200}}\n"
+            ),
+            ts = now_rfc3339
+        ),
+    )
+    .expect("write ide transcript");
+
+    std::fs::write(
+        &cli_transcript,
+        format!(
+            concat!(
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>Lody CLI task\\n\\nUse the available Lody MCP tools when relevant.</USER_REQUEST>\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-pro-orchestrator-neon\",\"input_tokens\":12000,\"cache_read_tokens\":3000,\"output_tokens\":450}}\n"
+            ),
+            ts = now_rfc3339
+        ),
+    )
+    .expect("write cli transcript");
+
+    std::fs::write(
+        &cli_bg_transcript,
+        format!(
+            concat!(
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>/plan You generate titles for coding sessions.</USER_REQUEST>\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":8000,\"cache_read_tokens\":0,\"output_tokens\":100}}\n"
+            ),
+            ts = now_rfc3339
+        ),
+    )
+    .expect("write bg transcript");
+    std::fs::write(&cli_task_log, "irrelevant task output\n").expect("write task log");
+
+    let storage = Storage::open_in_memory().expect("storage");
+    let coordinator = CollectorCoordinator::with_parsers(
+        storage.clone(),
+        vec![Arc::new(ScopedAntigravityParser {
+            roots: vec![ide_brain, cli_brain],
+            inner: AntigravityParser::new(),
+        })],
+    );
+
+    let report = coordinator.scan_now().expect("initial scan");
+    assert_eq!(report.files_scanned, 3);
+    assert_eq!(report.events_inserted, 3);
+    assert_eq!(report.active_providers, vec![provider_ids::ANTIGRAVITY.to_string()]);
+
+    let filter = AnalyticsFilter {
+        start_ms: now_ms - 86_400_000,
+        end_ms: now_ms + 60_000,
+        provider_id: Some(provider_ids::ANTIGRAVITY.to_string()),
+        device_id: None,
+        tz_offset_minutes: 0,
+        all_time: false,
+    };
+
+    let overview = storage.query_overview(&filter, now_ms).expect("overview");
+    // All 3 sessions contribute tokens: (5000+1000+200) + (12000+3000+450) + (8000+100) = 29750
+    assert_eq!(overview.total_tokens, 29_750);
+    // Background title-generator session is hidden from active_sessions, while IDE + Lody CLI remain
+    assert_eq!(overview.active_sessions.len(), 2);
+    let active_titles: Vec<Option<&str>> = overview
+        .active_sessions
+        .iter()
+        .map(|s| s.session_title.as_deref())
+        .collect();
+    assert!(active_titles.contains(&Some("IDE session")));
+    assert!(active_titles.contains(&Some("Lody CLI task")));
+    assert!(!active_titles.contains(&Some("Session title generator")));
+
+    // Append another turn to the agy CLI transcript and verify incremental dirty-path scan picks it up
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&cli_transcript)
+        .expect("open append");
+    writeln!(
+        f,
+        "{{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-pro-orchestrator-neon\",\"input_tokens\":2000,\"cache_read_tokens\":5000,\"output_tokens\":300}}",
+        ts = now_rfc3339
+    )
+    .expect("append cli step");
+    drop(f);
+
+    let dirty_report = coordinator
+        .scan_dirty_paths(&[cli_transcript])
+        .expect("dirty scan");
+    assert_eq!(dirty_report.events_inserted, 1);
+
+    let overview_after = storage
+        .query_overview(&filter, now_ms)
+        .expect("overview after dirty scan");
+    assert_eq!(overview_after.total_tokens, 29_750 + 7_300);
+}
+
+

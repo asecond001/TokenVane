@@ -41,7 +41,7 @@ import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 const DEFAULT_PATH_HINTS: Record<string, string> = {
   claude_code: '~/.claude/projects/ 与 ~/.claude/stats-cache.json',
   codex: '~/.codex/sessions/**/rollout-*.jsonl',
-  antigravity: '%APPDATA% / ~/.gemini/antigravity/brain/*/transcript.jsonl',
+  antigravity: '~/.gemini/antigravity/brain/ 与 ~/.gemini/antigravity-cli/brain/',
   kimi_code: '~/.kimi/',
   workbuddy: '~/.workbuddy/ 或 %APPDATA%/Workbuddy/',
   deepseek_harness: '~/.dsh/ 或 ~/.deepseek-harness/',

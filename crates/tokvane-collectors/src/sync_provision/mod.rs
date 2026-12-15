@@ -135,7 +135,7 @@ pub struct ReqwestCfApiTransport {
 
 impl ReqwestCfApiTransport {
     pub fn new() -> CollectorResult<Self> {
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45))
             .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))

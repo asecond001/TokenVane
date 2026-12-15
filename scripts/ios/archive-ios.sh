@@ -140,7 +140,8 @@ echo "[archive-ios] Applying manual profiles & archiving inside ephemeral keycha
       CODE_SIGN_IDENTITY="Apple Distribution" \
       TT_APP_PROFILE="$2" TT_WIDGETS_PROFILE="$3" \
       CURRENT_PROJECT_VERSION="$6" \
-      MARKETING_VERSION="$7"
+      MARKETING_VERSION="$7" \
+      COMPILER_INDEX_STORE_ENABLE=NO
     xcodebuild -exportArchive \
       -archivePath "$4" \
       -exportPath "$8" \

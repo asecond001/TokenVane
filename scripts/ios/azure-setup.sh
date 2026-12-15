@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLCHAIN_JSON="$ROOT_DIR/ci/ios-toolchain.json"
 WITH_APPLE_TOOLS=0
 WHEELHOUSE_DIR="${WHEELHOUSE_DIR:-$ROOT_DIR/artifacts/ios/wheelhouse}"
+SKIP_RUST_TARGETS=0
+RUST_TARGETS_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,6 +16,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --wheelhouse-dir)
       WHEELHOUSE_DIR="$2"
+      shift 2
+      ;;
+    --skip-rust-targets)
+      SKIP_RUST_TARGETS=1
+      shift
+      ;;
+    --rust-targets)
+      RUST_TARGETS_OVERRIDE="$2"
       shift 2
       ;;
     *)
@@ -80,7 +90,14 @@ if [[ "$XCODEGEN_OK" -eq 0 ]]; then
 fi
 xcodegen version
 
-rustup target add "$RUST_TARGET_DEVICE" "$RUST_TARGET_SIM_INTEL" "$RUST_TARGET_SIM_ARM64"
+if [[ "$SKIP_RUST_TARGETS" -eq 0 ]]; then
+  if [[ -n "$RUST_TARGETS_OVERRIDE" ]]; then
+    # Intentional word-splitting so callers can pass space-separated target triples.
+    rustup target add $RUST_TARGETS_OVERRIDE
+  else
+    rustup target add "$RUST_TARGET_DEVICE" "$RUST_TARGET_SIM_INTEL" "$RUST_TARGET_SIM_ARM64"
+  fi
+fi
 cargo --version
 
 if [[ "$WITH_APPLE_TOOLS" -eq 1 ]]; then

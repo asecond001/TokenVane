@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 license = "MIT"
 
@@ -25,13 +25,14 @@ hex = "0.4"
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.2"
 notify = "7"
 keyring = { version = "3", features = ["windows-native"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 walkdir = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -44,9 +45,46 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
-uniffi = { version = "0.28", features = ["cli"] }
+uniffi = "0.28"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+# Keep PBKDF2-HMAC-SHA256 (210k iterations) & AES-GCM fast in dev/test runs.
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 opt-level = 3
+
+# Fast local release smoke profile (no LTO, incremental enabled).
+[profile.release-fast]
+inherits = "release"
+lto = false
+incremental = true
+
+# Fast iOS Simulator XCFramework profile (parallel CGUs, no LTO).
+[profile.ios-sim]
+inherits = "release"
+opt-level = 1
+lto = false
+debug = 0

@@ -33,7 +33,7 @@ jobs:
       - bash: |
           set -euo pipefail
           node scripts/ios/local-check.mjs --skip-rust
-          bash scripts/ios/azure-setup.sh
+          bash scripts/ios/azure-setup.sh --skip-rust-targets
           mkdir -p artifacts/ios
           python3 - <<'PY' > artifacts/ios/preflight-diagnostics.json
           import json, subprocess
@@ -86,12 +86,23 @@ jobs:
             python3 -m pip install cryptography==50.0.1
           node scripts/ios/local-check.mjs --online --require-python
         displayName: Run Rust core/FFI, UniFFI & signing script unit tests
-      - bash: bash scripts/ios/azure-setup.sh
-        displayName: Pin Xcode 26.3, XcodeGen 2.44.1 & iOS Rust targets
+      - bash: |
+          set -euo pipefail
+          HOST_SIM_TARGET=$([[ "$(uname -m)" == "arm64" ]] && echo "aarch64-apple-ios-sim" || echo "x86_64-apple-ios")
+          bash scripts/ios/azure-setup.sh --rust-targets "$HOST_SIM_TARGET"
+        displayName: Pin Xcode 26.3, XcodeGen 2.44.1 & host simulator Rust target
+      - task: Cache@2
+        displayName: Cache Rust target directory
+        inputs:
+          key: 'rust-ios-target-v1 | "native" | "$(Agent.OS)" | Cargo.lock'
+          restoreKeys: |
+            rust-ios-target-v1 | "native" | "$(Agent.OS)"
+          path: $(Build.SourcesDirectory)/target
+        continueOnError: true
       - task: Cache@2
         displayName: Cache native simulator XCFramework
         inputs:
-          key: 'rust-ios-xcf-v1 | "native" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
+          key: 'rust-ios-xcf-v2 | "native" | "$(Agent.OS)" | Cargo.lock | crates/tokvane-core/** | crates/tokvane-ffi/** | scripts/ios/build-xcframework.sh'
           path: $(XCFRAMEWORK_CACHE_DIR)
         continueOnError: true
       - bash: |

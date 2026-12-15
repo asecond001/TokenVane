@@ -79,12 +79,12 @@ pub struct ReqwestSyncTransport {
 
 impl ReqwestSyncTransport {
     pub fn new() -> CollectorResult<Self> {
-        let http_client = reqwest::Client::builder()
+        let http_client = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(25))
             .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let sse_client = reqwest::Client::builder()
+        let sse_client = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("TokenVane-SSE/", env!("CARGO_PKG_VERSION")))
             .build()?;

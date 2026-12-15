@@ -72,7 +72,7 @@ pub struct ReqwestTextFetcher {
 
 impl ReqwestTextFetcher {
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
             .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))

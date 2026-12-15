@@ -7,11 +7,18 @@ description = "UniFFI Swift and mobile cross-language bindings for tokvane-core"
 
 [lib]
 name = "tokvane_ffi"
-crate-type = ["lib", "staticlib", "cdylib"]
+doctest = false
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
 
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+test = false
+doctest = false
 
 [dependencies]
 tokvane-core = { path = "../tokvane-core" }

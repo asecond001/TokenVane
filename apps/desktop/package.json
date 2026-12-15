@@ -1,11 +1,12 @@
 {
   "name": "desktop",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:vite": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri"

@@ -38,7 +38,7 @@ jobs:
         run: node scripts/bump-version.mjs --check
       - run: pnpm --filter desktop typecheck
       - run: pnpm --filter desktop test
-      - run: pnpm --filter desktop build
+      - run: pnpm --filter desktop build:vite
 
   sync-worker:
     name: Sync Worker
@@ -55,7 +55,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter sync-worker typecheck
       - run: pnpm --filter sync-worker test
-      - run: pnpm --filter sync-worker build
+      - run: pnpm --filter sync-worker build:bundle
       # The desktop app embeds bundle/*.js via include_str! for one-click
       # provisioning; fail if src/ changed without rebuilding the bundle.
       - name: Verify committed Worker bundle is up to date
@@ -66,9 +66,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+          } catch {
+            Write-Warning "Skipping Defender exclusion: $_"
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-v1-${{ runner.os }}-
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-ci-v2
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings

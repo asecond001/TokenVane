@@ -94,7 +94,7 @@ pub struct ReqwestAuthFetcher {
 
 impl ReqwestAuthFetcher {
     pub fn new() -> CollectorResult<Self> {
-        let client = Client::builder()
+        let client = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(12))
             .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
@@ -184,7 +184,7 @@ pub async fn reconcile_official_usage_api(
         .get_api_key(provider_id)?
         .ok_or_else(|| CollectorError::Credential(format!("No API key configured for {provider_id}")))?;
 
-    let client = Client::builder()
+    let client = crate::http_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
 

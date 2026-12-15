@@ -40,3 +40,21 @@ pub use sync_provision::{
     ProvisionStep, ProvisionedWorkerArtifacts, WranglerCliRunner, WranglerCmdOutput,
 };
 pub use watcher::{CollectorCoordinator, ScanReport};
+
+/// Construct a `reqwest::ClientBuilder` after ensuring the `rustls` ring `CryptoProvider`
+/// is installed as process default (required by `reqwest` 0.13 `rustls-no-provider`).
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    reqwest::Client::builder()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn http_client_builder_installs_rustls_provider_without_panic() {
+        let client = super::http_client_builder().build();
+        assert!(client.is_ok(), "reqwest client should build with ring provider");
+    }
+}

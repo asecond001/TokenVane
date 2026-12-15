@@ -18,8 +18,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$MODE" != "native" && "$MODE" != "release" ]]; then
-  echo "Invalid --mode: $MODE (expected native or release)" >&2
+if [[ "$MODE" != "native" && "$MODE" != "release" && "$MODE" != "universal" ]]; then
+  echo "Invalid --mode: $MODE (expected native, release, or universal)" >&2
   exit 1
 fi
 
@@ -44,8 +44,9 @@ SWIFT_SOURCES_OUT="$ROOT_DIR/apps/ios/CoreFFI/Sources/TokenVaneCore"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "[build-xcframework] Building host tokvane-ffi library and uniffi-bindgen..."
-cargo build --locked -p tokvane-ffi --lib --bin uniffi-bindgen
+echo "[build-xcframework] Building host tokvane-ffi cdylib and uniffi-bindgen..."
+cargo rustc --locked -p tokvane-ffi --lib --crate-type cdylib
+cargo build --locked -p tokvane-ffi --bin uniffi-bindgen --features bindgen-cli
 
 HOST_LIB=""
 for candidate in \
@@ -76,29 +77,47 @@ mkdir -p "$HEADERS_DIR"
 cp "$BINDGEN_OUT/TokenVaneCoreFFI.h" "$HEADERS_DIR/TokenVaneCoreFFI.h"
 cp "$BINDGEN_OUT/TokenVaneCoreFFI.modulemap" "$HEADERS_DIR/module.modulemap"
 
-echo "[build-xcframework] Building iOS Simulator static libraries ($TARGET_SIM_INTEL, $TARGET_SIM_ARM64)..."
-SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  cargo build --locked --lib -p tokvane-ffi --target "$TARGET_SIM_INTEL" --release
-SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  cargo build --locked --lib -p tokvane-ffi --target "$TARGET_SIM_ARM64" --release
+XC_ARGS=()
 
-SIM_FAT_LIB="$TMP_DIR/sim-fat/libtokvane_ffi.a"
-mkdir -p "$(dirname "$SIM_FAT_LIB")"
-lipo -create \
-  "$ROOT_DIR/target/$TARGET_SIM_INTEL/release/libtokvane_ffi.a" \
-  "$ROOT_DIR/target/$TARGET_SIM_ARM64/release/libtokvane_ffi.a" \
-  -output "$SIM_FAT_LIB"
-
-XC_ARGS=(
-  -library "$SIM_FAT_LIB"
-  -headers "$HEADERS_DIR"
-)
-
-if [[ "$MODE" == "release" ]]; then
-  echo "[build-xcframework] Building iOS Device static library ($TARGET_DEVICE)..."
-  SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
-    cargo build --locked --lib -p tokvane-ffi --target "$TARGET_DEVICE" --release
+if [[ "$MODE" == "native" ]]; then
+  HOST_ARCH="$(uname -m)"
+  if [[ "$HOST_ARCH" == "arm64" ]]; then
+    HOST_SIM_TARGET="$TARGET_SIM_ARM64"
+  else
+    HOST_SIM_TARGET="$TARGET_SIM_INTEL"
+  fi
+  echo "[build-xcframework] Building single-arch iOS Simulator static library ($HOST_SIM_TARGET, profile=ios-sim)..."
+  SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+    cargo rustc --locked --lib -p tokvane-ffi --crate-type staticlib --target "$HOST_SIM_TARGET" --profile ios-sim
   XC_ARGS+=(
+    -library "$ROOT_DIR/target/$HOST_SIM_TARGET/ios-sim/libtokvane_ffi.a"
+    -headers "$HEADERS_DIR"
+  )
+elif [[ "$MODE" == "release" ]]; then
+  echo "[build-xcframework] Building iOS Device static library ($TARGET_DEVICE, profile=release)..."
+  SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
+    cargo rustc --locked --lib -p tokvane-ffi --crate-type staticlib --target "$TARGET_DEVICE" --release
+  XC_ARGS+=(
+    -library "$ROOT_DIR/target/$TARGET_DEVICE/release/libtokvane_ffi.a"
+    -headers "$HEADERS_DIR"
+  )
+else
+  echo "[build-xcframework] Building universal Simulator ($TARGET_SIM_INTEL, $TARGET_SIM_ARM64) + Device ($TARGET_DEVICE)..."
+  SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+    cargo rustc --locked --lib -p tokvane-ffi --crate-type staticlib --target "$TARGET_SIM_INTEL" --release
+  SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+    cargo rustc --locked --lib -p tokvane-ffi --crate-type staticlib --target "$TARGET_SIM_ARM64" --release
+  SIM_FAT_LIB="$TMP_DIR/sim-fat/libtokvane_ffi.a"
+  mkdir -p "$(dirname "$SIM_FAT_LIB")"
+  lipo -create \
+    "$ROOT_DIR/target/$TARGET_SIM_INTEL/release/libtokvane_ffi.a" \
+    "$ROOT_DIR/target/$TARGET_SIM_ARM64/release/libtokvane_ffi.a" \
+    -output "$SIM_FAT_LIB"
+  SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
+    cargo rustc --locked --lib -p tokvane-ffi --crate-type staticlib --target "$TARGET_DEVICE" --release
+  XC_ARGS+=(
+    -library "$SIM_FAT_LIB"
+    -headers "$HEADERS_DIR"
     -library "$ROOT_DIR/target/$TARGET_DEVICE/release/libtokvane_ffi.a"
     -headers "$HEADERS_DIR"
   )

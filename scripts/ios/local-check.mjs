@@ -161,7 +161,15 @@ if (!skipRust) {
     'tokvane-ffi',
     ...offlineFlag
   ]);
-  runStep('Build tokvane-ffi host library', cargo, ['build', '-p', 'tokvane-ffi', ...offlineFlag]);
+  runStep('Build tokvane-ffi host library', cargo, [
+    'rustc',
+    '-p',
+    'tokvane-ffi',
+    '--lib',
+    '--crate-type',
+    'cdylib',
+    ...offlineFlag
+  ]);
 
   const hostLib = findCompiledFfiLibrary();
   const outDir = path.join(repoRoot, 'artifacts', 'ffi-swift-local');
@@ -170,6 +178,8 @@ if (!skipRust) {
     'run',
     '-p',
     'tokvane-ffi',
+    '--features',
+    'bindgen-cli',
     ...offlineFlag,
     '--bin',
     'uniffi-bindgen',

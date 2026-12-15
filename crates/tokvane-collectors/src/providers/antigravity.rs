@@ -239,6 +239,72 @@ fn resolve_antigravity_plan_hint(transcript_path: &Path) -> Option<String> {
     detect_explicit_tier_from_local_settings()
 }
 
+fn parse_semver_key(version_name: &str) -> (Vec<u64>, String) {
+    let core = version_name.split(['-', '+']).next().unwrap_or(version_name);
+    let nums: Vec<u64> = core
+        .split('.')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect();
+    (nums, version_name.to_string())
+}
+
+/// Lowest-priority fallback for official `agy` binaries managed by Lody under
+/// `~/.lody/agent-binaries/antigravity/<version>/<platform>/agy(.exe)`.
+fn resolve_lody_managed_agy_binary(home: &Path) -> Option<PathBuf> {
+    let root = home.join(".lody").join("agent-binaries").join("antigravity");
+    let entries = std::fs::read_dir(&root).ok()?;
+    let mut version_dirs: Vec<(Vec<u64>, String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let (nums, key) = parse_semver_key(&name);
+            Some((nums, key, path))
+        })
+        .collect();
+
+    // Prefer highest semantic version first.
+    version_dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    #[cfg(windows)]
+    let bin_names: &[&str] = &["agy.exe", "agy.cmd"];
+    #[cfg(not(windows))]
+    let bin_names: &[&str] = &["agy"];
+
+    for (_, _, version_dir) in version_dirs {
+        for bin_name in bin_names {
+            let direct = version_dir.join(bin_name);
+            if direct.is_file() {
+                return Some(direct);
+            }
+        }
+        let Ok(platform_entries) = std::fs::read_dir(&version_dir) else {
+            continue;
+        };
+        let mut platform_dirs: Vec<PathBuf> = platform_entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        platform_dirs.sort();
+        for platform_dir in platform_dirs {
+            for bin_name in bin_names {
+                let candidate = platform_dir.join(bin_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Locate the official Antigravity CLI executable (`agy` / `agy.exe`) without triggering GUI wrappers.
 pub fn resolve_agy_cli_binary() -> Option<PathBuf> {
     if let Some(override_bin) = std::env::var_os("TOKENVANE_AGY_BIN")
@@ -292,7 +358,11 @@ pub fn resolve_agy_cli_binary() -> Option<PathBuf> {
         }
     }
 
-    candidates.into_iter().find(|p| p.is_file())
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    user_home_dir().and_then(|home| resolve_lody_managed_agy_binary(&home))
 }
 
 fn json_float(val: Option<&Value>) -> Option<f64> {
@@ -711,7 +781,7 @@ fn record_agy_probe_result(err_msg: Option<&str>) {
 
 /// Whether Google's OAuth host answers at all (any HTTP status counts). No credentials are sent.
 async fn agy_auth_host_reachable() -> bool {
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::http_client_builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(6))
         .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
@@ -1042,6 +1112,36 @@ fn extract_antigravity_rate_limits(
     out
 }
 
+const LODY_MCP_BOILERPLATE_MARKER: &str = "Use the available Lody MCP tools when relevant.";
+
+fn strip_lody_mcp_boilerplate(text: &str) -> &str {
+    let Some(pos) = text.find(LODY_MCP_BOILERPLATE_MARKER) else {
+        return text;
+    };
+    let head = text[..pos].trim();
+    if head.is_empty() {
+        text
+    } else {
+        head
+    }
+}
+
+/// Detect automated helper prompts spawned by wrappers like Lody (e.g. session title generation).
+/// Tokens from these sessions are still fully ingested, while Active Sessions hides them.
+fn is_antigravity_background_prompt(user_req: &str) -> bool {
+    let trimmed = user_req.trim();
+    let without_slash = if trimmed.starts_with('/') {
+        trimmed
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim_start())
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let lower = without_slash.to_ascii_lowercase();
+    lower.starts_with("you generate titles for coding sessions.")
+}
+
 fn extract_antigravity_user_request(content: &str) -> Option<&str> {
     let extracted = if let Some(s) = content.find("<USER_REQUEST>") {
         let rest = &content[s + "<USER_REQUEST>".len()..];
@@ -1057,7 +1157,7 @@ fn extract_antigravity_user_request(content: &str) -> Option<&str> {
     } else {
         content
     };
-    let trimmed = extracted.trim();
+    let trimmed = strip_lody_mcp_boilerplate(extracted.trim()).trim();
     if trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("[plan review") {
         None
     } else {
@@ -1070,6 +1170,8 @@ struct InitialAntigravityMetadata {
     active_model: Option<String>,
     initial_title: Option<(String, String, i64)>,
     model_tier_hint: Option<String>,
+    is_background_session: bool,
+    background_ts_ms: i64,
 }
 
 /// Scan an existing `transcript.jsonl` read-only from byte 0 so incremental tailing from any
@@ -1106,18 +1208,24 @@ fn scan_initial_antigravity_metadata(path: &Path) -> InitialAntigravityMetadata 
                     .and_then(sanitize_session_title)
                 {
                     meta.initial_title = Some((title, "explicit".to_string(), ts_ms));
-                } else if meta.initial_title.is_none()
-                    && !source.eq_ignore_ascii_case("SYSTEM")
+                } else if !source.eq_ignore_ascii_case("SYSTEM")
                     && (step_type.eq_ignore_ascii_case("USER_INPUT")
                         || source.eq_ignore_ascii_case("USER_EXPLICIT"))
                 {
-                    if let Some(user_req) = val
+                    if let Some(raw_user_req) = val
                         .get("content")
                         .and_then(|v| v.as_str())
                         .and_then(extract_antigravity_user_request)
-                        .and_then(sanitize_session_title)
                     {
-                        meta.initial_title = Some((user_req, "user_prompt".to_string(), ts_ms));
+                        if is_antigravity_background_prompt(raw_user_req) {
+                            meta.is_background_session = true;
+                            meta.background_ts_ms = ts_ms;
+                        } else if meta.initial_title.is_none() {
+                            if let Some(user_req) = sanitize_session_title(raw_user_req) {
+                                meta.initial_title =
+                                    Some((user_req, "user_prompt".to_string(), ts_ms));
+                            }
+                        }
                     }
                 }
 
@@ -1155,6 +1263,17 @@ fn scan_initial_antigravity_metadata(path: &Path) -> InitialAntigravityMetadata 
     meta
 }
 
+/// Default Antigravity transcript roots for both Desktop/IDE (`~/.gemini/antigravity/brain`)
+/// and Antigravity CLI `agy` (`~/.gemini/antigravity-cli/brain`, including sessions launched
+/// standalone or by host tools such as Lody).
+pub(crate) fn antigravity_default_roots(home: &Path) -> Vec<PathBuf> {
+    let gemini = home.join(".gemini");
+    vec![
+        gemini.join("antigravity").join("brain"),
+        gemini.join("antigravity-cli").join("brain"),
+    ]
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct AntigravityParser;
 
@@ -1173,7 +1292,7 @@ impl ProviderLogParser for AntigravityParser {
         let Some(home) = user_home_dir() else {
             return Vec::new();
         };
-        vec![home.join(".gemini").join("antigravity").join("brain")]
+        antigravity_default_roots(&home)
     }
 
     fn matches_file(&self, path: &Path) -> bool {
@@ -1200,7 +1319,14 @@ impl ProviderLogParser for AntigravityParser {
         };
         !matches!(
             name.to_ascii_lowercase().as_str(),
-            "steps" | "browser_sandbox" | "scratch" | "node_modules" | ".git" | "target"
+            "steps"
+                | "tasks"
+                | "browser_sandbox"
+                | "scratch"
+                | ".user_uploaded"
+                | "node_modules"
+                | ".git"
+                | "target"
         )
     }
 
@@ -1223,7 +1349,7 @@ impl ProviderLogParser for AntigravityParser {
             resolve_antigravity_plan_hint(path).or(initial_meta.model_tier_hint);
         let has_initial_title = initial_meta.initial_title.is_some();
 
-        FileParseContext {
+        let mut ctx = FileParseContext {
             file_path: path.to_string_lossy().to_string(),
             device_id: device_id.to_string(),
             session_id,
@@ -1233,7 +1359,11 @@ impl ProviderLogParser for AntigravityParser {
             session_title: initial_meta.initial_title,
             session_title_dirty: has_initial_title,
             ..Default::default()
+        };
+        if initial_meta.is_background_session {
+            ctx.mark_background_session("Session title generator", initial_meta.background_ts_ms);
         }
+        ctx
     }
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
@@ -1323,16 +1453,32 @@ impl ProviderLogParser for AntigravityParser {
             ctx.pending_antigravity_event = None;
             ctx.last_prompt_ts_ms = Some(ts_ms);
             if let Some(user_req) = content_opt.and_then(extract_antigravity_user_request) {
-                ctx.record_session_title(user_req, "user_prompt", ts_ms);
+                if is_antigravity_background_prompt(user_req) {
+                    ctx.mark_background_session("Session title generator", ts_ms);
+                } else {
+                    ctx.record_session_title(user_req, "user_prompt", ts_ms);
+                }
             }
         }
 
         // Extract explicit token counters when publicly recorded in transcript.jsonl
-        let input_tokens = get_i64(&val, &["input_tokens", "prompt_tokens"]);
-        let output_tokens = get_i64(&val, &["output_tokens", "completion_tokens"]);
-        let cache_read_tokens = get_i64(&val, &["cache_read_tokens", "cached_tokens"]);
-        let cache_write_tokens = get_i64(&val, &["cache_write_tokens"]);
-        let reasoning_tokens = get_i64(&val, &["reasoning_tokens", "thinking_tokens"]);
+        // (top-level fields first, falling back to nested `usage` object if present).
+        let usage_obj = val.get("usage");
+        let get_tok = |keys: &[&str]| {
+            let top = get_i64(&val, keys);
+            if top > 0 {
+                top
+            } else if let Some(u) = usage_obj {
+                get_i64(u, keys)
+            } else {
+                0
+            }
+        };
+        let input_tokens = get_tok(&["input_tokens", "prompt_tokens"]);
+        let output_tokens = get_tok(&["output_tokens", "completion_tokens"]);
+        let cache_read_tokens = get_tok(&["cache_read_tokens", "cached_tokens"]);
+        let cache_write_tokens = get_tok(&["cache_write_tokens"]);
+        let reasoning_tokens = get_tok(&["reasoning_tokens", "thinking_tokens"]);
         let total_tokens = input_tokens
             + output_tokens
             + cache_read_tokens
@@ -1936,5 +2082,128 @@ mod tests {
         assert!(envs.contains(&("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))));
         assert!(envs.contains(&("TERM".to_string(), Some("dumb".to_string()))));
         assert!(envs.contains(&("BROWSER".to_string(), None)));
+    }
+
+    #[test]
+    fn default_roots_cover_both_antigravity_app_and_antigravity_cli() {
+        let home = Path::new("/home/tester");
+        let roots = antigravity_default_roots(home);
+        assert_eq!(
+            roots,
+            vec![
+                home.join(".gemini").join("antigravity").join("brain"),
+                home.join(".gemini").join("antigravity-cli").join("brain"),
+            ]
+        );
+
+        let parser = AntigravityParser::new();
+        assert!(parser.should_descend_dir(Path::new(".system_generated")));
+        assert!(parser.should_descend_dir(Path::new("logs")));
+        assert!(!parser.should_descend_dir(Path::new("steps")));
+        assert!(!parser.should_descend_dir(Path::new("tasks")));
+        assert!(!parser.should_descend_dir(Path::new(".user_uploaded")));
+    }
+
+    #[test]
+    fn parses_lody_agy_cli_transcript_strips_mcp_suffix_and_marks_title_generator_background() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cli_brain = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain");
+
+        // 1. Regular Lody agy CLI session with Lody MCP instruction suffix
+        let session_transcript = cli_brain
+            .join("989d3a31-2e6d-4bc0-8245-ae4858a019f3")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(session_transcript.parent().expect("parent")).expect("mkdir");
+        let session_lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-15T13:58:52Z","content":"<USER_REQUEST>\n修复 lody 里 agy cli 用量检测\n\nUse the available Lody MCP tools when relevant. Before first using lody_session_create or lody_automation in this conversation, read its lody_help({command}).\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Orchestrator (Neon).\n</USER_SETTINGS_CHANGE>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-15T13:58:52Z","model":"gemini-pro-orchestrator-neon","input_tokens":13276,"cache_read_tokens":0,"output_tokens":542,"tool_calls":[{"name":"read_file"}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-15T13:58:58Z","content":"Created At: 2026-12-15T21:58:58+08:00"}"#,
+        ];
+        std::fs::write(&session_transcript, session_lines.join("\n")).expect("write session");
+
+        let parser = AntigravityParser::new();
+        assert!(parser.matches_file(&session_transcript));
+        let mut ctx = parser.init_context(&session_transcript, "dev-1");
+        assert!(!ctx.is_background_session);
+        assert_eq!(
+            ctx.session_title.as_ref().map(|t| t.0.as_str()),
+            Some("修复 lody 里 agy cli 用量检测")
+        );
+
+        let mut events = Vec::new();
+        for line in &session_lines {
+            if let Some(res) = parser.parse_line(line, &mut ctx) {
+                events.extend(res.event);
+            }
+        }
+        let finalized = parser.finalize_batch(events);
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].model_id, "gemini-pro-orchestrator-neon");
+        assert_eq!(finalized[0].input_tokens, 13276);
+        assert_eq!(finalized[0].output_tokens, 542);
+        assert_eq!(finalized[0].duration_ms, Some(6_000));
+        assert!(!finalized[0].observable_only);
+
+        // 2. Lody automated title-generator session: tokens still counted, marked background
+        let title_transcript = cli_brain
+            .join("dccc6ac0-463e-4773-a5d9-5e85ee29d4cf")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(title_transcript.parent().expect("parent")).expect("mkdir");
+        let title_lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-15T14:12:55Z","content":"<USER_REQUEST>\n/plan You generate titles for coding sessions.\n\n<task_description>\n修复用量检测\n</task_description>\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-15T14:12:55Z","model":"gemini-4-neon-low","input_tokens":12041,"cache_read_tokens":0,"output_tokens":264,"content":"修复用量检测"}"#,
+        ];
+        std::fs::write(&title_transcript, title_lines.join("\n")).expect("write title session");
+
+        let mut bg_ctx = parser.init_context(&title_transcript, "dev-1");
+        assert!(bg_ctx.is_background_session);
+        assert_eq!(
+            bg_ctx.session_title.as_ref().map(|t| t.1.as_str()),
+            Some("background")
+        );
+
+        let mut bg_events = Vec::new();
+        for line in &title_lines {
+            if let Some(res) = parser.parse_line(line, &mut bg_ctx) {
+                bg_events.extend(res.event);
+            }
+        }
+        assert_eq!(bg_events.len(), 1);
+        assert_eq!(bg_events[0].input_tokens, 12041);
+        assert_eq!(bg_events[0].output_tokens, 264);
+        assert_eq!(bg_events[0].model_id, "gemini-4-neon-low");
+    }
+
+    #[test]
+    fn resolves_newest_lody_managed_agy_binary_as_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let agy_root = dir
+            .path()
+            .join(".lody")
+            .join("agent-binaries")
+            .join("antigravity");
+
+        #[cfg(windows)]
+        let (platform, bin_name) = ("win32-x64", "agy.exe");
+        #[cfg(not(windows))]
+        let (platform, bin_name) = ("darwin-arm64", "agy");
+
+        let older = agy_root.join("1.5.9").join(platform).join(bin_name);
+        let newer = agy_root.join("1.5.29").join(platform).join(bin_name);
+        let downloads = agy_root.join(".downloads").join(bin_name);
+        for p in [&older, &newer, &downloads] {
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(p, b"stub").expect("write stub");
+        }
+
+        assert_eq!(resolve_lody_managed_agy_binary(dir.path()), Some(newer));
     }
 }
