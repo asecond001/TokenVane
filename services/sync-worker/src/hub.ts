@@ -54,6 +54,13 @@ export interface SyncPaygSnapshot {
   updated_at_ms: number;
 }
 
+export interface SyncDeletedHourlyBucket {
+  provider_id: string;
+  model_id: string;
+  bucket_start_ms: number;
+  deleted_at_ms: number;
+}
+
 export interface SyncEnvelopeV1 {
   schema_version: number;
   device_id: string;
@@ -61,6 +68,8 @@ export interface SyncEnvelopeV1 {
   generated_at_ms: number;
   since_watermark_ms: number;
   hourly_deltas: SyncHourlyDelta[];
+  deleted_hourly_buckets?: SyncDeletedHourlyBucket[];
+  replace_all_rollups?: boolean;
   subscription_snapshots: SyncSubscriptionSnapshot[];
   payg_snapshots?: SyncPaygSnapshot[];
 }
@@ -78,6 +87,7 @@ export interface SyncPushRequestV1 {
   mode: 'plaintext' | 'e2ee';
   envelope?: SyncEnvelopeV1 | null;
   encrypted_envelope?: EncryptedSyncEnvelopeV1 | null;
+  replace_device_rollups?: boolean;
 }
 
 export interface SyncPullItemV1 {
@@ -103,6 +113,7 @@ export interface SyncPushResponseV1 {
   server_seq_ms: number;
   hourly_deltas_stored: number;
   subscriptions_stored: number;
+  rollup_replace_supported?: boolean;
 }
 
 const MAX_PUSH_BYTES = 1_048_576; // 1 MiB
@@ -218,6 +229,7 @@ export class SyncHubCore {
         device_display_name TEXT NOT NULL,
         mode TEXT NOT NULL,
         last_seq_ms INTEGER NOT NULL,
+        full_replace_seq_ms INTEGER NOT NULL DEFAULT 0,
         updated_at_ms INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS device_hourly_rollups (
@@ -244,6 +256,17 @@ export class SyncHubCore {
       );
       CREATE INDEX IF NOT EXISTS idx_hub_rollups_seq
         ON device_hourly_rollups (server_seq_ms ASC, device_id);
+      CREATE TABLE IF NOT EXISTS device_deleted_hourly_rollups (
+        device_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        bucket_start_ms INTEGER NOT NULL,
+        deleted_at_ms INTEGER NOT NULL,
+        server_seq_ms INTEGER NOT NULL,
+        PRIMARY KEY (device_id, provider_id, model_id, bucket_start_ms)
+      );
+      CREATE INDEX IF NOT EXISTS idx_hub_deleted_rollups_seq
+        ON device_deleted_hourly_rollups (device_id, server_seq_ms ASC);
       CREATE TABLE IF NOT EXISTS device_subscriptions (
         device_id TEXT NOT NULL,
         plan_id TEXT NOT NULL,
@@ -287,6 +310,12 @@ export class SyncHubCore {
       CREATE INDEX IF NOT EXISTS idx_hub_e2ee_seq
         ON e2ee_envelopes (server_seq_ms ASC, device_id);
     `);
+    const deviceCols = this.sql.exec<{ name: string }>('PRAGMA table_info(devices)');
+    if (!deviceCols.some((c) => c.name.toLowerCase() === 'full_replace_seq_ms')) {
+      this.sql.exec(
+        'ALTER TABLE devices ADD COLUMN full_replace_seq_ms INTEGER NOT NULL DEFAULT 0'
+      );
+    }
     const subCols = this.sql.exec<{ name: string }>('PRAGMA table_info(device_subscriptions)');
     if (!subCols.some((c) => c.name.toLowerCase() === 'monthly_fee_micro_usd')) {
       this.sql.exec(
@@ -350,23 +379,31 @@ export class SyncHubCore {
         throw new HubValidationError(400, 'device_id cannot be empty');
       }
       const displayName = env.device_display_name?.trim() || deviceId;
+      const replaceAll = Boolean(env.replace_all_rollups);
       const serverSeqMs = this.allocateServerSeqMs();
 
       this.sql.exec(
-        `INSERT INTO devices (device_id, device_display_name, mode, last_seq_ms, updated_at_ms)
-         VALUES (?1, ?2, 'plaintext', ?3, ?4)
+        `INSERT INTO devices (device_id, device_display_name, mode, last_seq_ms, full_replace_seq_ms, updated_at_ms)
+         VALUES (?1, ?2, 'plaintext', ?3, CASE WHEN ?5 = 1 THEN ?3 ELSE 0 END, ?4)
          ON CONFLICT(device_id) DO UPDATE SET
            device_display_name = excluded.device_display_name,
            mode = 'plaintext',
            last_seq_ms = excluded.last_seq_ms,
+           full_replace_seq_ms = CASE WHEN ?5 = 1 THEN excluded.full_replace_seq_ms ELSE devices.full_replace_seq_ms END,
            updated_at_ms = excluded.updated_at_ms`,
         deviceId,
         displayName,
         serverSeqMs,
-        nowMs
+        nowMs,
+        replaceAll ? 1 : 0
       );
 
       this.sql.exec('DELETE FROM e2ee_envelopes WHERE device_id = ?1', deviceId);
+
+      if (replaceAll) {
+        this.sql.exec('DELETE FROM device_hourly_rollups WHERE device_id = ?1', deviceId);
+        this.sql.exec('DELETE FROM device_deleted_hourly_rollups WHERE device_id = ?1', deviceId);
+      }
 
       for (const delta of env.hourly_deltas ?? []) {
         this.sql.exec(
@@ -419,6 +456,46 @@ export class SyncHubCore {
           delta.updated_at_ms,
           serverSeqMs
         );
+        if (!replaceAll) {
+          this.sql.exec(
+            `DELETE FROM device_deleted_hourly_rollups
+             WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4`,
+            deviceId,
+            delta.provider_id,
+            delta.model_id,
+            delta.bucket_start_ms
+          );
+        }
+      }
+
+      if (!replaceAll) {
+        for (const del of env.deleted_hourly_buckets ?? []) {
+          this.sql.exec(
+            `DELETE FROM device_hourly_rollups
+             WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3
+               AND bucket_start_ms = ?4 AND updated_at_ms <= ?5`,
+            deviceId,
+            del.provider_id,
+            del.model_id,
+            del.bucket_start_ms,
+            del.deleted_at_ms
+          );
+          this.sql.exec(
+            `INSERT INTO device_deleted_hourly_rollups (
+               device_id, provider_id, model_id, bucket_start_ms, deleted_at_ms, server_seq_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(device_id, provider_id, model_id, bucket_start_ms) DO UPDATE SET
+               deleted_at_ms = excluded.deleted_at_ms,
+               server_seq_ms = excluded.server_seq_ms
+             WHERE excluded.deleted_at_ms >= device_deleted_hourly_rollups.deleted_at_ms`,
+            deviceId,
+            del.provider_id,
+            del.model_id,
+            del.bucket_start_ms,
+            del.deleted_at_ms,
+            serverSeqMs
+          );
+        }
       }
 
       this.sql.exec('DELETE FROM device_subscriptions WHERE device_id = ?1', deviceId);
@@ -488,6 +565,7 @@ export class SyncHubCore {
         server_seq_ms: serverSeqMs,
         hourly_deltas_stored: env.hourly_deltas?.length ?? 0,
         subscriptions_stored: env.subscription_snapshots?.length ?? 0,
+        rollup_replace_supported: true,
       };
     }
 
@@ -503,11 +581,12 @@ export class SyncHubCore {
       const serverSeqMs = this.allocateServerSeqMs();
 
       this.sql.exec(
-        `INSERT INTO devices (device_id, device_display_name, mode, last_seq_ms, updated_at_ms)
-         VALUES (?1, ?1, 'e2ee', ?2, ?3)
+        `INSERT INTO devices (device_id, device_display_name, mode, last_seq_ms, full_replace_seq_ms, updated_at_ms)
+         VALUES (?1, ?1, 'e2ee', ?2, 0, ?3)
          ON CONFLICT(device_id) DO UPDATE SET
            mode = 'e2ee',
            last_seq_ms = excluded.last_seq_ms,
+           full_replace_seq_ms = 0,
            updated_at_ms = excluded.updated_at_ms`,
         deviceId,
         serverSeqMs,
@@ -515,8 +594,13 @@ export class SyncHubCore {
       );
 
       this.sql.exec('DELETE FROM device_hourly_rollups WHERE device_id = ?1', deviceId);
+      this.sql.exec('DELETE FROM device_deleted_hourly_rollups WHERE device_id = ?1', deviceId);
       this.sql.exec('DELETE FROM device_subscriptions WHERE device_id = ?1', deviceId);
       this.sql.exec('DELETE FROM device_payg_snapshots WHERE device_id = ?1', deviceId);
+
+      if (Boolean(payload.replace_device_rollups)) {
+        this.sql.exec('DELETE FROM e2ee_envelopes WHERE device_id = ?1', deviceId);
+      }
 
       this.sql.exec(
         `INSERT INTO e2ee_envelopes (device_id, server_seq_ms, payload_json, created_at_ms)
@@ -552,6 +636,7 @@ export class SyncHubCore {
         server_seq_ms: serverSeqMs,
         hourly_deltas_stored: 0,
         subscriptions_stored: 0,
+        rollup_replace_supported: true,
       };
     }
 
@@ -571,13 +656,14 @@ export class SyncHubCore {
       device_id: string;
       device_display_name: string;
       last_seq_ms: number;
+      full_replace_seq_ms: number;
     }>(
       exclude
-        ? `SELECT device_id, device_display_name, last_seq_ms
+        ? `SELECT device_id, device_display_name, last_seq_ms, full_replace_seq_ms
            FROM devices
            WHERE mode = 'plaintext' AND last_seq_ms > ?1 AND device_id != ?2
            ORDER BY last_seq_ms ASC`
-        : `SELECT device_id, device_display_name, last_seq_ms
+        : `SELECT device_id, device_display_name, last_seq_ms, full_replace_seq_ms
            FROM devices
            WHERE mode = 'plaintext' AND last_seq_ms > ?1
            ORDER BY last_seq_ms ASC`,
@@ -585,6 +671,8 @@ export class SyncHubCore {
     );
 
     for (const dev of plaintextDevices) {
+      const shouldReplace = Number(dev.full_replace_seq_ms ?? 0) > safeSince;
+
       const hourlyRows = this.sql.exec<{
         provider_id: string;
         model_id: string;
@@ -604,17 +692,41 @@ export class SyncHubCore {
         max_output_tps: number;
         updated_at_ms: number;
       }>(
-        `SELECT provider_id, model_id, bucket_start_ms,
-                request_count, observable_step_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms,
-                tps_sample_count, tps_sum, max_output_tps, updated_at_ms
-         FROM device_hourly_rollups
-         WHERE device_id = ?1 AND server_seq_ms > ?2
-         ORDER BY bucket_start_ms ASC`,
-        dev.device_id,
-        safeSince
+        shouldReplace
+          ? `SELECT provider_id, model_id, bucket_start_ms,
+                    request_count, observable_step_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms,
+                    tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+             FROM device_hourly_rollups
+             WHERE device_id = ?1
+             ORDER BY bucket_start_ms ASC`
+          : `SELECT provider_id, model_id, bucket_start_ms,
+                    request_count, observable_step_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms,
+                    tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+             FROM device_hourly_rollups
+             WHERE device_id = ?1 AND server_seq_ms > ?2
+             ORDER BY bucket_start_ms ASC`,
+        ...(shouldReplace ? [dev.device_id] : [dev.device_id, safeSince])
       );
+
+      const deletedRows = shouldReplace
+        ? []
+        : this.sql.exec<{
+            provider_id: string;
+            model_id: string;
+            bucket_start_ms: number;
+            deleted_at_ms: number;
+          }>(
+            `SELECT provider_id, model_id, bucket_start_ms, deleted_at_ms
+             FROM device_deleted_hourly_rollups
+             WHERE device_id = ?1 AND server_seq_ms > ?2
+             ORDER BY bucket_start_ms ASC`,
+            dev.device_id,
+            safeSince
+          );
 
       const subRows = this.sql.exec<{
         plan_id: string;
@@ -690,6 +802,17 @@ export class SyncHubCore {
             max_output_tps: Number(r.max_output_tps),
             updated_at_ms: Number(r.updated_at_ms),
           })),
+          ...(deletedRows.length > 0
+            ? {
+                deleted_hourly_buckets: deletedRows.map((d) => ({
+                  provider_id: d.provider_id,
+                  model_id: d.model_id,
+                  bucket_start_ms: Number(d.bucket_start_ms),
+                  deleted_at_ms: Number(d.deleted_at_ms),
+                })),
+              }
+            : {}),
+          ...(shouldReplace ? { replace_all_rollups: true } : {}),
           subscription_snapshots: subRows.map((s) => ({
             plan_id: s.plan_id,
             provider_id: s.provider_id,

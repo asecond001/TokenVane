@@ -12,8 +12,8 @@ use crate::domain::{
     IngestionCursor, ModelPricingEntry, NormalizedUsageEvent, ObservedRateLimitWindow, PaygAccount,
     PaygAccountStatus, ProviderBalanceSnapshot, ProviderConfig, QuotaUnit, RemotePaygSnapshot,
     RemoteSubscriptionSnapshot, RemoteSyncApplyResult, SessionTitleRecord, SubscriptionPlan,
-    SubscriptionPlanTemplate, SubscriptionWindowRule, SyncConfigState, SyncEnvelopeV1,
-    SyncHourlyDelta, SyncPaygSnapshot, SyncSubscriptionSnapshot, MAX_VALID_OUTPUT_TPS,
+    SubscriptionPlanTemplate, SubscriptionWindowRule, SyncConfigState, SyncDeletedHourlyBucket,
+    SyncEnvelopeV1, SyncHourlyDelta, SyncPaygSnapshot, SyncSubscriptionSnapshot, MAX_VALID_OUTPUT_TPS,
     MIN_VALID_TPS_DURATION_MS, MIN_VALID_TPS_OUTPUT_TOKENS,
 };
 use crate::error::{CoreError, CoreResult};
@@ -40,6 +40,7 @@ pub(crate) use self::events::*;
 pub(crate) use self::pricing::*;
 pub(crate) use self::subscriptions::*;
 pub(crate) use self::preferences::*;
+pub use self::sync::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 pub(crate) use self::sync::*;
 
 pub const HOUR_MS: i64 = 3_600_000;

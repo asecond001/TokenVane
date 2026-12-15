@@ -533,6 +533,13 @@ pub(super) fn upsert_rollup_table(
     );
 
     let mut stmt = conn.prepare_cached(&sql)?;
+    let mut tomb_stmt = if table_name == "usage_hourly_rollups" {
+        Some(conn.prepare_cached(
+            "DELETE FROM local_rollup_tombstones WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4",
+        )?)
+    } else {
+        None
+    };
     for ((device_id, provider_id, model_id, bucket_start_ms), d) in deltas {
         stmt.execute(params![
             device_id,
@@ -554,6 +561,9 @@ pub(super) fn upsert_rollup_table(
             d.max_output_tps,
             updated_at_ms,
         ])?;
+        if let Some(ref mut del_stmt) = tomb_stmt {
+            del_stmt.execute(params![device_id, provider_id, model_id, bucket_start_ms])?;
+        }
     }
     Ok(())
 }
@@ -570,6 +580,27 @@ pub(crate) fn rebuild_local_rollups_conn(conn: &Connection, updated_at_ms: i64) 
 
     rebuild_rollup_from_events(conn, "usage_hourly_rollups", HOUR_MS, updated_at_ms)?;
     rebuild_rollup_from_events(conn, "usage_daily_rollups", DAY_MS, updated_at_ms)?;
+
+    // Earlier schema migrations (v16/v19/v20) rebuild rollups before v21 creates
+    // `local_rollup_tombstones` and the `sync_state` replacement columns.
+    let has_tombstones: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_rollup_tombstones')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_tombstones {
+        conn.execute("DELETE FROM local_rollup_tombstones", [])?;
+        conn.execute(
+            r#"
+            UPDATE sync_state
+            SET full_rollup_push_state = 1,
+                full_rollup_push_epoch = full_rollup_push_epoch + 1,
+                updated_at_ms = ?1
+            WHERE id = 1 AND last_push_watermark_ms > 0
+            "#,
+            params![updated_at_ms],
+        )?;
+    }
     Ok(())
 }
 
@@ -587,7 +618,7 @@ pub(super) fn recompute_single_rollup_bucket(
     let delete_sql = format!(
         "DELETE FROM {table_name} WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4"
     );
-    conn.execute(
+    let removed = conn.execute(
         &delete_sql,
         params![device_id, provider_id, model_id, bucket_start_ms],
     )?;
@@ -630,7 +661,7 @@ pub(super) fn recompute_single_rollup_bucket(
         "#,
         tps_cond = "output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9"
     );
-    conn.execute(
+    let reinserted = conn.execute(
         &insert_sql,
         params![
             device_id,
@@ -644,6 +675,31 @@ pub(super) fn recompute_single_rollup_bucket(
             MIN_VALID_TPS_OUTPUT_TOKENS,
         ],
     )?;
+    if table_name == "usage_hourly_rollups" {
+        if removed > 0 && reinserted == 0 {
+            conn.prepare_cached(
+                r#"
+                INSERT INTO local_rollup_tombstones (
+                    device_id, provider_id, model_id, bucket_start_ms, deleted_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(device_id, provider_id, model_id, bucket_start_ms) DO UPDATE SET
+                    deleted_at_ms = MAX(local_rollup_tombstones.deleted_at_ms, excluded.deleted_at_ms)
+                "#,
+            )?
+            .execute(params![
+                device_id,
+                provider_id,
+                model_id,
+                bucket_start_ms,
+                updated_at_ms,
+            ])?;
+        } else if reinserted > 0 {
+            conn.prepare_cached(
+                "DELETE FROM local_rollup_tombstones WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4",
+            )?
+            .execute(params![device_id, provider_id, model_id, bucket_start_ms])?;
+        }
+    }
     Ok(())
 }
 

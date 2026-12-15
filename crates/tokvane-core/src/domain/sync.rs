@@ -66,6 +66,16 @@ pub struct SyncPaygSnapshot {
     pub updated_at_ms: i64,
 }
 
+/// Tombstone representing a local hourly bucket that was removed or superseded
+/// and must be pruned on peers and the sync Worker.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SyncDeletedHourlyBucket {
+    pub provider_id: String,
+    pub model_id: String,
+    pub bucket_start_ms: i64,
+    pub deleted_at_ms: i64,
+}
+
 /// SyncEnvelope v1 contract defined upfront in Phase 1 so Phase 2 Cloudflare Worker
 /// integration requires zero schema migration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +86,10 @@ pub struct SyncEnvelopeV1 {
     pub generated_at_ms: i64,
     pub since_watermark_ms: i64,
     pub hourly_deltas: Vec<SyncHourlyDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_hourly_buckets: Vec<SyncDeletedHourlyBucket>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_all_rollups: bool,
     pub subscription_snapshots: Vec<SyncSubscriptionSnapshot>,
     #[serde(default)]
     pub payg_snapshots: Vec<SyncPaygSnapshot>,
@@ -92,6 +106,10 @@ pub struct SyncConfigState {
     pub last_pull_watermark_ms: i64,
     pub last_sync_at_ms: Option<i64>,
     pub last_sync_error: Option<String>,
+    #[serde(default)]
+    pub full_rollup_push_state: i64,
+    #[serde(default)]
+    pub full_rollup_push_epoch: i64,
     pub updated_at_ms: i64,
 }
 
@@ -160,6 +178,8 @@ pub struct EncryptedSyncEnvelopeV1 {
 pub struct RemoteSyncApplyResult {
     pub device_id: String,
     pub hourly_buckets_applied: usize,
+    #[serde(default)]
+    pub hourly_buckets_deleted: usize,
     pub subscription_snapshots_applied: usize,
     #[serde(default)]
     pub payg_snapshots_applied: usize,

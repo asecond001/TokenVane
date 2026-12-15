@@ -8,6 +8,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex, Notify};
 use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncEnvelopeV1};
+use tokvane_core::storage::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 use tokvane_core::sync_crypto::{
     decrypt_sync_envelope_v1, encrypt_sync_envelope_v1, generate_kdf_salt_hex,
 };
@@ -178,9 +179,13 @@ pub struct SyncStatusView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncRunReport {
     pub pushed_hourly_deltas: usize,
+    #[serde(default)]
+    pub pushed_deleted_buckets: usize,
     pub pushed_subscriptions: usize,
     pub pulled_items: usize,
     pub applied_hourly_buckets: usize,
+    #[serde(default)]
+    pub deleted_hourly_buckets: usize,
     pub applied_subscriptions: usize,
     pub server_seq_ms: Option<i64>,
     pub synced_at_ms: i64,
@@ -193,12 +198,16 @@ struct SyncPushRequestV1 {
     envelope: Option<SyncEnvelopeV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encrypted_envelope: Option<EncryptedSyncEnvelopeV1>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replace_device_rollups: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct SyncPushResponseV1 {
     ok: bool,
     server_seq_ms: i64,
+    #[serde(default)]
+    rollup_replace_supported: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -409,57 +418,98 @@ async fn try_run_sync_cycle_with_transport(
         ..SyncRunReport::default()
     };
 
-    // 1. Incremental Push Phase
-    let envelope = storage.build_sync_envelope_v1(cfg.last_push_watermark_ms, now_ms)?;
+    let needs_full_replace = cfg.last_push_watermark_ms == 0
+        || cfg.full_rollup_push_state == 1
+        || (force_push && cfg.full_rollup_push_state == 2);
+    let push_since = if needs_full_replace {
+        0
+    } else {
+        cfg.last_push_watermark_ms
+    };
+    let push_epoch = cfg.full_rollup_push_epoch;
+
+    // 1. Incremental or Full-Replacement Push Phase
+    let envelope = storage.build_sync_envelope_v1(push_since, now_ms)?;
     let delta_count = envelope.hourly_deltas.len();
+    let deleted_count = envelope.deleted_hourly_buckets.len();
     let sub_count = envelope.subscription_snapshots.len();
     let payg_count = envelope.payg_snapshots.len();
     let should_push = force_push
-        || cfg.last_push_watermark_ms == 0
+        || needs_full_replace
         || delta_count > 0
+        || deleted_count > 0
         || sub_count > 0
         || payg_count > 0;
 
     if should_push {
-        let push_body = if let (Some(pass), Some(salt)) =
-            (e2ee_passphrase.as_deref(), e2ee_salt_hex.as_deref())
-        {
-            let encrypted = encrypt_sync_envelope_v1(&envelope, pass, Some(salt), now_ms)?;
-            SyncPushRequestV1 {
-                mode: "e2ee".to_string(),
-                envelope: None,
-                encrypted_envelope: Some(encrypted),
-            }
-        } else {
-            SyncPushRequestV1 {
-                mode: "plaintext".to_string(),
-                envelope: Some(envelope),
-                encrypted_envelope: None,
-            }
-        };
+        let batches = split_sync_envelope_batches(
+            envelope,
+            needs_full_replace,
+            MAX_SYNC_BUCKETS_PER_ENVELOPE,
+        );
+        let mut worker_acked_replace = false;
+        let mut total_pushed_deltas = 0usize;
+        let mut total_pushed_deleted = 0usize;
 
-        let json_body = serde_json::to_string(&push_body)?;
-        let (status, text) = transport
-            .post_json(&format!("{worker_url}/v1/sync/push"), &bearer_token, &json_body)
-            .await?;
+        for (batch_idx, batch) in batches.into_iter().enumerate() {
+            total_pushed_deltas += batch.hourly_deltas.len();
+            total_pushed_deleted += batch.deleted_hourly_buckets.len();
+            let replace_device_rollups = batch.replace_all_rollups && e2ee_passphrase.is_some();
 
-        if !(200..300).contains(&status) {
-            return Err(CollectorError::Compliance(format!(
-                "Worker sync push rejected (HTTP {status}): {}",
-                extract_http_error_message(&text)
-            )));
+            let push_body = if let (Some(pass), Some(salt)) =
+                (e2ee_passphrase.as_deref(), e2ee_salt_hex.as_deref())
+            {
+                let seq_ms = now_ms.saturating_add(batch_idx as i64);
+                let encrypted = encrypt_sync_envelope_v1(&batch, pass, Some(salt), seq_ms)?;
+                SyncPushRequestV1 {
+                    mode: "e2ee".to_string(),
+                    envelope: None,
+                    encrypted_envelope: Some(encrypted),
+                    replace_device_rollups,
+                }
+            } else {
+                SyncPushRequestV1 {
+                    mode: "plaintext".to_string(),
+                    envelope: Some(batch),
+                    encrypted_envelope: None,
+                    replace_device_rollups: false,
+                }
+            };
+
+            let json_body = serde_json::to_string(&push_body)?;
+            let (status, text) = transport
+                .post_json(&format!("{worker_url}/v1/sync/push"), &bearer_token, &json_body)
+                .await?;
+
+            if !(200..300).contains(&status) {
+                return Err(CollectorError::Compliance(format!(
+                    "Worker sync push rejected (HTTP {status}): {}",
+                    extract_http_error_message(&text)
+                )));
+            }
+
+            let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
+            if !parsed.ok {
+                return Err(CollectorError::Compliance(
+                    "Worker sync push returned ok=false".to_string(),
+                ));
+            }
+            if batch_idx == 0 {
+                worker_acked_replace = parsed.rollup_replace_supported;
+            }
+            report.server_seq_ms = Some(parsed.server_seq_ms);
         }
 
-        let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
-        if !parsed.ok {
-            return Err(CollectorError::Compliance(
-                "Worker sync push returned ok=false".to_string(),
-            ));
-        }
-        report.server_seq_ms = Some(parsed.server_seq_ms);
-        report.pushed_hourly_deltas = delta_count;
+        report.pushed_hourly_deltas = total_pushed_deltas;
+        report.pushed_deleted_buckets = total_pushed_deleted;
         report.pushed_subscriptions = sub_count;
-        storage.record_sync_push_success(now_ms, now_ms)?;
+        storage.record_sync_push_outcome(
+            now_ms,
+            now_ms,
+            needs_full_replace,
+            push_epoch,
+            worker_acked_replace,
+        )?;
     }
 
     // 2. Incremental Pull Phase
@@ -477,6 +527,7 @@ async fn try_run_sync_cycle_with_transport(
 
     report.pulled_items = pull_summary.pulled_items;
     report.applied_hourly_buckets = pull_summary.applied_hourly_buckets;
+    report.deleted_hourly_buckets = pull_summary.deleted_hourly_buckets;
     report.applied_subscriptions = pull_summary.applied_subscriptions;
     if pull_summary.server_seq_ms.is_some() {
         report.server_seq_ms = pull_summary.server_seq_ms;
@@ -489,6 +540,7 @@ async fn try_run_sync_cycle_with_transport(
 struct PullSummary {
     pulled_items: usize,
     applied_hourly_buckets: usize,
+    deleted_hourly_buckets: usize,
     applied_subscriptions: usize,
     server_seq_ms: Option<i64>,
 }
@@ -580,6 +632,7 @@ async fn pull_remote_delta_pages(
 
             let applied = storage.apply_remote_sync_envelope_v1(&envelope, now_ms)?;
             summary.applied_hourly_buckets += applied.hourly_buckets_applied;
+            summary.deleted_hourly_buckets += applied.hourly_buckets_deleted;
             summary.applied_subscriptions += applied.subscription_snapshots_applied;
         }
 
@@ -740,7 +793,10 @@ impl SyncClientHandle {
                     )
                     .await
                     {
-                        if report.applied_hourly_buckets > 0 || report.applied_subscriptions > 0 {
+                        if report.applied_hourly_buckets > 0
+                            || report.deleted_hourly_buckets > 0
+                            || report.applied_subscriptions > 0
+                        {
                             on_remote_applied(&report);
                         }
                     } else if force_push {
@@ -813,7 +869,10 @@ impl SyncClientHandle {
                     )
                     .await
                     {
-                        if report.applied_hourly_buckets > 0 || report.applied_subscriptions > 0 {
+                        if report.applied_hourly_buckets > 0
+                            || report.deleted_hourly_buckets > 0
+                            || report.applied_subscriptions > 0
+                        {
                             on_remote_applied(&report);
                         }
                     }
@@ -892,6 +951,7 @@ impl SyncClientHandle {
                                         .await
                                         {
                                             if report.applied_hourly_buckets > 0
+                                                || report.deleted_hourly_buckets > 0
                                                 || report.applied_subscriptions > 0
                                             {
                                                 on_remote_applied(&report);

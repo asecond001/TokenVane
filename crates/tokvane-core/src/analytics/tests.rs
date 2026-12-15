@@ -684,6 +684,8 @@ fn multi_device_filter_isolates_overview_trends_monthly_and_models() {
             updated_at_ms: base_ts + 5_000,
         }],
         subscription_snapshots: Vec::new(),
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
         payg_snapshots: Vec::new(),
     };
     storage
@@ -1457,6 +1459,8 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             max_output_tps: 80.0,
             updated_at_ms: bucket + 50_000,
         }],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
         subscription_snapshots: vec![SyncSubscriptionSnapshot {
             plan_id: "claude_max_5x".to_string(),
             provider_id: "claude_code".to_string(),
@@ -1692,6 +1696,8 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
                 monthly_fee_micro_usd: 100_000_000,
             },
         ],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
         payg_snapshots: Vec::new(),
     };
     storage

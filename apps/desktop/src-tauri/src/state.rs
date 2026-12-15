@@ -90,7 +90,14 @@ impl AppState {
     }
 
     pub async fn run_catalog_sync(&self, app: &AppHandle, force: bool) -> CoreResult<CatalogSyncResult> {
-        run_catalog_sync_shared(&self.storage, &self.catalog_sync_lock, app, force).await
+        run_catalog_sync_shared(
+            &self.storage,
+            &self.catalog_sync_lock,
+            &self.sync_client,
+            app,
+            force,
+        )
+        .await
     }
 
     pub fn start_background_services(&self, app_handle: AppHandle) {
@@ -189,6 +196,7 @@ impl AppState {
 
         let sync_storage = self.storage.clone();
         let sync_lock = self.catalog_sync_lock.clone();
+        let catalog_sync_client = self.sync_client.clone();
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -197,7 +205,14 @@ impl AppState {
                 }
             }
 
-            let _ = run_catalog_sync_shared(&sync_storage, &sync_lock, &app_handle, false).await;
+            let _ = run_catalog_sync_shared(
+                &sync_storage,
+                &sync_lock,
+                &catalog_sync_client,
+                &app_handle,
+                false,
+            )
+            .await;
 
             let mut interval = tokio::time::interval(Duration::from_secs(6 * 3_600));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -207,7 +222,14 @@ impl AppState {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        let _ = run_catalog_sync_shared(&sync_storage, &sync_lock, &app_handle, false).await;
+                        let _ = run_catalog_sync_shared(
+                            &sync_storage,
+                            &sync_lock,
+                            &catalog_sync_client,
+                            &app_handle,
+                            false,
+                        )
+                        .await;
                     }
                     _ = catalog_rx.changed() => {
                         if *catalog_rx.borrow() {
@@ -318,6 +340,7 @@ impl AppState {
 pub async fn run_catalog_sync_shared(
     storage: &Storage,
     lock: &tokio::sync::Mutex<()>,
+    sync_client: &SyncClientHandle,
     app: &AppHandle,
     force: bool,
 ) -> CoreResult<CatalogSyncResult> {
@@ -330,6 +353,9 @@ pub async fn run_catalog_sync_shared(
     }
     if res.rate_updated || res.pricing_updated || res.subscriptions_updated {
         let _ = app.emit("usage-updated", &res);
+    }
+    if res.recomputed_events_count > 0 {
+        sync_client.notify_local_change();
     }
     Ok(res)
 }

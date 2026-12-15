@@ -260,6 +260,8 @@ mod tests {
                 source: "local_estimation".to_string(),
                 monthly_fee_micro_usd: 15_000_000,
             }],
+            deleted_hourly_buckets: Vec::new(),
+            replace_all_rollups: false,
             payg_snapshots: Vec::new(),
         }
     }

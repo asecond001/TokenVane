@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
@@ -1125,10 +1125,23 @@ async fn official_balance_api_parses_all_vendors_and_enforces_60s_cooldown() {
 }
 
 #[derive(Default)]
+struct MockPlaintextDeviceState {
+    display_name: String,
+    last_seq_ms: i64,
+    full_replace_seq_ms: i64,
+    hourly: BTreeMap<(String, String, i64), (i64, serde_json::Value)>,
+    deleted: BTreeMap<(String, String, i64), (i64, serde_json::Value)>,
+    subs: serde_json::Value,
+    payg: serde_json::Value,
+}
+
+#[derive(Default)]
 struct MockWorkerTransportState {
     expected_token: String,
+    legacy_worker: AtomicBool,
     next_seq: AtomicUsize,
     records: Mutex<Vec<(i64, String, serde_json::Value)>>,
+    plaintext_devices: Mutex<BTreeMap<String, MockPlaintextDeviceState>>,
     raw_push_bodies: Mutex<Vec<String>>,
     sse_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
 }
@@ -1189,6 +1202,7 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 .push(body_text.clone());
 
             let parsed: serde_json::Value = serde_json::from_str(&body_text)?;
+            let is_legacy = self.state.legacy_worker.load(Ordering::SeqCst);
             let seq = (self.state.next_seq.fetch_add(1, Ordering::SeqCst) as i64 + 1) * 1000;
             let mode = parsed
                 .get("mode")
@@ -1208,27 +1222,119 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                     .to_string()
             };
 
-            let item = if mode == "e2ee" {
-                serde_json::json!({
+            if mode == "e2ee" {
+                self.state
+                    .plaintext_devices
+                    .lock()
+                    .expect("pt lock")
+                    .remove(&device_id);
+
+                let replace_device = !is_legacy
+                    && parsed
+                        .get("replace_device_rollups")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                let item = serde_json::json!({
                     "mode": "e2ee",
                     "seq_ms": seq,
                     "device_id": device_id,
                     "encrypted_envelope": parsed["encrypted_envelope"]
-                })
+                });
+                let mut records_guard = self.state.records.lock().expect("records lock");
+                if replace_device {
+                    records_guard.retain(|(_, dev, _)| dev != &device_id);
+                }
+                records_guard.push((seq, device_id.clone(), item));
             } else {
-                serde_json::json!({
+                let env = &parsed["envelope"];
+                let replace_all = !is_legacy
+                    && env
+                        .get("replace_all_rollups")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                let display_name = env
+                    .get("device_display_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&device_id)
+                    .to_string();
+
+                {
+                    let mut pt_guard = self.state.plaintext_devices.lock().expect("pt lock");
+                    let dev = pt_guard.entry(device_id.clone()).or_default();
+                    dev.display_name = display_name;
+                    dev.last_seq_ms = seq;
+                    if replace_all {
+                        dev.full_replace_seq_ms = seq;
+                        dev.hourly.clear();
+                        dev.deleted.clear();
+                    }
+
+                    if let Some(deltas) = env.get("hourly_deltas").and_then(|v| v.as_array()) {
+                        for delta in deltas {
+                            let key = (
+                                delta["provider_id"].as_str().unwrap_or_default().to_string(),
+                                delta["model_id"].as_str().unwrap_or_default().to_string(),
+                                delta["bucket_start_ms"].as_i64().unwrap_or(0),
+                            );
+                            dev.hourly.insert(key.clone(), (seq, delta.clone()));
+                            if !replace_all && !is_legacy {
+                                dev.deleted.remove(&key);
+                            }
+                        }
+                    }
+
+                    if !replace_all && !is_legacy {
+                        if let Some(dels) =
+                            env.get("deleted_hourly_buckets").and_then(|v| v.as_array())
+                        {
+                            for del in dels {
+                                let key = (
+                                    del["provider_id"].as_str().unwrap_or_default().to_string(),
+                                    del["model_id"].as_str().unwrap_or_default().to_string(),
+                                    del["bucket_start_ms"].as_i64().unwrap_or(0),
+                                );
+                                let deleted_at = del["deleted_at_ms"].as_i64().unwrap_or(0);
+                                let should_delete = dev.hourly.get(&key).is_some_and(|(_, v)| {
+                                    v["updated_at_ms"].as_i64().unwrap_or(0) <= deleted_at
+                                });
+                                if should_delete {
+                                    dev.hourly.remove(&key);
+                                }
+                                let should_upsert_tomb =
+                                    dev.deleted.get(&key).is_none_or(|(_, v)| {
+                                        deleted_at >= v["deleted_at_ms"].as_i64().unwrap_or(0)
+                                    });
+                                if should_upsert_tomb {
+                                    dev.deleted.insert(key, (seq, del.clone()));
+                                }
+                            }
+                        }
+                    }
+
+                    dev.subs = env
+                        .get("subscription_snapshots")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    dev.payg = env
+                        .get("payg_snapshots")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!([]));
+                }
+
+                let marker = serde_json::json!({
                     "mode": "plaintext",
                     "seq_ms": seq,
                     "device_id": device_id,
-                    "envelope": parsed["envelope"]
-                })
-            };
-
-            self.state
-                .records
-                .lock()
-                .expect("records lock")
-                .push((seq, device_id.clone(), item));
+                    "envelope": env
+                });
+                self.state
+                    .records
+                    .lock()
+                    .expect("records lock")
+                    .push((seq, device_id.clone(), marker));
+            }
 
             if let Some(tx) = self.state.sse_tx.lock().expect("sse lock").as_ref() {
                 let frame = format!(
@@ -1237,15 +1343,15 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 let _ = tx.send(frame.into_bytes());
             }
 
-            Ok((
-                200,
-                serde_json::json!({
-                    "ok": true,
-                    "server_seq_ms": seq,
-                    "mode": mode
-                })
-                .to_string(),
-            ))
+            let mut resp_obj = serde_json::json!({
+                "ok": true,
+                "server_seq_ms": seq,
+                "mode": mode
+            });
+            if !is_legacy {
+                resp_obj["rollup_replace_supported"] = serde_json::Value::Bool(true);
+            }
+            Ok((200, resp_obj.to_string()))
         })
     }
 
@@ -1272,14 +1378,74 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let exclude = params.get("exclude_device").map(String::as_str).unwrap_or("");
+            let is_legacy = self.state.legacy_worker.load(Ordering::SeqCst);
 
-            let guard = self.state.records.lock().expect("records lock");
-            let max_seq = guard.iter().map(|(seq, _, _)| *seq).max().unwrap_or(since);
-            let items: Vec<serde_json::Value> = guard
-                .iter()
-                .filter(|(seq, dev_id, _)| *seq > since && dev_id != exclude)
-                .map(|(_, _, item)| item.clone())
-                .collect();
+            let mut max_seq = since;
+            let mut items: Vec<serde_json::Value> = Vec::new();
+
+            {
+                let pt_guard = self.state.plaintext_devices.lock().expect("pt lock");
+                for (dev_id, dev) in pt_guard.iter() {
+                    if dev.last_seq_ms > max_seq {
+                        max_seq = dev.last_seq_ms;
+                    }
+                    if dev.last_seq_ms <= since || dev_id == exclude {
+                        continue;
+                    }
+                    let should_replace = !is_legacy && dev.full_replace_seq_ms > since;
+                    let hourly_deltas: Vec<serde_json::Value> = dev
+                        .hourly
+                        .values()
+                        .filter(|(row_seq, _)| should_replace || *row_seq > since)
+                        .map(|(_, val)| val.clone())
+                        .collect();
+                    let deleted_buckets: Vec<serde_json::Value> = if should_replace || is_legacy {
+                        Vec::new()
+                    } else {
+                        dev.deleted
+                            .values()
+                            .filter(|(row_seq, _)| *row_seq > since)
+                            .map(|(_, val)| val.clone())
+                            .collect()
+                    };
+                    let mut env_obj = serde_json::json!({
+                        "schema_version": 1,
+                        "device_id": dev_id,
+                        "device_display_name": dev.display_name,
+                        "generated_at_ms": dev.last_seq_ms,
+                        "since_watermark_ms": since,
+                        "hourly_deltas": hourly_deltas,
+                        "subscription_snapshots": dev.subs,
+                        "payg_snapshots": dev.payg,
+                    });
+                    if should_replace {
+                        env_obj["replace_all_rollups"] = serde_json::Value::Bool(true);
+                    }
+                    if !deleted_buckets.is_empty() {
+                        env_obj["deleted_hourly_buckets"] = serde_json::Value::Array(deleted_buckets);
+                    }
+                    items.push(serde_json::json!({
+                        "mode": "plaintext",
+                        "seq_ms": dev.last_seq_ms,
+                        "device_id": dev_id,
+                        "envelope": env_obj,
+                    }));
+                }
+            }
+
+            {
+                let guard = self.state.records.lock().expect("records lock");
+                if let Some(rec_max) = guard.iter().map(|(seq, _, _)| *seq).max() {
+                    max_seq = max_seq.max(rec_max);
+                }
+                for (seq, dev_id, item) in guard.iter() {
+                    if item["mode"].as_str() == Some("e2ee") && *seq > since && dev_id != exclude {
+                        items.push(item.clone());
+                    }
+                }
+            }
+
+            items.sort_by_key(|v| v["seq_ms"].as_i64().unwrap_or(0));
 
             Ok((
                 200,
@@ -1645,6 +1811,338 @@ async fn cloud_sync_pushes_payg_only_updates_when_watermark_nonzero() {
     assert_eq!(remote_payg.len(), 1);
     assert_eq!(remote_payg[0].account_id, "payg_ds_only");
     assert_eq!(remote_payg[0].remaining_manual_balance_micro_usd, Some(25_000_000));
+}
+
+#[tokio::test]
+async fn cloud_sync_full_replace_and_incremental_tombstones_purge_stale_buckets_plaintext_and_e2ee() {
+    use tokvane_collectors::{
+        run_sync_cycle_with_transport, set_sync_credentials, SyncHttpTransport,
+    };
+
+    let worker_url = "https://sync.example.workers.dev";
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let bucket_ms = (now_ms / 3_600_000) * 3_600_000;
+
+    // 1. Plaintext: recompute_all_costs triggers full_replace purging stale model buckets,
+    //    and single-bucket model upgrade triggers incremental deleted_hourly_buckets tombstone.
+    let hub_state = Arc::new(MockWorkerTransportState {
+        expected_token: "sync-replace-secret".to_string(),
+        ..Default::default()
+    });
+    let transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+        state: Arc::clone(&hub_state),
+    });
+
+    let storage_a = Storage::open_in_memory().expect("db a");
+    let creds_a = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_a, Some("sync-replace-secret"), None).expect("creds a");
+    storage_a
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("cfg a");
+
+    // Seed Device A with an Antigravity event and push it, then plant a legacy worker row directly on Worker
+    // to simulate an earlier pre-v0.5.9 sync before recompute/migration ran.
+    seed_device_usage_event(&storage_a, "ev-rep-1", 2_000, bucket_ms + 1_000);
+    run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("initial push");
+
+    let dev_a_id = storage_a.local_device().expect("dev a").device_id;
+    {
+        let mut pt = hub_state.plaintext_devices.lock().expect("pt lock");
+        let dev = pt.get_mut(&dev_a_id).expect("dev a entry");
+        dev.hourly.insert(
+            ("antigravity".to_string(), "gemini-flash-worker".to_string(), bucket_ms),
+            (
+                dev.last_seq_ms,
+                serde_json::json!({
+                    "provider_id": "antigravity",
+                    "model_id": "gemini-flash-worker",
+                    "bucket_start_ms": bucket_ms,
+                    "request_count": 4,
+                    "observable_step_count": 4,
+                    "input_tokens": 9_999,
+                    "output_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "estimated_cost_micro_usd": 5_000,
+                    "cache_saved_micro_usd": 0,
+                    "total_duration_ms": 1_000,
+                    "tps_sample_count": 1,
+                    "tps_sum": 50.0,
+                    "max_output_tps": 50.0,
+                    "updated_at_ms": bucket_ms + 1_000
+                }),
+            ),
+        );
+    }
+
+    let storage_b = Storage::open_in_memory().expect("db b");
+    let creds_b = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_b, Some("sync-replace-secret"), None).expect("creds b");
+    storage_b
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("cfg b");
+    run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("initial pull b");
+    let before_ov_b = storage_b
+        .query_overview(
+            &AnalyticsFilter {
+                start_ms: bucket_ms - 3_600_000,
+                end_ms: bucket_ms + 3_600_000,
+                provider_id: None,
+                device_id: None,
+                tz_offset_minutes: 0,
+                all_time: false,
+            },
+            now_ms,
+        )
+        .expect("ov b before");
+    assert_eq!(before_ov_b.total_tokens, 2_550 + 10_099);
+
+    // Recompute on Device A sets full_rollup_push_state = 1 -> next sync cycle pushes replace_all_rollups=true.
+    storage_a.recompute_all_costs_and_rollups().expect("recompute a");
+    let push_rep = run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("replace push a");
+    assert_eq!(push_rep.pushed_hourly_deltas, 1);
+    assert_eq!(
+        storage_a.get_sync_config_state().expect("cfg a").full_rollup_push_state,
+        0
+    );
+
+    let pull_rep_b = run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("replace pull b");
+    assert_eq!(pull_rep_b.deleted_hourly_buckets, 2);
+    let after_ov_b = storage_b
+        .query_overview(
+            &AnalyticsFilter {
+                start_ms: bucket_ms - 3_600_000,
+                end_ms: bucket_ms + 3_600_000,
+                provider_id: None,
+                device_id: None,
+                tz_offset_minutes: 0,
+                all_time: false,
+            },
+            now_ms,
+        )
+        .expect("ov b after");
+    assert_eq!(after_ov_b.total_tokens, 2_550);
+
+    // Now simulate a single-bucket model upgrade (`codex-unknown` -> `gpt-5.3-codex`) on Device A.
+    let mut codex_ev = tokvane_core::domain::NormalizedUsageEvent {
+        event_id: "ev-codex-single".to_string(),
+        device_id: dev_a_id.clone(),
+        provider_id: provider_ids::CODEX.to_string(),
+        session_id: "s-codex".to_string(),
+        project_label: "proj".to_string(),
+        model_id: "codex-unknown".to_string(),
+        timestamp_ms: bucket_ms + 2_000,
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(40.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage_a
+        .ingest_events_with_cursor(&[codex_ev.clone()], None, &[])
+        .expect("ingest unknown");
+    run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("push unknown");
+    run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("pull unknown");
+
+    codex_ev.model_id = "gpt-5.3-codex".to_string();
+    storage_a
+        .ingest_events_with_cursor(&[codex_ev], None, &[])
+        .expect("upgrade codex model");
+    let push_tomb = run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("push tombstone");
+    assert_eq!(push_tomb.pushed_deleted_buckets, 1);
+
+    let pull_tomb = run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("pull tombstone");
+    assert_eq!(pull_tomb.deleted_hourly_buckets, 1);
+    let b_models_report = storage_b
+        .query_models_pricing(&AnalyticsFilter {
+            start_ms: bucket_ms - 3_600_000,
+            end_ms: bucket_ms + 3_600_000,
+            provider_id: None,
+            device_id: None,
+            tz_offset_minutes: 0,
+            all_time: false,
+        })
+        .expect("query b models");
+    let mut b_models: Vec<String> = b_models_report
+        .rows
+        .into_iter()
+        .map(|m| m.model_id)
+        .collect();
+    b_models.sort();
+    assert_eq!(
+        b_models,
+        vec!["claude-sonnet-4-5".to_string(), "gpt-5.3-codex".to_string()]
+    );
+
+    // 2. E2EE mode: recompute clears stale encrypted Worker envelopes and prunes Device B on pull.
+    let e2ee_state = Arc::new(MockWorkerTransportState {
+        expected_token: "sync-e2ee-secret".to_string(),
+        ..Default::default()
+    });
+    let e2ee_transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+        state: Arc::clone(&e2ee_state),
+    });
+    let storage_e1 = Storage::open_in_memory().expect("e1");
+    let creds_e1 = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_e1, Some("sync-e2ee-secret"), Some("e2ee-pass-1"))
+        .expect("creds e1");
+    storage_e1
+        .update_sync_config_state(true, Some(worker_url), true, None)
+        .expect("cfg e1");
+    seed_device_usage_event(&storage_e1, "ev-e-1", 4_000, bucket_ms + 3_000);
+    run_sync_cycle_with_transport(&storage_e1, &creds_e1, e2ee_transport.as_ref(), false)
+        .await
+        .expect("e1 initial push");
+    assert_eq!(e2ee_state.records.lock().expect("rec").len(), 1);
+
+    storage_e1
+        .recompute_all_costs_and_rollups()
+        .expect("e1 recompute");
+    run_sync_cycle_with_transport(&storage_e1, &creds_e1, e2ee_transport.as_ref(), false)
+        .await
+        .expect("e1 replace push");
+    // Prior E2EE envelope was pruned via replace_device_rollups=true, leaving only 1 fresh snapshot.
+    assert_eq!(e2ee_state.records.lock().expect("rec").len(), 1);
+}
+
+#[tokio::test]
+async fn cloud_sync_handles_legacy_worker_gracefully_until_upgraded_and_forced() {
+    use tokvane_collectors::{
+        run_sync_cycle_with_transport, set_sync_credentials, SyncHttpTransport,
+    };
+
+    let worker_url = "https://sync.example.workers.dev";
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let bucket_ms = (now_ms / 3_600_000) * 3_600_000;
+
+    let hub_state = Arc::new(MockWorkerTransportState {
+        expected_token: "sync-legacy-secret".to_string(),
+        legacy_worker: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+        state: Arc::clone(&hub_state),
+    });
+
+    let storage_a = Storage::open_in_memory().expect("db a");
+    let creds_a = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_a, Some("sync-legacy-secret"), None).expect("creds a");
+    storage_a
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("cfg a");
+    seed_device_usage_event(&storage_a, "ev-leg-1", 1_000, bucket_ms + 1_000);
+
+    run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("initial legacy push");
+    // Legacy worker omits rollup_replace_supported -> state transitions to 2 (PendingWorkerUpgrade).
+    assert_eq!(
+        storage_a.get_sync_config_state().expect("cfg").full_rollup_push_state,
+        2
+    );
+
+    // Plant stale worker bucket directly in legacy Worker store.
+    let dev_a_id = storage_a.local_device().expect("dev a").device_id;
+    {
+        let mut pt = hub_state.plaintext_devices.lock().expect("pt lock");
+        let dev = pt.get_mut(&dev_a_id).expect("dev a");
+        dev.hourly.insert(
+            ("antigravity".to_string(), "gemini-flash-worker".to_string(), bucket_ms),
+            (
+                dev.last_seq_ms,
+                serde_json::json!({
+                    "provider_id": "antigravity",
+                    "model_id": "gemini-flash-worker",
+                    "bucket_start_ms": bucket_ms,
+                    "request_count": 2,
+                    "observable_step_count": 2,
+                    "input_tokens": 8_000,
+                    "output_tokens": 200,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "estimated_cost_micro_usd": 4_000,
+                    "cache_saved_micro_usd": 0,
+                    "total_duration_ms": 1_000,
+                    "tps_sample_count": 1,
+                    "tps_sum": 40.0,
+                    "max_output_tps": 40.0,
+                    "updated_at_ms": bucket_ms + 1_000
+                }),
+            ),
+        );
+    }
+
+    // Subsequent background sync (force_push=false) must NOT loop full-replace when state == 2.
+    let bg_rep = run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), false)
+        .await
+        .expect("background incremental push");
+    assert_eq!(bg_rep.pushed_hourly_deltas, 0);
+    assert_eq!(
+        storage_a.get_sync_config_state().expect("cfg").full_rollup_push_state,
+        2
+    );
+
+    // Worker gets upgraded (legacy_worker = false) and user clicks Sync Now (force_push = true).
+    hub_state.legacy_worker.store(false, Ordering::SeqCst);
+    let upgrade_rep =
+        run_sync_cycle_with_transport(&storage_a, &creds_a, transport.as_ref(), true)
+            .await
+            .expect("forced upgrade push");
+    assert_eq!(upgrade_rep.pushed_hourly_deltas, 1);
+    assert_eq!(
+        storage_a.get_sync_config_state().expect("cfg").full_rollup_push_state,
+        0
+    );
+
+    let storage_b = Storage::open_in_memory().expect("db b");
+    let creds_b = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_b, Some("sync-legacy-secret"), None).expect("creds b");
+    storage_b
+        .update_sync_config_state(true, Some(worker_url), false, None)
+        .expect("cfg b");
+    run_sync_cycle_with_transport(&storage_b, &creds_b, transport.as_ref(), false)
+        .await
+        .expect("pull b after upgrade");
+    let b_models_report = storage_b
+        .query_models_pricing(&AnalyticsFilter {
+            start_ms: bucket_ms - 3_600_000,
+            end_ms: bucket_ms + 3_600_000,
+            provider_id: None,
+            device_id: None,
+            tz_offset_minutes: 0,
+            all_time: false,
+        })
+        .expect("models b");
+    let b_models: Vec<String> = b_models_report
+        .rows
+        .into_iter()
+        .map(|m| m.model_id)
+        .collect();
+    assert_eq!(b_models, vec!["claude-sonnet-4-5".to_string()]);
 }
 
 #[test]

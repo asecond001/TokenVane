@@ -58,6 +58,8 @@ pub struct SyncPullIngestReport {
     pub items_received: usize,
     pub envelopes_applied: usize,
     pub hourly_buckets_applied: usize,
+    #[serde(default)]
+    pub hourly_buckets_deleted: usize,
     pub subscription_snapshots_applied: usize,
     #[serde(default)]
     pub payg_snapshots_applied: usize,
@@ -424,6 +426,7 @@ impl Storage {
             let mut affected_days: BTreeSet<(String, i64)> = BTreeSet::new();
             let mut envelopes_applied = 0usize;
             let mut hourly_buckets_applied = 0usize;
+            let mut hourly_buckets_deleted = 0usize;
             let mut subscription_snapshots_applied = 0usize;
             let mut payg_snapshots_applied = 0usize;
             let mut applied_devices: BTreeMap<String, ()> = BTreeMap::new();
@@ -439,6 +442,7 @@ impl Storage {
                 if outcome.device_id != local_dev.device_id {
                     envelopes_applied += 1;
                     hourly_buckets_applied += outcome.hourly_buckets_applied;
+                    hourly_buckets_deleted += outcome.hourly_buckets_deleted;
                     subscription_snapshots_applied += outcome.subscription_snapshots_applied;
                     payg_snapshots_applied += outcome.payg_snapshots_applied;
                     applied_devices.insert(outcome.device_id, ());
@@ -464,6 +468,7 @@ impl Storage {
                 items_received,
                 envelopes_applied,
                 hourly_buckets_applied,
+                hourly_buckets_deleted,
                 subscription_snapshots_applied,
                 payg_snapshots_applied,
                 next_since_ms: pull.next_since_ms,
@@ -811,6 +816,8 @@ mod tests {
                 max_output_tps: 78.0,
                 updated_at_ms: base_ms + 4_000,
             }],
+            deleted_hourly_buckets: Vec::new(),
+            replace_all_rollups: false,
             subscription_snapshots: vec![SyncSubscriptionSnapshot {
                 plan_id: "claude_max_5x".to_string(),
                 provider_id: "claude_code".to_string(),
@@ -1125,6 +1132,8 @@ mod tests {
                         monthly_fee_micro_usd: 0,
                     }],
                     payg_snapshots: vec![],
+                    deleted_hourly_buckets: Vec::new(),
+                    replace_all_rollups: false,
                 }),
                 encrypted_envelope: None,
             }],
@@ -1176,5 +1185,158 @@ mod tests {
             .expect("widget snapshot");
         assert_eq!(snap.primary_quotas.len(), 1);
         assert_eq!(snap.primary_quotas[0].resets_at_ms, None);
+    }
+
+    #[test]
+    fn remote_ingest_replace_all_rollups_purges_stale_models_and_days_cleanly() {
+        let storage = Storage::open_in_memory().expect("open memory");
+        let day1 = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 10, 8, 0, 0)
+            .single()
+            .expect("day1")
+            .timestamp_millis();
+        let day2 = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 15, 8, 0, 0)
+            .single()
+            .expect("day2")
+            .timestamp_millis();
+
+        // First pull plants pre-v0.5.9 model names across day1 & day2.
+        let legacy_pull = SyncPullResponseV1 {
+            ok: true,
+            error: None,
+            server_seq_ms: 100,
+            next_since_ms: 100,
+            has_more: false,
+            items: vec![SyncPullItemV1 {
+                mode: "plaintext".to_string(),
+                seq_ms: 100,
+                device_id: "desktop-a".to_string(),
+                envelope: Some(SyncEnvelopeV1 {
+                    schema_version: 1,
+                    device_id: "desktop-a".to_string(),
+                    device_display_name: "Desktop-A".to_string(),
+                    generated_at_ms: day2 + 1_000,
+                    since_watermark_ms: 0,
+                    hourly_deltas: vec![
+                        SyncHourlyDelta {
+                            provider_id: "antigravity".to_string(),
+                            model_id: "gemini-flash-worker".to_string(),
+                            bucket_start_ms: day1,
+                            request_count: 5,
+                            observable_step_count: 5,
+                            input_tokens: 1_000,
+                            output_tokens: 200,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            estimated_cost_micro_usd: 1_100,
+                            cache_saved_micro_usd: 0,
+                            total_duration_ms: 1_000,
+                            tps_sample_count: 1,
+                            tps_sum: 50.0,
+                            max_output_tps: 50.0,
+                            updated_at_ms: day1 + 500,
+                        },
+                        SyncHourlyDelta {
+                            provider_id: "antigravity".to_string(),
+                            model_id: "orchestrator-neon".to_string(),
+                            bucket_start_ms: day2,
+                            request_count: 3,
+                            observable_step_count: 3,
+                            input_tokens: 2_000,
+                            output_tokens: 400,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            estimated_cost_micro_usd: 8_800,
+                            cache_saved_micro_usd: 0,
+                            total_duration_ms: 1_500,
+                            tps_sample_count: 1,
+                            tps_sum: 60.0,
+                            max_output_tps: 60.0,
+                            updated_at_ms: day2 + 500,
+                        },
+                    ],
+                    deleted_hourly_buckets: Vec::new(),
+                    replace_all_rollups: false,
+                    subscription_snapshots: Vec::new(),
+                    payg_snapshots: Vec::new(),
+                }),
+                encrypted_envelope: None,
+            }],
+        };
+        let legacy_json = serde_json::to_string(&legacy_pull).expect("serialize legacy");
+        storage
+            .ingest_sync_pull_payload(&legacy_json, None, day2 + 2_000)
+            .expect("ingest legacy");
+
+        // Second pull carries authoritative replace_all_rollups=true snapshot containing only day2's canonical model.
+        let replace_pull = SyncPullResponseV1 {
+            ok: true,
+            error: None,
+            server_seq_ms: 200,
+            next_since_ms: 200,
+            has_more: false,
+            items: vec![SyncPullItemV1 {
+                mode: "plaintext".to_string(),
+                seq_ms: 200,
+                device_id: "desktop-a".to_string(),
+                envelope: Some(SyncEnvelopeV1 {
+                    schema_version: 1,
+                    device_id: "desktop-a".to_string(),
+                    device_display_name: "Desktop-A".to_string(),
+                    generated_at_ms: day2 + 5_000,
+                    since_watermark_ms: 0,
+                    hourly_deltas: vec![SyncHourlyDelta {
+                        provider_id: "antigravity".to_string(),
+                        model_id: "gemini-4-neon".to_string(),
+                        bucket_start_ms: day2,
+                        request_count: 3,
+                        observable_step_count: 3,
+                        input_tokens: 2_000,
+                        output_tokens: 400,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        reasoning_tokens: 0,
+                        estimated_cost_micro_usd: 12_000,
+                        cache_saved_micro_usd: 0,
+                        total_duration_ms: 1_500,
+                        tps_sample_count: 1,
+                        tps_sum: 60.0,
+                        max_output_tps: 60.0,
+                        updated_at_ms: day2 + 4_000,
+                    }],
+                    deleted_hourly_buckets: Vec::new(),
+                    replace_all_rollups: true,
+                    subscription_snapshots: Vec::new(),
+                    payg_snapshots: Vec::new(),
+                }),
+                encrypted_envelope: None,
+            }],
+        };
+        let replace_json = serde_json::to_string(&replace_pull).expect("serialize replace");
+        let report = storage
+            .ingest_sync_pull_payload(&replace_json, None, day2 + 6_000)
+            .expect("ingest replace");
+        assert_eq!(report.hourly_buckets_deleted, 2);
+        assert_eq!(report.hourly_buckets_applied, 1);
+
+        storage
+            .with_conn(|conn| {
+                let h_rows: Vec<(String, i64)> = conn
+                    .prepare("SELECT model_id, estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = 'desktop-a'")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                assert_eq!(h_rows, vec![("gemini-4-neon".to_string(), 12_000)]);
+
+                let d_rows: Vec<(String, i64)> = conn
+                    .prepare("SELECT model_id, estimated_cost_micro_usd FROM usage_daily_rollups WHERE device_id = 'desktop-a'")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                assert_eq!(d_rows, vec![("gemini-4-neon".to_string(), 12_000)]);
+                Ok(())
+            })
+            .expect("verify purged rollups");
     }
 }

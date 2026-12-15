@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 20;
+pub const CURRENT_SCHEMA_VERSION: i64 = 21;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -264,6 +264,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 20 {
         migrate_v19_to_v20(conn, now_ms)?;
+    }
+
+    if current_version < 21 {
+        migrate_v20_to_v21(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1360,6 +1364,60 @@ fn migrate_v19_to_v20(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     if models_changed || pricing_updated {
         crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
     }
+    Ok(())
+}
+
+/// Adds local hourly-rollup tombstones (`local_rollup_tombstones`) and full-rollup
+/// replacement tracking columns on `sync_state`, queuing a one-time authoritative
+/// rollup snapshot push for already-synced databases so Workers prune pre-canonical
+/// model buckets cleanly.
+fn migrate_v20_to_v21(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS local_rollup_tombstones (
+            device_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            bucket_start_ms INTEGER NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (device_id, provider_id, model_id, bucket_start_ms)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_rollup_tombstones_deleted
+            ON local_rollup_tombstones(deleted_at_ms);
+        "#,
+    )?;
+
+    add_column_if_missing(
+        &tx,
+        "sync_state",
+        "full_rollup_push_state",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "sync_state",
+        "full_rollup_push_epoch",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    tx.execute(
+        r#"
+        UPDATE sync_state
+        SET full_rollup_push_state = 1,
+            full_rollup_push_epoch = full_rollup_push_epoch + 1,
+            updated_at_ms = ?1
+        WHERE id = 1 AND last_push_watermark_ms > 0
+        "#,
+        params![now_ms],
+    )?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![21i64, now_ms],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

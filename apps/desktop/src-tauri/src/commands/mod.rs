@@ -312,7 +312,7 @@ pub async fn upsert_model_pricing_override(
     recompute_history: bool,
 ) -> Result<usize, IpcError> {
     entry.is_user_override = true;
-    run_storage(&state, move |s| {
+    let updated = run_storage(&state, move |s| {
         s.upsert_model_pricing(&entry)?;
         if recompute_history {
             Ok(s.recompute_all_costs_and_rollups()?)
@@ -320,7 +320,11 @@ pub async fn upsert_model_pricing_override(
             Ok(0)
         }
     })
-    .await
+    .await?;
+    if recompute_history {
+        state.sync_client.notify_local_change();
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -329,7 +333,7 @@ pub async fn delete_model_pricing_override(
     model_pattern: String,
     recompute_history: bool,
 ) -> Result<usize, IpcError> {
-    run_storage(&state, move |s| {
+    let updated = run_storage(&state, move |s| {
         s.delete_model_pricing_override(&model_pattern)?;
         if recompute_history {
             Ok(s.recompute_all_costs_and_rollups()?)
@@ -337,12 +341,18 @@ pub async fn delete_model_pricing_override(
             Ok(0)
         }
     })
-    .await
+    .await?;
+    if recompute_history {
+        state.sync_client.notify_local_change();
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
 pub async fn recompute_all_costs(state: State<'_, AppState>) -> Result<usize, IpcError> {
-    run_storage(&state, |s| Ok(s.recompute_all_costs_and_rollups()?)).await
+    let updated = run_storage(&state, |s| Ok(s.recompute_all_costs_and_rollups()?)).await?;
+    state.sync_client.notify_local_change();
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1451,6 +1461,9 @@ pub async fn provision_cloud_sync_worker(
             storage
                 .update_sync_config_state(true, Some(&worker_url), e2ee_enabled, salt.as_deref())
                 .map_err(IpcError::from)?;
+            storage
+                .request_full_rollup_push(Utc::now().timestamp_millis())
+                .map_err(IpcError::from)?;
             sync_client.reconfigure();
             Ok(())
         })
@@ -1466,7 +1479,10 @@ pub async fn provision_cloud_sync_worker(
         }
         if let Ok(report) = state.sync_client.trigger_now().await {
             initial_sync_ok = true;
-            if report.applied_hourly_buckets > 0 || report.applied_subscriptions > 0 {
+            if report.applied_hourly_buckets > 0
+                || report.deleted_hourly_buckets > 0
+                || report.applied_subscriptions > 0
+            {
                 let _ = app.emit("usage-updated", &report);
             }
             break;
@@ -1546,7 +1562,10 @@ pub async fn trigger_cloud_sync_now(
         .trigger_now()
         .await
         .map_err(IpcError::from)?;
-    if report.applied_hourly_buckets > 0 || report.applied_subscriptions > 0 {
+    if report.applied_hourly_buckets > 0
+        || report.deleted_hourly_buckets > 0
+        || report.applied_subscriptions > 0
+    {
         let _ = app.emit("usage-updated", &report);
     }
     Ok(report)

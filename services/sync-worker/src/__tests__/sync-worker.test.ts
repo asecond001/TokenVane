@@ -5,6 +5,7 @@ import {
   type SqlAdapter,
   type SyncEnvelopeV1,
   type SyncPullResponseV1,
+  type SyncPushResponseV1,
 } from '../hub.js';
 import { handleWorkerFetch, type WorkerEnv } from '../index.js';
 
@@ -215,6 +216,459 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
     expect(pullAData.items).toHaveLength(0);
   });
 
+  it('purges stale model buckets on replace_all_rollups push and propagates authoritative snapshot even after incremental follow-ups', async () => {
+    const authHeaders = {
+      Authorization: 'Bearer super-secret-sync-token-2026',
+      'Content-Type': 'application/json',
+    };
+
+    const legacyEnv: SyncEnvelopeV1 = {
+      ...makeEnvelope('dev-a', 'Workstation A', 1000),
+      hourly_deltas: [
+        {
+          provider_id: 'antigravity',
+          model_id: 'gemini-flash-worker',
+          bucket_start_ms: 1_776_000_000_000,
+          request_count: 5,
+          observable_step_count: 5,
+          input_tokens: 1000,
+          output_tokens: 200,
+          cache_read_tokens: 300,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          estimated_cost_micro_usd: 1_115,
+          cache_saved_micro_usd: 450,
+          total_duration_ms: 2_000,
+          tps_sample_count: 1,
+          tps_sum: 60.0,
+          max_output_tps: 60.0,
+          updated_at_ms: 1_776_000_000_500,
+        },
+        {
+          provider_id: 'antigravity',
+          model_id: 'orchestrator-neon',
+          bucket_start_ms: 1_776_000_000_000,
+          request_count: 2,
+          observable_step_count: 2,
+          input_tokens: 500,
+          output_tokens: 100,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          estimated_cost_micro_usd: 2_200,
+          cache_saved_micro_usd: 0,
+          total_duration_ms: 1_000,
+          tps_sample_count: 1,
+          tps_sum: 50.0,
+          max_output_tps: 50.0,
+          updated_at_ms: 1_776_000_000_500,
+        },
+      ],
+    };
+
+    const firstPushRes = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'plaintext', envelope: legacyEnv }),
+      }),
+      env
+    );
+    expect(firstPushRes.status).toBe(200);
+    const firstPush = (await firstPushRes.json()) as SyncPushResponseV1;
+    expect(firstPush.rollup_replace_supported).toBe(true);
+    const seqBeforeReplace = firstPush.server_seq_ms;
+
+    // Device A runs local migration & sends replace_all_rollups snapshot with canonical models
+    const replaceEnv: SyncEnvelopeV1 = {
+      ...makeEnvelope('dev-a', 'Workstation A', 2000),
+      replace_all_rollups: true,
+      hourly_deltas: [
+        {
+          provider_id: 'antigravity',
+          model_id: 'gemini-4-hydrogen',
+          bucket_start_ms: 1_776_000_000_000,
+          request_count: 5,
+          observable_step_count: 5,
+          input_tokens: 1000,
+          output_tokens: 200,
+          cache_read_tokens: 300,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          estimated_cost_micro_usd: 3_023,
+          cache_saved_micro_usd: 428,
+          total_duration_ms: 2_000,
+          tps_sample_count: 1,
+          tps_sum: 60.0,
+          max_output_tps: 60.0,
+          updated_at_ms: 1_776_000_005_000,
+        },
+      ],
+    };
+    const replacePushRes = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'plaintext', envelope: replaceEnv }),
+      }),
+      env
+    );
+    expect(replacePushRes.status).toBe(200);
+    const replacePush = (await replacePushRes.json()) as SyncPushResponseV1;
+    expect(replacePush.rollup_replace_supported).toBe(true);
+
+    // Follow-up incremental push from Device A after replace_all_rollups
+    const followUpRes = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'plaintext',
+          envelope: {
+            ...makeEnvelope('dev-a', 'Workstation A', 500),
+            hourly_deltas: [
+              {
+                provider_id: 'antigravity',
+                model_id: 'gemini-4-neon',
+                bucket_start_ms: 1_776_003_600_000,
+                request_count: 1,
+                observable_step_count: 1,
+                input_tokens: 500,
+                output_tokens: 100,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 3_000,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 1_000,
+                tps_sample_count: 1,
+                tps_sum: 50.0,
+                max_output_tps: 50.0,
+                updated_at_ms: 1_776_003_600_500,
+              },
+            ],
+          },
+        }),
+      }),
+      env
+    );
+    expect(followUpRes.status).toBe(200);
+    const followUpPush = (await followUpRes.json()) as SyncPushResponseV1;
+
+    // Both incremental puller (since=seqBeforeReplace) and fresh puller (since=0) must receive replace_all_rollups=true and zero legacy rows
+    for (const since of [seqBeforeReplace, 0]) {
+      const pullRes = await handleWorkerFetch(
+        new Request(`https://sync.example.com/v1/sync/pull?since=${since}&exclude_device=dev-b`, {
+          headers: { Authorization: 'Bearer super-secret-sync-token-2026' },
+        }),
+        env
+      );
+      expect(pullRes.status).toBe(200);
+      const pull = (await pullRes.json()) as SyncPullResponseV1;
+      expect(pull.items).toHaveLength(1);
+      const pulledEnv = pull.items[0].envelope!;
+      expect(pulledEnv.replace_all_rollups).toBe(true);
+      expect(pulledEnv.deleted_hourly_buckets).toBeUndefined();
+      expect(pulledEnv.hourly_deltas.map((d) => d.model_id).sort()).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-4-neon',
+      ]);
+    }
+
+    // Subsequent incremental pull after followUpPush.server_seq_ms returns empty & next incremental stays non-replace
+    const incPushRes = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'plaintext',
+          envelope: makeEnvelope('dev-a', 'Workstation A', 300),
+        }),
+      }),
+      env
+    );
+    expect(incPushRes.status).toBe(200);
+
+    const incPullRes = await handleWorkerFetch(
+      new Request(
+        `https://sync.example.com/v1/sync/pull?since=${followUpPush.server_seq_ms}&exclude_device=dev-b`,
+        { headers: { Authorization: 'Bearer super-secret-sync-token-2026' } }
+      ),
+      env
+    );
+    const incPull = (await incPullRes.json()) as SyncPullResponseV1;
+    expect(incPull.items).toHaveLength(1);
+    expect(incPull.items[0].envelope?.replace_all_rollups).toBeUndefined();
+    expect(incPull.items[0].envelope?.hourly_deltas.map((d) => d.model_id)).toEqual([
+      'claude-sonnet-4-5',
+    ]);
+  });
+
+  it('applies incremental deleted_hourly_buckets tombstones with LWW timestamp guard and clears on resurrection', async () => {
+    const authHeaders = {
+      Authorization: 'Bearer super-secret-sync-token-2026',
+      'Content-Type': 'application/json',
+    };
+
+    const push1 = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'plaintext',
+          envelope: {
+            ...makeEnvelope('dev-a', 'Workstation A', 100),
+            hourly_deltas: [
+              {
+                provider_id: 'codex',
+                model_id: 'codex-unknown',
+                bucket_start_ms: 1_776_000_000_000,
+                request_count: 1,
+                observable_step_count: 0,
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 625,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 500,
+                tps_sample_count: 1,
+                tps_sum: 40.0,
+                max_output_tps: 40.0,
+                updated_at_ms: 1_776_000_001_000,
+              },
+              {
+                provider_id: 'antigravity',
+                model_id: 'antigravity-planner',
+                bucket_start_ms: 1_776_000_000_000,
+                request_count: 1,
+                observable_step_count: 0,
+                input_tokens: 200,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 750,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 500,
+                tps_sample_count: 1,
+                tps_sum: 40.0,
+                max_output_tps: 40.0,
+                updated_at_ms: 1_776_000_010_000,
+              },
+            ],
+          },
+        }),
+      }),
+      env
+    );
+    const seq1 = ((await push1.json()) as SyncPushResponseV1).server_seq_ms;
+
+    // Delete codex-unknown (deleted_at_ms >= updated_at_ms) AND attempt stale delete on antigravity-planner (deleted_at_ms < updated_at_ms)
+    const pushDel = await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'plaintext',
+          envelope: {
+            ...makeEnvelope('dev-a', 'Workstation A', 200),
+            hourly_deltas: [
+              {
+                provider_id: 'codex',
+                model_id: 'gpt-5.3-codex',
+                bucket_start_ms: 1_776_000_000_000,
+                request_count: 1,
+                observable_step_count: 0,
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 1_000,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 500,
+                tps_sample_count: 1,
+                tps_sum: 40.0,
+                max_output_tps: 40.0,
+                updated_at_ms: 1_776_000_002_000,
+              },
+            ],
+            deleted_hourly_buckets: [
+              {
+                provider_id: 'codex',
+                model_id: 'codex-unknown',
+                bucket_start_ms: 1_776_000_000_000,
+                deleted_at_ms: 1_776_000_002_000,
+              },
+              {
+                provider_id: 'antigravity',
+                model_id: 'antigravity-planner',
+                bucket_start_ms: 1_776_000_000_000,
+                deleted_at_ms: 1_776_000_005_000, // older than 1_776_000_010_000 -> must NOT delete row
+              },
+            ],
+          },
+        }),
+      }),
+      env
+    );
+    const seq2 = ((await pushDel.json()) as SyncPushResponseV1).server_seq_ms;
+
+    // Incremental pull since seq1 should see gpt-5.3-codex and both tombstones
+    const pullInc = await (
+      await handleWorkerFetch(
+        new Request(`https://sync.example.com/v1/sync/pull?since=${seq1}&exclude_device=dev-b`, {
+          headers: { Authorization: 'Bearer super-secret-sync-token-2026' },
+        }),
+        env
+      )
+    ).json() as SyncPullResponseV1;
+    expect(pullInc.items[0].envelope?.hourly_deltas.map((d) => d.model_id)).toEqual(['gpt-5.3-codex']);
+    expect(pullInc.items[0].envelope?.deleted_hourly_buckets).toHaveLength(2);
+
+    // Full pull since=0 shows codex-unknown was deleted while antigravity-planner survived LWW
+    const pullFull = await (
+      await handleWorkerFetch(
+        new Request('https://sync.example.com/v1/sync/pull?since=0&exclude_device=dev-b', {
+          headers: { Authorization: 'Bearer super-secret-sync-token-2026' },
+        }),
+        env
+      )
+    ).json() as SyncPullResponseV1;
+    expect(pullFull.items[0].envelope?.hourly_deltas.map((d) => d.model_id).sort()).toEqual([
+      'antigravity-planner',
+      'gpt-5.3-codex',
+    ]);
+
+    // Resurrect codex-unknown -> clears its tombstone
+    await handleWorkerFetch(
+      new Request('https://sync.example.com/v1/sync/push', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'plaintext',
+          envelope: {
+            ...makeEnvelope('dev-a', 'Workstation A', 300),
+            hourly_deltas: [
+              {
+                provider_id: 'codex',
+                model_id: 'codex-unknown',
+                bucket_start_ms: 1_776_000_000_000,
+                request_count: 1,
+                observable_step_count: 0,
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 625,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 500,
+                tps_sample_count: 1,
+                tps_sum: 40.0,
+                max_output_tps: 40.0,
+                updated_at_ms: 1_776_000_009_000,
+              },
+            ],
+          },
+        }),
+      }),
+      env
+    );
+
+    const pullAfterResurrect = await (
+      await handleWorkerFetch(
+        new Request(`https://sync.example.com/v1/sync/pull?since=${seq2}&exclude_device=dev-b`, {
+          headers: { Authorization: 'Bearer super-secret-sync-token-2026' },
+        }),
+        env
+      )
+    ).json() as SyncPullResponseV1;
+    expect(pullAfterResurrect.items[0].envelope?.deleted_hourly_buckets).toBeUndefined();
+    expect(pullAfterResurrect.items[0].envelope?.hourly_deltas.map((d) => d.model_id)).toEqual([
+      'codex-unknown',
+    ]);
+  });
+
+  it('prunes prior E2EE envelopes on replace_device_rollups=true while keeping continuation chunks', async () => {
+    const authHeaders = {
+      Authorization: 'Bearer super-secret-sync-token-2026',
+      'Content-Type': 'application/json',
+    };
+
+    const postE2ee = async (seqMs: number, ciphertext: string, replaceDeviceRollups?: boolean) =>
+      handleWorkerFetch(
+        new Request('https://sync.example.com/v1/sync/push', {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            mode: 'e2ee',
+            ...(replaceDeviceRollups !== undefined ? { replace_device_rollups: replaceDeviceRollups } : {}),
+            encrypted_envelope: {
+              schema_version: 1,
+              device_id: 'dev-e2ee',
+              seq_ms: seqMs,
+              kdf_salt_hex: '00112233445566778899aabbccddeeff',
+              nonce_hex: 'aabbccddeeff001122334455',
+              ciphertext_b64: ciphertext,
+            },
+          }),
+        }),
+        env
+      );
+
+    await postE2ee(100, 'b2xkLTE=');
+    await postE2ee(200, 'b2xkLTI=');
+    // Replace batch 0
+    const replaceResp = await (await postE2ee(300, 'bmV3LTA=', true)).json() as SyncPushResponseV1;
+    expect(replaceResp.rollup_replace_supported).toBe(true);
+    // Continuation batch 1
+    await postE2ee(400, 'bmV3LTE=', false);
+
+    const pull = await (
+      await handleWorkerFetch(
+        new Request('https://sync.example.com/v1/sync/pull?since=0&exclude_device=dev-b', {
+          headers: { Authorization: 'Bearer super-secret-sync-token-2026' },
+        }),
+        env
+      )
+    ).json() as SyncPullResponseV1;
+    expect(pull.items.map((item) => item.encrypted_envelope?.ciphertext_b64)).toEqual([
+      'bmV3LTA=',
+      'bmV3LTE=',
+    ]);
+  });
+
+  it('migrates legacy devices table missing full_replace_seq_ms cleanly', () => {
+    const legacyDb = new DatabaseSync(':memory:');
+    legacyDb.exec(`
+      CREATE TABLE devices (
+        device_id TEXT PRIMARY KEY,
+        device_display_name TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        last_seq_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      INSERT INTO devices (device_id, device_display_name, mode, last_seq_ms, updated_at_ms)
+      VALUES ('dev-legacy-1', 'Legacy Box', 'plaintext', 500, 1776000000000);
+    `);
+    const legacyHub = new SyncHubCore(new NodeSqliteAdapter(legacyDb));
+    const pushResp = legacyHub.push({
+      mode: 'plaintext',
+      envelope: {
+        ...makeEnvelope('dev-legacy-1', 'Legacy Box', 700),
+        replace_all_rollups: true,
+      },
+    });
+    expect(pushResp.rollup_replace_supported).toBe(true);
+    const pulled = legacyHub.pull(0, null, 10);
+    expect(pulled.items).toHaveLength(1);
+    expect(pulled.items[0].envelope?.replace_all_rollups).toBe(true);
+    legacyDb.close();
+  });
+
   it('stores and streams opaque E2EE envelopes without server inspection while preserving seq_ms AAD', async () => {
     const authHeaders = {
       Authorization: 'Bearer super-secret-sync-token-2026',
@@ -385,13 +839,18 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
         },
         body: JSON.stringify({
           mode: 'plaintext',
-          envelope: makeEnvelope('dev-bundle-a', 'Bundle PC', 2400),
+          envelope: {
+            ...makeEnvelope('dev-bundle-a', 'Bundle PC', 2400),
+            replace_all_rollups: true,
+          },
         }),
       }),
       bundledEnv,
       dummyCtx
     );
     expect(pushRes.status).toBe(200);
+    const pushBody = (await pushRes.json()) as SyncPushResponseV1;
+    expect(pushBody.rollup_replace_supported).toBe(true);
 
     const pullRes = await bundleMod.default.fetch(
       new Request('https://bundle.example.workers.dev/v1/sync/pull?since=0&exclude_device=dev-bundle-b', {
@@ -403,6 +862,7 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
     expect(pullRes.status).toBe(200);
     const pullBody = (await pullRes.json()) as SyncPullResponseV1;
     expect(pullBody.items).toHaveLength(1);
+    expect(pullBody.items[0].envelope?.replace_all_rollups).toBe(true);
     expect(pullBody.items[0].envelope?.hourly_deltas[0].input_tokens).toBe(2400);
     expect(pullBody.items[0].envelope?.subscription_snapshots[0].monthly_fee_micro_usd).toBe(
       20_000_000

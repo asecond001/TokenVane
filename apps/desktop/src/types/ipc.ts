@@ -535,6 +535,13 @@ export interface SyncPaygSnapshot {
   updated_at_ms: number;
 }
 
+export interface SyncDeletedHourlyBucket {
+  provider_id: string;
+  model_id: string;
+  bucket_start_ms: number;
+  deleted_at_ms: number;
+}
+
 export interface SyncEnvelopeV1 {
   schema_version: number;
   device_id: string;
@@ -542,6 +549,8 @@ export interface SyncEnvelopeV1 {
   generated_at_ms: number;
   since_watermark_ms: number;
   hourly_deltas: SyncHourlyDelta[];
+  deleted_hourly_buckets?: SyncDeletedHourlyBucket[];
+  replace_all_rollups?: boolean;
   subscription_snapshots: SyncSubscriptionSnapshot[];
   payg_snapshots?: SyncPaygSnapshot[];
 }
@@ -706,9 +715,11 @@ export interface SyncPairingBundle {
 
 export interface SyncRunReport {
   pushed_hourly_deltas: number;
+  pushed_deleted_buckets?: number;
   pushed_subscriptions: number;
   pulled_items: number;
   applied_hourly_buckets: number;
+  deleted_hourly_buckets?: number;
   applied_subscriptions: number;
   server_seq_ms: number | null;
   synced_at_ms: number;

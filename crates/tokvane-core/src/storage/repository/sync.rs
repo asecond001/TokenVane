@@ -2,6 +2,105 @@
 
 use super::*;
 
+/// Maximum hourly deltas/tombstones per push chunk so envelopes stay well under
+/// the Worker's 1 MiB body limit even across months of history.
+pub const MAX_SYNC_BUCKETS_PER_ENVELOPE: usize = 1_200;
+
+/// Split a `SyncEnvelopeV1` into bounded chunks (`max_buckets_per_batch`).
+/// When `replace_all_rollups` is requested, batch 0 carries `replace_all_rollups = true`
+/// and subsequent continuation batches carry `replace_all_rollups = false`; every batch
+/// retains subscription and PAYG snapshots because the Worker replaces those per push.
+pub fn split_sync_envelope_batches(
+    envelope: SyncEnvelopeV1,
+    replace_all_rollups: bool,
+    max_buckets_per_batch: usize,
+) -> Vec<SyncEnvelopeV1> {
+    let max_buckets = max_buckets_per_batch.max(1);
+
+    if replace_all_rollups {
+        if envelope.hourly_deltas.is_empty() {
+            return vec![SyncEnvelopeV1 {
+                schema_version: envelope.schema_version,
+                device_id: envelope.device_id,
+                device_display_name: envelope.device_display_name,
+                generated_at_ms: envelope.generated_at_ms,
+                since_watermark_ms: envelope.since_watermark_ms,
+                hourly_deltas: Vec::new(),
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: true,
+                subscription_snapshots: envelope.subscription_snapshots,
+                payg_snapshots: envelope.payg_snapshots,
+            }];
+        }
+
+        return envelope
+            .hourly_deltas
+            .chunks(max_buckets)
+            .enumerate()
+            .map(|(idx, chunk)| SyncEnvelopeV1 {
+                schema_version: envelope.schema_version,
+                device_id: envelope.device_id.clone(),
+                device_display_name: envelope.device_display_name.clone(),
+                generated_at_ms: envelope.generated_at_ms,
+                since_watermark_ms: envelope.since_watermark_ms,
+                hourly_deltas: chunk.to_vec(),
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: idx == 0,
+                subscription_snapshots: envelope.subscription_snapshots.clone(),
+                payg_snapshots: envelope.payg_snapshots.clone(),
+            })
+            .collect();
+    }
+
+    if envelope.hourly_deltas.is_empty() && envelope.deleted_hourly_buckets.is_empty() {
+        return vec![SyncEnvelopeV1 {
+            schema_version: envelope.schema_version,
+            device_id: envelope.device_id,
+            device_display_name: envelope.device_display_name,
+            generated_at_ms: envelope.generated_at_ms,
+            since_watermark_ms: envelope.since_watermark_ms,
+            hourly_deltas: Vec::new(),
+            deleted_hourly_buckets: Vec::new(),
+            replace_all_rollups: false,
+            subscription_snapshots: envelope.subscription_snapshots,
+            payg_snapshots: envelope.payg_snapshots,
+        }];
+    }
+
+    let mut batches = Vec::new();
+    let mut d_idx = 0usize;
+    let mut t_idx = 0usize;
+    let deltas = &envelope.hourly_deltas;
+    let deleted = &envelope.deleted_hourly_buckets;
+
+    while d_idx < deltas.len() || t_idx < deleted.len() {
+        let mut remaining = max_buckets;
+        let d_take = (deltas.len() - d_idx).min(remaining);
+        let batch_deltas = deltas[d_idx..d_idx + d_take].to_vec();
+        d_idx += d_take;
+        remaining -= d_take;
+
+        let t_take = (deleted.len() - t_idx).min(remaining);
+        let batch_deleted = deleted[t_idx..t_idx + t_take].to_vec();
+        t_idx += t_take;
+
+        batches.push(SyncEnvelopeV1 {
+            schema_version: envelope.schema_version,
+            device_id: envelope.device_id.clone(),
+            device_display_name: envelope.device_display_name.clone(),
+            generated_at_ms: envelope.generated_at_ms,
+            since_watermark_ms: envelope.since_watermark_ms,
+            hourly_deltas: batch_deltas,
+            deleted_hourly_buckets: batch_deleted,
+            replace_all_rollups: false,
+            subscription_snapshots: envelope.subscription_snapshots.clone(),
+            payg_snapshots: envelope.payg_snapshots.clone(),
+        });
+    }
+
+    batches
+}
+
 impl Storage {
     pub fn get_sync_config_state(&self) -> CoreResult<SyncConfigState> {
         self.with_conn(|conn| {
@@ -9,7 +108,8 @@ impl Storage {
                 r#"
                 SELECT enabled, worker_url, e2ee_enabled, e2ee_kdf_salt_hex,
                        last_push_watermark_ms, last_pull_watermark_ms,
-                       last_sync_at_ms, last_sync_error, updated_at_ms
+                       last_sync_at_ms, last_sync_error,
+                       full_rollup_push_state, full_rollup_push_epoch, updated_at_ms
                 FROM sync_state
                 WHERE id = 1
                 "#,
@@ -24,7 +124,9 @@ impl Storage {
                         last_pull_watermark_ms: row.get(5)?,
                         last_sync_at_ms: row.get(6)?,
                         last_sync_error: row.get(7)?,
-                        updated_at_ms: row.get(8)?,
+                        full_rollup_push_state: row.get(8)?,
+                        full_rollup_push_epoch: row.get(9)?,
+                        updated_at_ms: row.get(10)?,
                     })
                 },
             )
@@ -79,13 +181,48 @@ impl Storage {
         self.get_sync_config_state()
     }
 
+    /// Mark the local device for an authoritative full-rollup replacement push
+    /// on the next sync cycle and clear superseded incremental tombstones.
+    pub fn request_full_rollup_push(&self, now_ms: i64) -> CoreResult<()> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("DELETE FROM local_rollup_tombstones", [])?;
+            tx.execute(
+                r#"
+                UPDATE sync_state
+                SET full_rollup_push_state = 1,
+                    full_rollup_push_epoch = full_rollup_push_epoch + 1,
+                    updated_at_ms = ?1
+                WHERE id = 1
+                "#,
+                params![now_ms],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     pub fn record_sync_push_success(
         &self,
         push_watermark_ms: i64,
         synced_at_ms: i64,
     ) -> CoreResult<()> {
-        self.with_conn(|conn| {
-            conn.execute(
+        self.record_sync_push_outcome(push_watermark_ms, synced_at_ms, false, 0, false)
+    }
+
+    /// Persist push watermark, prune acknowledged incremental tombstones, and transition
+    /// `full_rollup_push_state` only if `full_rollup_push_epoch` has not advanced mid-flight.
+    pub fn record_sync_push_outcome(
+        &self,
+        push_watermark_ms: i64,
+        synced_at_ms: i64,
+        was_full_replace: bool,
+        push_epoch: i64,
+        worker_acked_replace: bool,
+    ) -> CoreResult<()> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
                 r#"
                 UPDATE sync_state
                 SET last_push_watermark_ms = MAX(last_push_watermark_ms, ?1),
@@ -96,6 +233,22 @@ impl Storage {
                 "#,
                 params![push_watermark_ms, synced_at_ms],
             )?;
+            tx.execute(
+                "DELETE FROM local_rollup_tombstones WHERE deleted_at_ms <= ?1",
+                params![push_watermark_ms],
+            )?;
+            if was_full_replace {
+                let next_state = if worker_acked_replace { 0i64 } else { 2i64 };
+                tx.execute(
+                    r#"
+                    UPDATE sync_state
+                    SET full_rollup_push_state = ?1
+                    WHERE id = 1 AND full_rollup_push_epoch = ?2
+                    "#,
+                    params![next_state, push_epoch],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -161,6 +314,7 @@ impl Storage {
                 return Ok(RemoteSyncApplyResult {
                     device_id: remote_device_id.to_string(),
                     hourly_buckets_applied: 0,
+                    hourly_buckets_deleted: 0,
                     subscription_snapshots_applied: 0,
                     payg_snapshots_applied: 0,
                 });
@@ -335,6 +489,27 @@ impl Storage {
                 hourly_deltas.push(row?);
             }
 
+            let mut tomb_stmt = conn.prepare(
+                r#"
+                SELECT provider_id, model_id, bucket_start_ms, deleted_at_ms
+                FROM local_rollup_tombstones
+                WHERE device_id = ?1 AND deleted_at_ms > ?2
+                ORDER BY bucket_start_ms ASC
+                "#,
+            )?;
+            let tomb_rows = tomb_stmt.query_map(params![device.device_id, since_watermark_ms], |row| {
+                Ok(SyncDeletedHourlyBucket {
+                    provider_id: row.get(0)?,
+                    model_id: row.get(1)?,
+                    bucket_start_ms: row.get(2)?,
+                    deleted_at_ms: row.get(3)?,
+                })
+            })?;
+            let mut deleted_hourly_buckets = Vec::new();
+            for row in tomb_rows {
+                deleted_hourly_buckets.push(row?);
+            }
+
             let plans = load_subscription_plans(conn)?;
             let observed = load_observed_rate_limits(conn)?;
             let samples_by_provider = load_window_samples_map(conn, now_ms)?;
@@ -431,6 +606,8 @@ impl Storage {
                 generated_at_ms: now_ms,
                 since_watermark_ms,
                 hourly_deltas,
+                deleted_hourly_buckets,
+                replace_all_rollups: false,
                 subscription_snapshots,
                 payg_snapshots,
             })
@@ -461,6 +638,7 @@ pub(crate) fn merge_remote_envelope_tx(
         return Ok(RemoteSyncApplyResult {
             device_id: remote_device_id.to_string(),
             hourly_buckets_applied: 0,
+            hourly_buckets_deleted: 0,
             subscription_snapshots_applied: 0,
             payg_snapshots_applied: 0,
         });
@@ -483,6 +661,18 @@ pub(crate) fn merge_remote_envelope_tx(
     )?;
 
     let mut hourly_applied = 0usize;
+    let mut hourly_deleted = 0usize;
+    if envelope.replace_all_rollups {
+        let removed = tx.execute(
+            "DELETE FROM usage_hourly_rollups WHERE device_id = ?1",
+            params![remote_device_id],
+        )?;
+        tx.execute(
+            "DELETE FROM usage_daily_rollups WHERE device_id = ?1",
+            params![remote_device_id],
+        )?;
+        hourly_deleted += removed;
+    }
     {
         let mut hourly_stmt = tx.prepare_cached(
             r#"
@@ -587,6 +777,35 @@ pub(crate) fn merge_remote_envelope_tx(
         }
     }
 
+    if !envelope.replace_all_rollups && !envelope.deleted_hourly_buckets.is_empty() {
+        let mut del_stmt = tx.prepare_cached(
+            r#"
+            DELETE FROM usage_hourly_rollups
+            WHERE device_id = ?1
+              AND provider_id = ?2
+              AND model_id = ?3
+              AND bucket_start_ms = ?4
+              AND updated_at_ms <= ?5
+            "#,
+        )?;
+        for del in &envelope.deleted_hourly_buckets {
+            let removed = del_stmt.execute(params![
+                remote_device_id,
+                del.provider_id,
+                del.model_id,
+                del.bucket_start_ms,
+                del.deleted_at_ms,
+            ])?;
+            if removed > 0 {
+                hourly_deleted += removed;
+                affected_days.insert((
+                    remote_device_id.to_string(),
+                    del.bucket_start_ms.div_euclid(DAY_MS) * DAY_MS,
+                ));
+            }
+        }
+    }
+
     tx.execute(
         "DELETE FROM remote_subscription_snapshots WHERE device_id = ?1",
         params![remote_device_id],
@@ -656,6 +875,7 @@ pub(crate) fn merge_remote_envelope_tx(
     Ok(RemoteSyncApplyResult {
         device_id: remote_device_id.to_string(),
         hourly_buckets_applied: hourly_applied,
+        hourly_buckets_deleted: hourly_deleted,
         subscription_snapshots_applied: envelope.subscription_snapshots.len(),
         payg_snapshots_applied: envelope.payg_snapshots.len(),
     })

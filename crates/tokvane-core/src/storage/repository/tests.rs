@@ -685,6 +685,8 @@ fn apply_remote_sync_envelope_is_idempotent_and_multi_device_safe() {
             source: "estimated".to_string(),
             monthly_fee_micro_usd: 0,
         }],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
         payg_snapshots: Vec::new(),
     };
 
@@ -2679,4 +2681,371 @@ fn v19_to_v20_migration_folds_worker_and_orchestrator_into_underlying_gemini_4_m
             Ok(())
         })
         .expect("verify v20");
+}
+
+#[test]
+fn v20_to_v21_migration_flags_synced_databases_and_supports_pre_v21_rollup_rebuilds() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v20_to_v21.db");
+
+    // 1. Fresh DB starts at v21 with watermark == 0 -> full_rollup_push_state = 0.
+    {
+        let storage = Storage::open_file(&db_path).expect("open fresh");
+        let cfg = storage.get_sync_config_state().expect("sync cfg");
+        assert_eq!(cfg.full_rollup_push_state, 0);
+
+        // Simulate a v20 DB that had previously pushed (last_push_watermark_ms > 0) and drop v21 artifacts.
+        storage
+            .with_conn_mut(|conn| {
+                conn.execute(
+                    "UPDATE sync_state SET last_push_watermark_ms = 1_790_000_000_000 WHERE id = 1",
+                    [],
+                )?;
+                conn.execute("DROP TABLE local_rollup_tombstones", [])?;
+                // SQLite < 3.35 compat not needed on bundled 3.46+, DROP COLUMN restores v20 sync_state schema
+                conn.execute("ALTER TABLE sync_state DROP COLUMN full_rollup_push_state", [])?;
+                conn.execute("ALTER TABLE sync_state DROP COLUMN full_rollup_push_epoch", [])?;
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 21", [])?;
+                Ok(())
+            })
+            .expect("rewind to v20");
+    }
+
+    let migrated = Storage::open_file(&db_path).expect("migrate v20 -> v21");
+    let cfg = migrated.get_sync_config_state().expect("cfg after v21");
+    assert_eq!(cfg.full_rollup_push_state, 1);
+    assert_eq!(cfg.full_rollup_push_epoch, 1);
+
+    // 2. Rewind all the way to v18 (before v19/v20 call rebuild_local_rollups_conn without local_rollup_tombstones)
+    let dir18 = tempdir().expect("tempdir18");
+    let db18_path = dir18.path().join("v18_to_v21.db");
+    let ts = 1_797_300_000_000i64;
+    {
+        let storage = Storage::open_file(&db18_path).expect("open");
+        storage
+            .with_conn_mut(|conn| {
+                let local: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+                conn.execute(
+                    "INSERT INTO usage_events (event_id, device_id, provider_id, session_id, project_label, model_id, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, observable_only, duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd) VALUES ('ev-w18', ?1, 'antigravity', 's1', 'p', 'gemini-flash-worker-agy', ?2, 1000000, 100000, 0, 0, 0, 0, 1000, NULL, NULL, 999, 0)",
+                    params![local, ts],
+                )?;
+                conn.execute(
+                    "UPDATE sync_state SET last_push_watermark_ms = 1_790_000_000_000 WHERE id = 1",
+                    [],
+                )?;
+                conn.execute("DROP TABLE local_rollup_tombstones", [])?;
+                conn.execute("ALTER TABLE sync_state DROP COLUMN full_rollup_push_state", [])?;
+                conn.execute("ALTER TABLE sync_state DROP COLUMN full_rollup_push_epoch", [])?;
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 19", [])?;
+                Ok(())
+            })
+            .expect("rewind to v18");
+    }
+
+    let migrated18 = Storage::open_file(&db18_path).expect("migrate v18 -> v21");
+    let cfg18 = migrated18.get_sync_config_state().expect("cfg v18->v21");
+    assert_eq!(cfg18.full_rollup_push_state, 1);
+    assert_eq!(cfg18.full_rollup_push_epoch, 1);
+}
+
+#[test]
+fn single_bucket_model_upgrade_emits_tombstone_prunes_remote_and_respects_lww_and_resurrection() {
+    let storage_local = Storage::open_in_memory().expect("local");
+    let storage_remote = Storage::open_in_memory().expect("remote");
+    let base_ts = 1_797_300_000_000i64;
+    let bucket = base_ts.div_euclid(HOUR_MS) * HOUR_MS;
+
+    let make_ev = |model: &str, inp: i64| NormalizedUsageEvent {
+        event_id: "ev-codex-upgrade-1".to_string(),
+        device_id: String::new(),
+        provider_id: provider_ids::CODEX.to_string(),
+        session_id: "sess-1".to_string(),
+        project_label: "proj".to_string(),
+        model_id: model.to_string(),
+        timestamp_ms: bucket + 60_000,
+        input_tokens: inp,
+        output_tokens: 1_000,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(40.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+
+    // Initial ingest under fallback `codex-unknown`.
+    storage_local
+        .ingest_events_with_cursor(&[make_ev("codex-unknown", 10_000)], None, &[])
+        .expect("initial ingest");
+    let env1 = storage_local
+        .build_sync_envelope_v1(0, base_ts + 10_000)
+        .expect("env1");
+    assert!(env1.deleted_hourly_buckets.is_empty());
+    storage_local
+        .record_sync_push_outcome(base_ts + 10_000, base_ts + 10_000, true, 0, true)
+        .expect("ack env1");
+    storage_remote
+        .apply_remote_sync_envelope_v1(&env1, base_ts + 10_000)
+        .expect("apply env1 on remote");
+
+    // Re-parse upgrades model from `codex-unknown` -> `gpt-5.3-codex` in the same hour bucket.
+    storage_local
+        .ingest_events_with_cursor(&[make_ev("gpt-5.3-codex", 10_000)], None, &[])
+        .expect("upgrade ingest");
+    let env2 = storage_local
+        .build_sync_envelope_v1(base_ts + 10_000, base_ts + 20_000)
+        .expect("env2");
+    assert_eq!(env2.hourly_deltas.len(), 1);
+    assert_eq!(env2.hourly_deltas[0].model_id, "gpt-5.3-codex");
+    assert_eq!(env2.deleted_hourly_buckets.len(), 1);
+    assert_eq!(env2.deleted_hourly_buckets[0].model_id, "codex-unknown");
+    assert_eq!(env2.deleted_hourly_buckets[0].bucket_start_ms, bucket);
+
+    let res2 = storage_remote
+        .apply_remote_sync_envelope_v1(&env2, base_ts + 20_000)
+        .expect("apply env2 on remote");
+    assert_eq!(res2.hourly_buckets_deleted, 1);
+    assert_eq!(res2.hourly_buckets_applied, 1);
+
+    storage_remote
+        .with_conn(|conn| {
+            let h_models: Vec<String> = conn
+                .prepare("SELECT model_id FROM usage_hourly_rollups ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let d_models: Vec<String> = conn
+                .prepare("SELECT model_id FROM usage_daily_rollups ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(h_models, vec!["gpt-5.3-codex".to_string()]);
+            assert_eq!(d_models, vec!["gpt-5.3-codex".to_string()]);
+            Ok(())
+        })
+        .expect("verify remote purged codex-unknown");
+
+    // LWW guard: stale delete with deleted_at_ms < existing updated_at_ms must not delete newer bucket.
+    let mut stale_del_env = env2.clone();
+    stale_del_env.hourly_deltas.clear();
+    stale_del_env.deleted_hourly_buckets = vec![crate::domain::SyncDeletedHourlyBucket {
+        provider_id: provider_ids::CODEX.to_string(),
+        model_id: "gpt-5.3-codex".to_string(),
+        bucket_start_ms: bucket,
+        deleted_at_ms: 1,
+    }];
+    let stale_res = storage_remote
+        .apply_remote_sync_envelope_v1(&stale_del_env, base_ts + 30_000)
+        .expect("stale delete ignored");
+    assert_eq!(stale_res.hourly_buckets_deleted, 0);
+
+    // Resurrecting `codex-unknown` in the same local bucket clears its tombstone.
+    let mut resurrect = make_ev("codex-unknown", 5_000);
+    resurrect.event_id = "ev-codex-resurrect".to_string();
+    storage_local
+        .ingest_events_with_cursor(&[resurrect], None, &[])
+        .expect("resurrect ingest");
+    let env3 = storage_local
+        .build_sync_envelope_v1(base_ts + 10_000, base_ts + 40_000)
+        .expect("env3");
+    assert!(env3.deleted_hourly_buckets.is_empty());
+
+    // Acking watermark prunes older tombstones.
+    storage_local
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO local_rollup_tombstones (device_id, provider_id, model_id, bucket_start_ms, deleted_at_ms) VALUES ('dev', 'codex', 'old', ?1, ?2)",
+                params![bucket, base_ts + 35_000],
+            )?;
+            Ok(())
+        })
+        .expect("seed old tombstone");
+    storage_local
+        .record_sync_push_outcome(base_ts + 40_000, base_ts + 40_000, false, 0, false)
+        .expect("prune");
+    let rem: i64 = storage_local
+        .with_conn(|conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM local_rollup_tombstones", [], |r| r.get(0))?)
+        })
+        .expect("count");
+    assert_eq!(rem, 0);
+}
+
+#[test]
+fn recompute_all_costs_marks_full_rollup_push_and_protects_mid_flight_epoch() {
+    let storage = Storage::open_in_memory().expect("db");
+    let ts = 1_797_300_000_000i64;
+    let ev = NormalizedUsageEvent {
+        event_id: "ev-epoch-1".to_string(),
+        device_id: String::new(),
+        provider_id: provider_ids::ANTIGRAVITY.to_string(),
+        session_id: "s1".to_string(),
+        project_label: "proj".to_string(),
+        model_id: "gemini-4-neon".to_string(),
+        timestamp_ms: ts,
+        input_tokens: 1_000_000,
+        output_tokens: 100_000,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(40.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(&[ev], None, &[])
+        .expect("ingest");
+    // Simulate having previously completed an initial sync push.
+    storage
+        .record_sync_push_outcome(ts + 1_000, ts + 1_000, true, 0, true)
+        .expect("initial push");
+    assert_eq!(
+        storage.get_sync_config_state().expect("cfg").full_rollup_push_state,
+        0
+    );
+
+    // Recomputing all costs & local rollups must clear tombstones and schedule full_rollup_push_state = 1.
+    storage
+        .recompute_all_costs_and_rollups()
+        .expect("recompute");
+    let cfg_mid = storage.get_sync_config_state().expect("cfg mid");
+    assert_eq!(cfg_mid.full_rollup_push_state, 1);
+    let captured_epoch = cfg_mid.full_rollup_push_epoch;
+
+    // Simulate a second local rebuild happening concurrently while a push using captured_epoch is in flight.
+    storage
+        .request_full_rollup_push(ts + 5_000)
+        .expect("concurrent rebuild");
+    // Completing the stale-epoch push must NOT overwrite full_rollup_push_state back to 0.
+    storage
+        .record_sync_push_outcome(ts + 4_000, ts + 4_000, true, captured_epoch, true)
+        .expect("stale ack");
+    let cfg_after_stale = storage.get_sync_config_state().expect("cfg after stale");
+    assert_eq!(cfg_after_stale.full_rollup_push_state, 1);
+    assert_eq!(cfg_after_stale.full_rollup_push_epoch, captured_epoch + 1);
+
+    // Acking with the current epoch clears full_rollup_push_state to 0 (or 2 if legacy Worker).
+    storage
+        .record_sync_push_outcome(ts + 6_000, ts + 6_000, true, captured_epoch + 1, false)
+        .expect("legacy worker ack");
+    assert_eq!(
+        storage.get_sync_config_state().expect("legacy").full_rollup_push_state,
+        2
+    );
+    storage
+        .record_sync_push_outcome(ts + 7_000, ts + 7_000, true, captured_epoch + 1, true)
+        .expect("modern worker ack");
+    assert_eq!(
+        storage.get_sync_config_state().expect("modern").full_rollup_push_state,
+        0
+    );
+}
+
+#[test]
+fn split_sync_envelope_batches_chunks_deltas_and_tombstones_preserving_snapshots() {
+    use crate::domain::{
+        SyncDeletedHourlyBucket, SyncEnvelopeV1, SyncHourlyDelta, SyncPaygSnapshot,
+        SyncSubscriptionSnapshot,
+    };
+
+    let make_delta = |idx: i64| SyncHourlyDelta {
+        provider_id: "antigravity".to_string(),
+        model_id: format!("m-{idx}"),
+        bucket_start_ms: 1_797_300_000_000 + idx * HOUR_MS,
+        request_count: 1,
+        observable_step_count: 0,
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        estimated_cost_micro_usd: 100,
+        cache_saved_micro_usd: 0,
+        total_duration_ms: 500,
+        tps_sample_count: 1,
+        tps_sum: 40.0,
+        max_output_tps: 40.0,
+        updated_at_ms: 1_797_300_001_000,
+    };
+
+    let base_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "dev-chunk".to_string(),
+        device_display_name: "ChunkPC".to_string(),
+        generated_at_ms: 1_797_300_010_000,
+        since_watermark_ms: 0,
+        hourly_deltas: (0..5).map(make_delta).collect(),
+        deleted_hourly_buckets: vec![
+            SyncDeletedHourlyBucket {
+                provider_id: "codex".to_string(),
+                model_id: "codex-unknown".to_string(),
+                bucket_start_ms: 1_797_300_000_000,
+                deleted_at_ms: 1_797_300_005_000,
+            },
+            SyncDeletedHourlyBucket {
+                provider_id: "antigravity".to_string(),
+                model_id: "old".to_string(),
+                bucket_start_ms: 1_797_303_600_000,
+                deleted_at_ms: 1_797_300_006_000,
+            },
+        ],
+        replace_all_rollups: false,
+        subscription_snapshots: vec![SyncSubscriptionSnapshot {
+            plan_id: "sub-1".to_string(),
+            provider_id: "codex".to_string(),
+            plan_name: "Pro".to_string(),
+            window_id: "5h".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: 12.0,
+            resets_at_ms: None,
+            source: "official_api".to_string(),
+            monthly_fee_micro_usd: 20_000_000,
+        }],
+        payg_snapshots: vec![SyncPaygSnapshot {
+            account_id: "payg-1".to_string(),
+            provider_id: "deepseek_harness".to_string(),
+            account_name: "DS".to_string(),
+            enabled: true,
+            currency: Some("CNY".to_string()),
+            total_balance_micro: Some(1_000_000),
+            granted_balance_micro: None,
+            topped_up_balance_micro: None,
+            remaining_manual_balance_micro_usd: None,
+            monthly_budget_micro_usd: None,
+            today_cost_micro_usd: 0,
+            month_cost_micro_usd: 0,
+            fetched_at_ms: None,
+            updated_at_ms: 1_797_300_001_000,
+        }],
+    };
+
+    // Full-replace chunking (max 2): 3 batches (2, 2, 1 deltas), only batch 0 has replace_all_rollups=true, tombstones stripped, snapshots preserved on all.
+    let replace_batches = split_sync_envelope_batches(base_env.clone(), true, 2);
+    assert_eq!(replace_batches.len(), 3);
+    assert!(replace_batches[0].replace_all_rollups);
+    assert!(!replace_batches[1].replace_all_rollups);
+    assert!(!replace_batches[2].replace_all_rollups);
+    assert_eq!(
+        replace_batches.iter().map(|b| b.hourly_deltas.len()).collect::<Vec<_>>(),
+        vec![2, 2, 1]
+    );
+    assert!(replace_batches.iter().all(|b| b.deleted_hourly_buckets.is_empty()));
+    assert!(replace_batches.iter().all(|b| b.subscription_snapshots.len() == 1 && b.payg_snapshots.len() == 1));
+
+    // Incremental chunking (max 3): 5 deltas + 2 tombstones = 7 items -> batches of 3, 3, 1.
+    let inc_batches = split_sync_envelope_batches(base_env, false, 3);
+    assert_eq!(inc_batches.len(), 3);
+    assert!(inc_batches.iter().all(|b| !b.replace_all_rollups));
+    assert_eq!(
+        inc_batches
+            .iter()
+            .map(|b| (b.hourly_deltas.len(), b.deleted_hourly_buckets.len()))
+            .collect::<Vec<_>>(),
+        vec![(3, 0), (2, 1), (0, 1)]
+    );
 }

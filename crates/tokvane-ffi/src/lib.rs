@@ -494,6 +494,8 @@ mod tests {
                         fetched_at_ms: Some(base_ms),
                         updated_at_ms: base_ms,
                     }],
+                    deleted_hourly_buckets: Vec::new(),
+                    replace_all_rollups: false,
                 }),
                 encrypted_envelope: None,
             }],
