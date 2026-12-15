@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub const CURRENT_SCHEMA_VERSION: i64 = 19;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -256,6 +256,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 18 {
         migrate_v17_to_v18(conn, now_ms)?;
+    }
+
+    if current_version < 19 {
+        migrate_v18_to_v19(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1098,14 +1102,15 @@ fn migrate_v14_to_v15(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
-/// Folds model-id spelling variants (display names, namespace prefixes) into
-/// [`canonical_model_id`] slugs, merging rollup rows that collide, then reprices
-/// events and rebuilds local rollups so merged models share one pricing rule.
-fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
-    let tx = conn.transaction()?;
+/// Folds model-id spelling variants (display names, namespace prefixes, effort/routing suffixes)
+/// into [`canonical_model_id`] slugs, merging rollup rows that collide.
+fn canonicalize_stored_model_ids(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: i64,
+) -> CoreResult<bool> {
     let mut changed = false;
 
-    for (provider_id, model_id) in distinct_provider_models(&tx, "usage_events")? {
+    for (provider_id, model_id) in distinct_provider_models(tx, "usage_events")? {
         let canonical = canonical_model_id(&model_id);
         if canonical != model_id {
             tx.execute(
@@ -1117,7 +1122,7 @@ fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     }
 
     for table in ["usage_hourly_rollups", "usage_daily_rollups"] {
-        for (provider_id, model_id) in distinct_provider_models(&tx, table)? {
+        for (provider_id, model_id) in distinct_provider_models(tx, table)? {
             let canonical = canonical_model_id(&model_id);
             if canonical == model_id {
                 continue;
@@ -1165,6 +1170,43 @@ fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
             )?;
         }
     }
+
+    Ok(changed)
+}
+
+fn seed_missing_builtin_pricing_tx(tx: &rusqlite::Transaction<'_>) -> CoreResult<bool> {
+    let mut added = false;
+    for item in default_pricing_catalog() {
+        let changed = tx.execute(
+            r#"
+            INSERT OR IGNORE INTO model_pricing
+                (model_pattern, provider_id, input_per_m_micro_usd, output_per_m_micro_usd, cache_read_per_m_micro_usd, cache_write_per_m_micro_usd, reasoning_per_m_micro_usd, is_user_override, effective_from)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
+            "#,
+            params![
+                item.model_pattern,
+                item.provider_id,
+                item.input_per_m_micro_usd,
+                item.output_per_m_micro_usd,
+                item.cache_read_per_m_micro_usd,
+                item.cache_write_per_m_micro_usd,
+                item.reasoning_per_m_micro_usd,
+                item.effective_from,
+            ],
+        )?;
+        if changed > 0 {
+            added = true;
+        }
+    }
+    Ok(added)
+}
+
+/// Folds model-id spelling variants (display names, namespace prefixes) into
+/// [`canonical_model_id`] slugs, merging rollup rows that collide, then reprices
+/// events and rebuilds local rollups so merged models share one pricing rule.
+fn migrate_v15_to_v16(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let changed = canonicalize_stored_model_ids(&tx, now_ms)?;
 
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
@@ -1224,6 +1266,27 @@ fn migrate_v17_to_v18(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// Seeds newly added built-in Antigravity pricing rules (`gemini-4-neon`,
+/// `gemini-flash-worker`), folds Gemini effort/tiered/worker suffixes and
+/// Orchestrator dual spellings via [`canonical_model_id`], merges colliding
+/// rollups, and reprices/rebuilds local rollups.
+fn migrate_v18_to_v19(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let pricing_added = seed_missing_builtin_pricing_tx(&tx)?;
+    let models_changed = canonicalize_stored_model_ids(&tx, now_ms)?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![19i64, now_ms],
+    )?;
+    tx.commit()?;
+
+    if models_changed || pricing_added {
+        crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
+    }
+    Ok(())
+}
+
 fn distinct_provider_models(conn: &Connection, table: &str) -> CoreResult<Vec<(String, String)>> {
     let mut stmt = conn.prepare(&format!("SELECT DISTINCT provider_id, model_id FROM {table}"))?;
     let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
@@ -1262,25 +1325,7 @@ fn seed_defaults(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     }
 
     // 3. Seed built-in pricing catalog (preserves user overrides)
-    for item in default_pricing_catalog() {
-        tx.execute(
-            r#"
-            INSERT OR IGNORE INTO model_pricing
-                (model_pattern, provider_id, input_per_m_micro_usd, output_per_m_micro_usd, cache_read_per_m_micro_usd, cache_write_per_m_micro_usd, reasoning_per_m_micro_usd, is_user_override, effective_from)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
-            "#,
-            params![
-                item.model_pattern,
-                item.provider_id,
-                item.input_per_m_micro_usd,
-                item.output_per_m_micro_usd,
-                item.cache_read_per_m_micro_usd,
-                item.cache_write_per_m_micro_usd,
-                item.reasoning_per_m_micro_usd,
-                item.effective_from,
-            ],
-        )?;
-    }
+    seed_missing_builtin_pricing_tx(&tx)?;
 
     // 4. Seed default preferences row (id = 1); fresh installs deliberately start with ZERO
     //    auto-seeded subscription plans.

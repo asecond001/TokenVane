@@ -1896,10 +1896,10 @@ fn v12_migration_heals_poisoned_antigravity_gemini_3_1_models_and_resets_cursor(
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(updated_model, "gemini-4-carbon-high");
+            assert_eq!(updated_model, "gemini-4-carbon");
 
             let carbon_rollup: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM usage_daily_rollups WHERE provider_id = 'antigravity' AND model_id = 'gemini-4-carbon-high'",
+                "SELECT COUNT(*) FROM usage_daily_rollups WHERE provider_id = 'antigravity' AND model_id = 'gemini-4-carbon'",
                 [],
                 |r| r.get(0),
             )?;
@@ -2183,9 +2183,9 @@ fn v15_to_v16_migration_canonicalizes_model_ids_and_merges_rollups() {
                 .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            assert_eq!(models, vec!["gemini-4-neon-xhigh".to_string(), "k3.1-pro".to_string()]);
+            assert_eq!(models, vec!["gemini-4-neon".to_string(), "k3.1-pro".to_string()]);
             let local_requests: i64 = conn.query_row(
-                "SELECT SUM(request_count) FROM usage_hourly_rollups WHERE device_id != 'remote-1' AND model_id = 'gemini-4-neon-xhigh'",
+                "SELECT SUM(request_count) FROM usage_hourly_rollups WHERE device_id != 'remote-1' AND model_id = 'gemini-4-neon'",
                 [],
                 |r| r.get(0),
             )?;
@@ -2455,4 +2455,105 @@ fn update_preferences_syncs_local_device_name_and_ignores_blank_name() {
             .device_name,
         "Studio-PC-Main"
     );
+}
+
+#[test]
+fn v18_to_v19_migration_merges_gemini_effort_tiered_and_orchestrator_variants() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v18_models.db");
+    let ts = 1_797_300_000_000i64;
+    let bucket = ts.div_euclid(HOUR_MS) * HOUR_MS;
+    {
+        let storage = Storage::open_file(&db_path).expect("open current");
+        storage
+            .with_conn(|conn| {
+                let local: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+                let local_variants = [
+                    ("ev-neon-low", "antigravity", "gemini-4-neon-low"),
+                    ("ev-neon-med", "antigravity", "gemini-4-neon-medium"),
+                    ("ev-neon-high", "antigravity", "gemini-4-neon-high"),
+                    ("ev-neon-xhigh", "antigravity", "gemini-4-neon-xhigh"),
+                    ("ev-hyd-high", "antigravity", "gemini-4-hydrogen-high"),
+                    ("ev-hyd-tiered", "antigravity", "gemini-4-hydrogen-tiered-high"),
+                    ("ev-orch-neon-1", "antigravity", "gemini-pro-orchestrator-neon"),
+                    ("ev-orch-neon-2", "antigravity", "orchestrator-neon"),
+                    ("ev-orch-carb-1", "antigravity", "gemini-pro-orchestrator"),
+                    ("ev-orch-carb-2", "antigravity", "orchestrator-carbon"),
+                    ("ev-worker", "antigravity", "gemini-flash-worker-agy"),
+                    ("ev-claude", "antigravity", "claude-opus-5-5-medium"),
+                ];
+                for (id, pid, model) in local_variants {
+                    conn.execute(
+                        "INSERT INTO usage_events (event_id, device_id, provider_id, session_id, project_label, model_id, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, observable_only, duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd) VALUES (?1, ?2, ?3, 's1', 'p', ?4, ?5, 1000000, 100000, 0, 0, 0, 0, 1000, NULL, NULL, 999, 0)",
+                        params![id, local, pid, model, ts],
+                    )?;
+                }
+                conn.execute(
+                    "DELETE FROM model_pricing WHERE model_pattern IN ('gemini-4-neon', 'gemini-flash-worker')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-v18', 'remote', 'remote', 0)",
+                    [],
+                )?;
+                for model in ["gemini-pro-orchestrator-neon", "orchestrator-neon"] {
+                    conn.execute(
+                        "INSERT INTO usage_hourly_rollups (device_id, provider_id, model_id, bucket_start_ms, request_count, observable_step_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms) VALUES ('remote-v18', 'antigravity', ?1, ?2, 2, 0, 500, 50, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0)",
+                        params![model, bucket],
+                    )?;
+                }
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 19", [])?;
+                Ok(())
+            })
+            .expect("rewind to v18");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v18 -> v19");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+
+            let local_models: Vec<String> = conn
+                .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(
+                local_models,
+                vec![
+                    "claude-opus-5-5".to_string(),
+                    "gemini-4-hydrogen".to_string(),
+                    "gemini-4-neon".to_string(),
+                    "gemini-flash-worker".to_string(),
+                    "orchestrator-carbon".to_string(),
+                    "orchestrator-neon".to_string(),
+                ]
+            );
+
+            let neon_reqs: i64 = conn.query_row(
+                "SELECT SUM(request_count) FROM usage_hourly_rollups WHERE device_id != 'remote-v18' AND model_id = 'gemini-4-neon'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(neon_reqs, 4);
+
+            // gemini-flash-worker must be repriced at Flash ($0.50 in + $3.00 out = $0.80 = 800_000 micro-USD) rather than _default_antigravity ($2.25).
+            let worker_cost: i64 = conn.query_row(
+                "SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-worker'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(worker_cost, 800_000);
+
+            let remote_orch: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_hourly_rollups WHERE device_id = 'remote-v18' AND model_id = 'orchestrator-neon'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(remote_orch, (1, 4, 1000));
+            Ok(())
+        })
+        .expect("verify v19");
 }

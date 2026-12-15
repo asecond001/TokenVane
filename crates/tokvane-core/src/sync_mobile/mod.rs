@@ -1139,7 +1139,7 @@ mod tests {
         storage
             .with_conn(|conn| {
                 let ag_row: (i64, i64, i64, f64) = conn.query_row(
-                    "SELECT request_count, input_tokens, estimated_cost_micro_usd, max_output_tps FROM usage_hourly_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon-xhigh' AND bucket_start_ms = ?1",
+                    "SELECT request_count, input_tokens, estimated_cost_micro_usd, max_output_tps FROM usage_hourly_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1",
                     params![base_ms],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )?;
@@ -1149,7 +1149,7 @@ mod tests {
                 assert!((ag_row.3 - 70.0).abs() < 1e-6);
 
                 let ag_daily_requests: i64 = conn.query_row(
-                    "SELECT request_count FROM usage_daily_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon-xhigh'",
+                    "SELECT request_count FROM usage_daily_rollups WHERE device_id = 'legacy-desktop' AND provider_id = 'antigravity' AND model_id = 'gemini-4-neon'",
                     [],
                     |r| r.get(0),
                 )?;

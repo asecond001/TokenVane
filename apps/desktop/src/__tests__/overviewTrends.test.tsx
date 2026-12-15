@@ -2,7 +2,11 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ipc } from '../lib/ipc';
-import { OVERVIEW_PULSE_GROUP_BY_KEY, OverviewPage } from '../pages/OverviewPage';
+import {
+  OVERVIEW_PULSE_GROUP_BY_KEY,
+  OverviewPage,
+  formatPulseTooltipHtml,
+} from '../pages/OverviewPage';
 import { TrendsPage } from '../pages/TrendsPage';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import {
@@ -103,6 +107,53 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
       'data-series-names',
       'model-1,model-2,model-3,model-4,model-5,model-6,其他模型'
     );
+  });
+
+  it('lists constituent models inside 其他模型 tooltip breakdown and summarizes 7th+ overflow', () => {
+    const breakdown = [
+      { name: 'codex-auto-review', values: [0, 20_000] },
+      { name: 'claude-haiku-5-5', values: [0, 5_000] },
+      { name: 'extra-a', values: [0, 4_000] },
+      { name: 'extra-b', values: [0, 3_000] },
+      { name: 'extra-c', values: [0, 2_000] },
+      { name: 'extra-d', values: [0, 1_500] },
+      { name: 'extra-e', values: [0, 500] },
+      { name: 'zero-this-hour', values: [9_000, 0] },
+    ];
+    const html = formatPulseTooltipHtml(
+      [
+        {
+          axisValueLabel: '14:00',
+          dataIndex: 1,
+          seriesId: 'pulse-model-gemini-4-neon',
+          seriesName: 'gemini-4-neon',
+          color: '#4F6BF0',
+          value: 100_000,
+        },
+        {
+          axisValueLabel: '14:00',
+          dataIndex: 1,
+          seriesId: 'pulse-model-other',
+          seriesName: '其他模型',
+          color: '#64748B',
+          value: 36_000,
+        },
+      ],
+      '#334155',
+      breakdown
+    );
+
+    expect(html).toContain('14:00');
+    expect(html).toContain('其他模型');
+    expect(html).toContain('codex-auto-review');
+    expect(html).toContain('20.0K');
+    expect(html).toContain('extra-c');
+    // 5 visible contributors + 2 overflow collapsed into 其余 2 款 (1500 + 500 = 2,000)
+    expect(html).not.toContain('extra-d');
+    expect(html).not.toContain('zero-this-hour');
+    expect(html).toContain('其余 2 款');
+    expect(html).toContain('2,000');
+    expect(html).toContain('合计');
   });
 
   it('defaults Trends to Auto granularity & Provider dimension and hides previous-period deltas for All preset', async () => {

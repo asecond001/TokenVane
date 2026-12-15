@@ -1168,6 +1168,7 @@ fn extract_antigravity_user_request(content: &str) -> Option<&str> {
 #[derive(Default)]
 struct InitialAntigravityMetadata {
     active_model: Option<String>,
+    fallback_explicit_model: Option<String>,
     initial_title: Option<(String, String, i64)>,
     model_tier_hint: Option<String>,
     is_background_session: bool,
@@ -1246,12 +1247,17 @@ fn scan_initial_antigravity_metadata(path: &Path) -> InitialAntigravityMetadata 
                     }
                 }
 
-                if meta.model_tier_hint.is_none() {
-                    if let Some(explicit_m) = val
-                        .get("model")
-                        .or_else(|| val.get("model_id"))
-                        .and_then(|v| v.as_str())
-                    {
+                if let Some(explicit_m) = val
+                    .get("model")
+                    .or_else(|| val.get("model_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !source.eq_ignore_ascii_case("SYSTEM") {
+                        meta.fallback_explicit_model = Some(explicit_m.to_string());
+                    }
+                    if meta.model_tier_hint.is_none() {
                         meta.model_tier_hint = infer_antigravity_tier_from_model_name(explicit_m);
                     }
                 }
@@ -1344,6 +1350,7 @@ impl ProviderLogParser for AntigravityParser {
         let initial_meta = scan_initial_antigravity_metadata(path);
         let initial_model = initial_meta
             .active_model
+            .or(initial_meta.fallback_explicit_model)
             .unwrap_or_else(|| DEFAULT_ANTIGRAVITY_MODEL.to_string());
         let detected_plan_hint =
             resolve_antigravity_plan_hint(path).or(initial_meta.model_tier_hint);
@@ -1557,13 +1564,24 @@ impl ProviderLogParser for AntigravityParser {
         let observable_only = total_tokens == 0;
         let output_tps = compute_tps(effective_output, duration_ms);
 
-        let model_id = val
+        let explicit_model = val
             .get("model")
             .or_else(|| val.get("model_id"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
+            .map(ToString::to_string);
+        if let Some(ref m) = explicit_model {
+            if !source.eq_ignore_ascii_case("SYSTEM")
+                && ctx
+                    .current_model
+                    .as_deref()
+                    .is_none_or(|cur| cur == DEFAULT_ANTIGRAVITY_MODEL)
+            {
+                ctx.current_model = Some(m.clone());
+            }
+        }
+        let model_id = explicit_model
             .or_else(|| ctx.current_model.clone())
             .unwrap_or_else(|| DEFAULT_ANTIGRAVITY_MODEL.to_string());
 
@@ -2205,5 +2223,35 @@ mod tests {
         }
 
         assert_eq!(resolve_lody_managed_agy_binary(dir.path()), Some(newer));
+    }
+
+    #[test]
+    fn checkpoint_without_settings_inherits_explicit_planner_model_instead_of_planner_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir
+            .path()
+            .join("tiered-conv")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().expect("parent")).expect("mkdir");
+        let lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-15T10:00:00Z","content":"<USER_REQUEST>Tiered task</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-15T10:00:05Z","model":"gemini-4-hydrogen-tiered-high","input_tokens":5000,"output_tokens":200}"#,
+            r#"{"step_index":2,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-15T10:00:10Z","input_tokens":5200,"output_tokens":300}"#,
+        ];
+        std::fs::write(&transcript, lines.join("\n")).expect("write");
+
+        let parser = AntigravityParser::new();
+        let mut ctx = parser.init_context(&transcript, "dev-1");
+        let mut events = Vec::new();
+        for line in &lines {
+            if let Some(res) = parser.parse_line(line, &mut ctx) {
+                events.extend(res.event);
+            }
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].model_id, "gemini-4-hydrogen-tiered-high");
+        assert_eq!(events[1].model_id, "gemini-4-hydrogen-tiered-high");
     }
 }

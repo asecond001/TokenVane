@@ -1653,7 +1653,7 @@ final class TokenVaneTests: XCTestCase {
             filter: AnalyticsFilterDTO(startMs: bucket - hourMs, endMs: nowMs + hourMs)
         )
         XCTAssertEqual(modelsReport.rows.count, 1)
-        XCTAssertEqual(modelsReport.rows.first?.modelId, "gemini-4-neon-xhigh")
+        XCTAssertEqual(modelsReport.rows.first?.modelId, "gemini-4-neon")
         XCTAssertEqual(modelsReport.rows.first?.requests, 5)
 
         let widgetSnap = try await actor.refreshWidgetSnapshot(reloadTimelines: false)

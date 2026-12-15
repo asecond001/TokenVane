@@ -43,6 +43,98 @@ const PULSE_MODEL_PALETTE = [
 ];
 const PULSE_OTHER_COLOR = '#64748B';
 const MAX_MODEL_SERIES = 6;
+const MAX_OTHER_TOOLTIP_ITEMS = 6;
+
+export interface OtherModelBreakdownItem {
+  name: string;
+  values: number[];
+}
+
+export function formatPulseTooltipHtml(
+  rawParams: unknown,
+  tooltipBorder: string,
+  otherModelBreakdown: ReadonlyArray<OtherModelBreakdownItem>
+): string {
+  const list = Array.isArray(rawParams) ? rawParams : [rawParams];
+  const first = list[0] as { axisValueLabel?: unknown; dataIndex?: unknown } | undefined;
+  const header = escapeHtml(String(first?.axisValueLabel ?? ''));
+  const activeItems: Array<{
+    color: string;
+    name: string;
+    seriesId: string;
+    dataIndex: number | null;
+    value: number;
+  }> = [];
+
+  for (const raw of list) {
+    const item = raw as {
+      color?: unknown;
+      seriesId?: unknown;
+      seriesName?: unknown;
+      dataIndex?: unknown;
+      value?: unknown;
+    };
+    const val = typeof item.value === 'number' ? item.value : Number(item.value ?? 0);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    const rawIdx = item.dataIndex ?? first?.dataIndex;
+    const dataIndex =
+      typeof rawIdx === 'number' && Number.isInteger(rawIdx) && rawIdx >= 0 ? rawIdx : null;
+    activeItems.push({
+      color: typeof item.color === 'string' ? item.color : PULSE_OTHER_COLOR,
+      name: String(item.seriesName ?? ''),
+      seriesId: String(item.seriesId ?? ''),
+      dataIndex,
+      value: val,
+    });
+  }
+
+  if (activeItems.length === 0) {
+    return `<div style="font-weight:600;margin-bottom:2px">${header}</div><div style="opacity:0.75">0</div>`;
+  }
+
+  const rows: string[] = [];
+  for (const entry of activeItems) {
+    const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${escapeHtml(entry.color)};margin-right:6px"></span>`;
+    rows.push(
+      `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px">${dot}<span style="flex:1">${escapeHtml(entry.name)}</span><strong style="font-variant-numeric:tabular-nums">${formatTokens(entry.value)}</strong></div>`
+    );
+
+    const isOtherSeries = entry.seriesId === 'pulse-model-other' || entry.name === '其他模型';
+    if (isOtherSeries && entry.dataIndex !== null && otherModelBreakdown.length > 0) {
+      const idx = entry.dataIndex;
+      const contributors = otherModelBreakdown
+        .map((item) => ({ name: item.name, value: item.values[idx] ?? 0 }))
+        .filter((item) => item.value > 0)
+        .sort((a, b) => b.value - a.value);
+      const visible =
+        contributors.length > MAX_OTHER_TOOLTIP_ITEMS
+          ? contributors.slice(0, MAX_OTHER_TOOLTIP_ITEMS - 1)
+          : contributors;
+      for (const sub of visible) {
+        rows.push(
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding-left:14px;font-size:11px;opacity:0.82"><span>· ${escapeHtml(sub.name)}</span><span style="font-variant-numeric:tabular-nums">${formatTokens(sub.value)}</span></div>`
+        );
+      }
+      if (contributors.length > MAX_OTHER_TOOLTIP_ITEMS) {
+        const restCount = contributors.length - (MAX_OTHER_TOOLTIP_ITEMS - 1);
+        const restTokens = contributors
+          .slice(MAX_OTHER_TOOLTIP_ITEMS - 1)
+          .reduce((acc, item) => acc + item.value, 0);
+        rows.push(
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding-left:14px;font-size:11px;opacity:0.72"><span>· 其余 ${restCount} 款</span><span style="font-variant-numeric:tabular-nums">${formatTokens(restTokens)}</span></div>`
+        );
+      }
+    }
+  }
+
+  if (activeItems.length > 1) {
+    const sum = activeItems.reduce((acc, entry) => acc + entry.value, 0);
+    rows.push(
+      `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;border-top:1px solid ${escapeHtml(tooltipBorder)};margin-top:4px;padding-top:4px"><strong>合计</strong><strong style="font-variant-numeric:tabular-nums">${formatTokens(sum)}</strong></div>`
+    );
+  }
+  return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${rows.join('')}`;
+}
 
 const PULSE_GROUP_OPTIONS: ReadonlyArray<{ id: PulseGroupBy; label: string }> = [
   { id: 'model', label: '按模型' },
@@ -173,21 +265,24 @@ export function OverviewPage() {
     return (data?.series ?? []).map((pt) => pt.bucket_start_ms);
   }, [pulsePoints, pulseGroupBy, data]);
 
-  const pulseSeriesDefs = useMemo(() => {
+  const { seriesDefs: pulseSeriesDefs, otherModelBreakdown } = useMemo(() => {
     if (pulseGroupBy === 'provider') {
       const source = (
         data?.today_hourly_provider_series && data.today_hourly_provider_series.length > 0
           ? data.today_hourly_provider_series
           : (data?.provider_series ?? [])
       ).filter((s) => s.total_tokens > 0);
-      return source
-        .map((item) => ({
-          id: `pulse-provider-${item.key}`,
-          name: providerDisplayName(item.key),
-          color: providerAccentColor(item.key),
-          values: alignSeriesValues(item, pulseBuckets),
-        }))
-        .filter((entry) => entry.values.some((v) => v > 0));
+      return {
+        seriesDefs: source
+          .map((item) => ({
+            id: `pulse-provider-${item.key}`,
+            name: providerDisplayName(item.key),
+            color: providerAccentColor(item.key),
+            values: alignSeriesValues(item, pulseBuckets),
+          }))
+          .filter((entry) => entry.values.some((v) => v > 0)),
+        otherModelBreakdown: [] as OtherModelBreakdownItem[],
+      };
     }
 
     const source = (data?.today_hourly_model_series ?? []).filter((s) => s.total_tokens > 0);
@@ -199,10 +294,15 @@ export function OverviewPage() {
     }));
 
     const rest = source.slice(MAX_MODEL_SERIES);
+    const breakdown: OtherModelBreakdownItem[] = [];
     if (rest.length > 0) {
       const otherValues = pulseBuckets.map(() => 0);
       for (const item of rest) {
         const aligned = alignSeriesValues(item, pulseBuckets);
+        breakdown.push({
+          name: item.label || item.key,
+          values: aligned,
+        });
         for (let i = 0; i < aligned.length; i += 1) {
           otherValues[i] += aligned[i];
         }
@@ -215,7 +315,10 @@ export function OverviewPage() {
       });
     }
 
-    return primary.filter((entry) => entry.values.some((v) => v > 0));
+    return {
+      seriesDefs: primary.filter((entry) => entry.values.some((v) => v > 0)),
+      otherModelBreakdown: breakdown,
+    };
   }, [pulseGroupBy, data, pulseBuckets]);
 
   const hasPulseData = useMemo(
@@ -237,42 +340,8 @@ export function OverviewPage() {
         backgroundColor: chartTheme.tooltipBg,
         borderColor: chartTheme.tooltipBorder,
         textStyle: { color: chartTheme.tooltipText, fontSize: 12 },
-        formatter: (rawParams: unknown) => {
-          const list = Array.isArray(rawParams) ? rawParams : [rawParams];
-          const first = list[0] as { axisValueLabel?: string } | undefined;
-          const header = escapeHtml(String(first?.axisValueLabel ?? ''));
-          const activeItems: Array<{ color: string; name: string; value: number }> = [];
-          for (const raw of list) {
-            const item = raw as {
-              color?: unknown;
-              seriesName?: unknown;
-              value?: unknown;
-            };
-            const val = typeof item.value === 'number' ? item.value : Number(item.value ?? 0);
-            if (!Number.isFinite(val) || val <= 0) continue;
-            activeItems.push({
-              color: typeof item.color === 'string' ? item.color : PULSE_OTHER_COLOR,
-              name: String(item.seriesName ?? ''),
-              value: val,
-            });
-          }
-
-          if (activeItems.length === 0) {
-            return `<div style="font-weight:600;margin-bottom:2px">${header}</div><div style="opacity:0.75">0</div>`;
-          }
-
-          const rows = activeItems.map((entry) => {
-            const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${escapeHtml(entry.color)};margin-right:6px"></span>`;
-            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px">${dot}<span style="flex:1">${escapeHtml(entry.name)}</span><strong style="font-variant-numeric:tabular-nums">${formatTokens(entry.value)}</strong></div>`;
-          });
-          if (activeItems.length > 1) {
-            const sum = activeItems.reduce((acc, entry) => acc + entry.value, 0);
-            rows.push(
-              `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;border-top:1px solid ${escapeHtml(chartTheme.tooltipBorder)};margin-top:4px;padding-top:4px"><strong>合计</strong><strong style="font-variant-numeric:tabular-nums">${formatTokens(sum)}</strong></div>`
-            );
-          }
-          return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${rows.join('')}`;
-        },
+        formatter: (rawParams: unknown) =>
+          formatPulseTooltipHtml(rawParams, chartTheme.tooltipBorder, otherModelBreakdown),
       },
       legend: {
         type: 'scroll',
@@ -315,7 +384,7 @@ export function OverviewPage() {
         data: entry.values,
       })),
     };
-  }, [pulseBuckets, pulseSeriesDefs, tzOffsetMinutes, chartTheme]);
+  }, [pulseBuckets, pulseSeriesDefs, otherModelBreakdown, tzOffsetMinutes, chartTheme]);
 
   const liveSessions = data?.active_sessions ?? [];
   const activeCount = liveSessions.filter((s) => s.activity_state === 'active').length;

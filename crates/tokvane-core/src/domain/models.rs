@@ -488,8 +488,10 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 
 /// Canonical, provider-scoped model identifier used for storage and aggregation.
 ///
-/// Host tools report the same model in several spellings: Antigravity logs both a
-/// UI display name (`Gemini 4 Neon (XHigh)`) and an API slug (`gemini-4-neon-xhigh`);
+/// Host tools report the same model in several spellings: Antigravity IDE, Lody, and T3 Code log
+/// UI display names (`Gemini 4 Neon (XHigh)`), thinking-effort slugs (`gemini-4-neon-xhigh`),
+/// internal routing/worker suffixes (`gemini-4-hydrogen-tiered-high`, `gemini-flash-worker-agy`),
+/// and dual Orchestrator spellings (`Orchestrator (Neon)` vs `gemini-pro-orchestrator-neon`);
 /// Kimi Code prefixes a namespace (`kimi-code/k3.1-pro`) in some records only.
 /// Folding them into one slug keeps per-model statistics and pricing consistent.
 ///
@@ -499,6 +501,13 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 ///    parentheses become separators and words are joined with `-`. For Claude
 ///    models a dot between digits becomes `-` (`5.5` -> `5-5`) to match the
 ///    Anthropic slug convention; other vendors keep their dotted versions.
+/// 3. For `gemini-*`, `orchestrator-*`, and `claude-*` slugs:
+///    - Strip trailing thinking-effort suffixes (`-xhigh`, `-high`, `-medium`, `-low`, `-extra`,
+///      `-minimal`) while preserving bare prefixes (`gemini-high`, etc.) and distinct model tiers
+///      (`-max`, `-highspeed`, `-lite`, `-mini`, `-pro`, `-flash`, `-thinking`, `-permissive`).
+///    - For `gemini-*`, strip internal `-tiered` and `-agy` routing/worker suffixes.
+///    - Unify `gemini-pro-orchestrator` / `gemini-orchestrator` into `orchestrator-carbon` and
+///      `gemini-{pro-,}orchestrator-<variant>` into `orchestrator-<variant>`.
 pub fn canonical_model_id(raw: &str) -> String {
     let trimmed = raw.trim();
     let base = match trimmed.rsplit_once('/') {
@@ -506,38 +515,116 @@ pub fn canonical_model_id(raw: &str) -> String {
         _ => trimmed,
     };
     let is_display_name = base.chars().any(|c| c.is_whitespace() || c == '(' || c == ')');
-    if !is_display_name {
-        return base.to_string();
-    }
-
-    let lower = base.to_lowercase();
-    let spaced: String = lower
-        .chars()
-        .map(|c| if c == '(' || c == ')' || c == '_' { ' ' } else { c })
-        .collect();
-    let mut slug = spaced.split_whitespace().collect::<Vec<_>>().join("-");
-    if slug.starts_with("claude") {
-        let chars: Vec<char> = slug.chars().collect();
-        slug = chars
-            .iter()
-            .enumerate()
-            .map(|(i, &c)| {
-                let between_digits = c == '.'
-                    && i > 0
-                    && chars[i - 1].is_ascii_digit()
-                    && chars.get(i + 1).is_some_and(char::is_ascii_digit);
-                if between_digits {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-    }
-    if slug.is_empty() {
+    let slug = if !is_display_name {
         base.to_string()
     } else {
-        slug
+        let lower = base.to_lowercase();
+        let spaced: String = lower
+            .chars()
+            .map(|c| if c == '(' || c == ')' || c == '_' { ' ' } else { c })
+            .collect();
+        let mut folded = spaced.split_whitespace().collect::<Vec<_>>().join("-");
+        if folded.starts_with("claude") {
+            let chars: Vec<char> = folded.chars().collect();
+            folded = chars
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| {
+                    let between_digits = c == '.'
+                        && i > 0
+                        && chars[i - 1].is_ascii_digit()
+                        && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+                    if between_digits {
+                        '-'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+        }
+        if folded.is_empty() {
+            base.to_string()
+        } else {
+            folded
+        }
+    };
+
+    canonicalize_antigravity_family_slug(&slug, is_display_name)
+}
+
+fn canonicalize_antigravity_family_slug(slug: &str, was_display_name: bool) -> String {
+    const EFFORT_SUFFIXES: [&str; 6] = [
+        "-xhigh", "-high", "-medium", "-low", "-extra", "-minimal",
+    ];
+    const GEMINI_ROUTING_SUFFIXES: [&str; 2] = ["-tiered", "-agy"];
+
+    let mut work = slug.to_ascii_lowercase();
+    let qualifies = work.starts_with("gemini-")
+        || work.starts_with("orchestrator-")
+        || work.starts_with("claude-");
+    if !qualifies {
+        return slug.to_string();
+    }
+
+    let mut modified = false;
+
+    for suffix in EFFORT_SUFFIXES {
+        if let Some(stem) = work.strip_suffix(suffix) {
+            if !stem.is_empty() && !matches!(stem, "gemini" | "claude" | "orchestrator") {
+                work = stem.to_string();
+                modified = true;
+                break;
+            }
+        }
+    }
+
+    if work.starts_with("gemini-") {
+        loop {
+            let mut stripped = false;
+            for suffix in GEMINI_ROUTING_SUFFIXES {
+                if let Some(stem) = work.strip_suffix(suffix) {
+                    if !stem.is_empty() && stem != "gemini" {
+                        work = stem.to_string();
+                        modified = true;
+                        stripped = true;
+                        break;
+                    }
+                }
+            }
+            if !stripped {
+                break;
+            }
+        }
+    }
+
+    if let Some(unified) = unify_orchestrator_slug(&work) {
+        work = unified;
+        modified = true;
+    }
+
+    if modified || was_display_name {
+        work
+    } else {
+        slug.to_string()
+    }
+}
+
+fn unify_orchestrator_slug(lower: &str) -> Option<String> {
+    match lower {
+        "gemini-pro-orchestrator"
+        | "gemini-orchestrator"
+        | "gemini-pro-orchestrator-carbon"
+        | "gemini-orchestrator-carbon" => Some("orchestrator-carbon".to_string()),
+        _ => {
+            for prefix in ["gemini-pro-orchestrator-", "gemini-orchestrator-"] {
+                if let Some(rest) = lower.strip_prefix(prefix) {
+                    if !rest.is_empty() {
+                        return Some(format!("orchestrator-{rest}"));
+                    }
+                }
+            }
+            None
+        }
     }
 }
 
@@ -1016,19 +1103,58 @@ mod domain_tps_and_title_tests {
 
     #[test]
     fn canonical_model_id_folds_display_names_and_namespaces() {
-        assert_eq!(canonical_model_id("Gemini 4 Neon (XHigh)"), "gemini-4-neon-xhigh");
-        assert_eq!(canonical_model_id("Gemini 4 Carbon (Medium)"), "gemini-4-carbon-medium");
-        assert_eq!(canonical_model_id("Orchestrator (Carbon)"), "orchestrator-carbon");
-        assert_eq!(canonical_model_id("Claude Opus 5.5 (Medium)"), "claude-opus-5-5-medium");
-        assert_eq!(canonical_model_id("Gemini 2.5 Pro"), "gemini-2.5-pro");
-        assert_eq!(canonical_model_id("kimi-code/k3.1-pro"), "k3.1-pro");
-        assert_eq!(canonical_model_id("kimi-code/k3.1-pro-highspeed"), "k3.1-pro-highspeed");
-        // Canonical slugs pass through untouched.
-        assert_eq!(canonical_model_id("gemini-4-neon-xhigh"), "gemini-4-neon-xhigh");
-        assert_eq!(canonical_model_id("gpt-6.1-sol"), "gpt-6.1-sol");
-        assert_eq!(canonical_model_id("claude-opus-5-5"), "claude-opus-5-5");
-        assert_eq!(canonical_model_id("  antigravity-planner "), "antigravity-planner");
-        assert_eq!(canonical_model_id("model/"), "model/");
+        let cases = [
+            // Thinking-effort suffixes & display names collapse to base model slug
+            ("Gemini 4 Neon (XHigh)", "gemini-4-neon"),
+            ("Gemini 4 Neon (Extra)", "gemini-4-neon"),
+            ("gemini-4-neon-xhigh", "gemini-4-neon"),
+            ("gemini-4-neon-high", "gemini-4-neon"),
+            ("gemini-4-neon-medium", "gemini-4-neon"),
+            ("gemini-4-neon-low", "gemini-4-neon"),
+            ("gemini-4-hydrogen-high", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"),
+            ("Gemini 4 Hydrogen (Tiered High)", "gemini-4-hydrogen"),
+            ("Gemini 4 Carbon (Medium)", "gemini-4-carbon"),
+            ("gemini-4-carbon-high", "gemini-4-carbon"),
+            ("gemini-4-argon-medium", "gemini-4-argon"),
+            // Orchestrator dual spellings unify cleanly
+            ("Orchestrator (Neon)", "orchestrator-neon"),
+            ("gemini-pro-orchestrator-neon", "orchestrator-neon"),
+            ("gemini-pro-orchestrator-neon-high", "orchestrator-neon"),
+            ("Orchestrator (Carbon)", "orchestrator-carbon"),
+            ("gemini-pro-orchestrator", "orchestrator-carbon"),
+            ("gemini-pro-orchestrator-carbon", "orchestrator-carbon"),
+            ("Orchestrator (Argon)", "orchestrator-argon"),
+            ("gemini-pro-orchestrator-argon", "orchestrator-argon"),
+            // Internal worker suffix
+            ("gemini-flash-worker-agy", "gemini-flash-worker"),
+            ("gemini-flash-worker-agy-high", "gemini-flash-worker"),
+            // Antigravity-hosted Claude effort variants unify with Anthropic slugs
+            ("Claude Opus 5.5 (Medium)", "claude-opus-5-5"),
+            ("claude-opus-5-5-medium", "claude-opus-5-5"),
+            ("Claude Sonnet 5.5 (High)", "claude-sonnet-5-5"),
+            ("claude-sonnet-5-5-low", "claude-sonnet-5-5"),
+            // Non-effort / non-Antigravity models remain strictly intact
+            ("Gemini 2.5 Pro", "gemini-2.5-pro"),
+            ("gemini-2.5-pro", "gemini-2.5-pro"),
+            ("gemini-2.5-flash-lite", "gemini-2.5-flash-lite"),
+            ("gemini-4-neon-cyber-permissive", "gemini-4-neon-cyber-permissive"),
+            ("gemini-high", "gemini-high"),
+            ("kimi-code/k3.1-pro", "k3.1-pro"),
+            ("kimi-code/k3.1-pro-highspeed", "k3.1-pro-highspeed"),
+            ("qwen3-max", "qwen3-max"),
+            ("gpt-5.1-codex-max", "gpt-5.1-codex-max"),
+            ("gpt-6.1-sol", "gpt-6.1-sol"),
+            ("claude-opus-5-5", "claude-opus-5-5"),
+            ("  antigravity-planner ", "antigravity-planner"),
+            ("model/", "model/"),
+        ];
+        for (input, expected) in cases {
+            let actual = canonical_model_id(input);
+            assert_eq!(actual, expected, "input={input}");
+            assert_eq!(canonical_model_id(&actual), actual, "idempotency failed for {input}");
+        }
     }
 
     use super::{

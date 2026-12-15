@@ -74,12 +74,14 @@ pub fn default_pricing_catalog() -> Vec<ModelPricingEntry> {
         entry("_default_codex", provider_ids::CODEX, 1.25, 10.0, 0.125, 0.0, 10.0),
         // Google Gemini / Antigravity models
         entry("orchestrator", provider_ids::ANTIGRAVITY, 2.0, 12.0, 0.20, 0.0, 12.0),
+        entry("gemini-4-neon", provider_ids::ANTIGRAVITY, 3.0, 15.0, 0.15, 0.0, 15.0),
         entry("gemini 4 argon", provider_ids::ANTIGRAVITY, 2.0, 12.0, 0.20, 0.0, 12.0),
         entry("gemini-4-argon", provider_ids::ANTIGRAVITY, 2.0, 12.0, 0.20, 0.0, 12.0),
         entry("gemini 4 carbon", provider_ids::ANTIGRAVITY, 2.0, 12.0, 0.20, 0.0, 12.0),
         entry("gemini-4-carbon", provider_ids::ANTIGRAVITY, 2.0, 12.0, 0.20, 0.0, 12.0),
         entry("gemini 4 hydrogen", provider_ids::ANTIGRAVITY, 0.50, 3.0, 0.05, 0.0, 3.0),
         entry("gemini-4-hydrogen", provider_ids::ANTIGRAVITY, 0.50, 3.0, 0.05, 0.0, 3.0),
+        entry("gemini-flash-worker", provider_ids::ANTIGRAVITY, 0.50, 3.0, 0.05, 0.0, 3.0),
         entry("gpt-oss", provider_ids::ANTIGRAVITY, 1.0, 4.0, 0.10, 0.0, 4.0),
         entry("claude sonnet", provider_ids::ANTIGRAVITY, 3.0, 15.0, 0.30, 3.75, 15.0),
         entry("claude opus", provider_ids::ANTIGRAVITY, 15.0, 75.0, 1.50, 18.75, 75.0),
@@ -393,5 +395,35 @@ mod tests {
         // Unknown model under qcode falls back to _default_qcode rather than another provider's default
         let q_unknown = resolve_pricing(&catalog, "qcode", "qcode-mystery-v9").expect("q default");
         assert_eq!(q_unknown.model_pattern, "_default_qcode");
+    }
+
+    #[test]
+    fn antigravity_canonical_models_resolve_to_dedicated_rules() {
+        let catalog = default_pricing_catalog();
+        assert_eq!(
+            resolve_pricing(&catalog, provider_ids::ANTIGRAVITY, "gemini-4-neon")
+                .map(|r| r.model_pattern.as_str()),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            resolve_pricing(&catalog, provider_ids::ANTIGRAVITY, "gemini-4-hydrogen")
+                .map(|r| r.model_pattern.as_str()),
+            Some("gemini-4-hydrogen")
+        );
+        assert_eq!(
+            resolve_pricing(&catalog, provider_ids::ANTIGRAVITY, "gemini-flash-worker")
+                .map(|r| r.model_pattern.as_str()),
+            Some("gemini-flash-worker")
+        );
+        assert_eq!(
+            resolve_pricing(&catalog, provider_ids::ANTIGRAVITY, "orchestrator-neon")
+                .map(|r| r.model_pattern.as_str()),
+            Some("orchestrator")
+        );
+        assert_eq!(
+            resolve_pricing(&catalog, provider_ids::ANTIGRAVITY, "orchestrator-carbon")
+                .map(|r| r.model_pattern.as_str()),
+            Some("orchestrator")
+        );
     }
 }
