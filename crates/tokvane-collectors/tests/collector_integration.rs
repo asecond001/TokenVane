@@ -2388,17 +2388,17 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
     assert!(active_titles.contains(&Some("Lody CLI task")));
     assert!(!active_titles.contains(&Some("Session title generator")));
 
-    // Storage canonicalizes IDE effort variants, Lody title-gen effort variants, and Orchestrator aliases.
+    // Storage canonicalizes IDE effort variants, Lody title-gen effort variants, and Orchestrator wrappers into pure underlying Gemini 4 slugs.
     let models_report = storage.query_models_pricing(&filter).expect("models pricing");
     let model_ids: Vec<&str> = models_report
         .rows
         .iter()
         .map(|r| r.model_id.as_str())
         .collect();
-    assert!(model_ids.contains(&"gemini-4-neon"));
-    assert!(model_ids.contains(&"orchestrator-neon"));
+    assert_eq!(model_ids, vec!["gemini-4-neon"]);
     assert!(!model_ids.contains(&"gemini-4-neon-xhigh"));
     assert!(!model_ids.contains(&"gemini-4-neon-low"));
+    assert!(!model_ids.contains(&"orchestrator-neon"));
     assert!(!model_ids.contains(&"gemini-pro-orchestrator-neon"));
 
     // Append another turn to the agy CLI transcript and verify incremental dirty-path scan picks it up

@@ -490,10 +490,10 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 ///
 /// Host tools report the same model in several spellings: Antigravity IDE, Lody, and T3 Code log
 /// UI display names (`Gemini 4 Neon (XHigh)`), thinking-effort slugs (`gemini-4-neon-xhigh`),
-/// internal routing/worker suffixes (`gemini-4-hydrogen-tiered-high`, `gemini-flash-worker-agy`),
-/// and dual Orchestrator spellings (`Orchestrator (Neon)` vs `gemini-pro-orchestrator-neon`);
+/// internal routing/worker slots (`gemini-4-hydrogen-tiered-high`, `gemini-flash-worker-agy`),
+/// and Orchestrator wrappers (`Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`);
 /// Kimi Code prefixes a namespace (`kimi-code/k3.1-pro`) in some records only.
-/// Folding them into one slug keeps per-model statistics and pricing consistent.
+/// Folding them into their underlying model slug keeps per-model statistics and pricing consistent.
 ///
 /// Rules (already-canonical slugs pass through unchanged):
 /// 1. A namespace prefix (`vendor/model`) is dropped, keeping the last segment.
@@ -506,8 +506,10 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 ///      `-minimal`) while preserving bare prefixes (`gemini-high`, etc.) and distinct model tiers
 ///      (`-max`, `-highspeed`, `-lite`, `-mini`, `-pro`, `-flash`, `-thinking`, `-permissive`).
 ///    - For `gemini-*`, strip internal `-tiered` and `-agy` routing/worker suffixes.
-///    - Unify `gemini-pro-orchestrator` / `gemini-orchestrator` into `orchestrator-carbon` and
-///      `gemini-{pro-,}orchestrator-<variant>` into `orchestrator-<variant>`.
+///    - Fold `gemini-flash-worker` into `gemini-4-hydrogen` and Gemini 4 Orchestrator slots
+///      (`orchestrator-{carbon,neon,argon,hydrogen}` / `gemini-{pro-,}orchestrator*`) into their
+///      underlying `gemini-4-*` model, while normalizing unknown `gemini-{pro-,}orchestrator-<rest>`
+///      to `orchestrator-<rest>`.
 pub fn canonical_model_id(raw: &str) -> String {
     let trimmed = raw.trim();
     let base = match trimmed.rsplit_once('/') {
@@ -597,7 +599,7 @@ fn canonicalize_antigravity_family_slug(slug: &str, was_display_name: bool) -> S
         }
     }
 
-    if let Some(unified) = unify_orchestrator_slug(&work) {
+    if let Some(unified) = map_antigravity_worker_or_orchestrator(&work) {
         work = unified;
         modified = true;
     }
@@ -609,12 +611,23 @@ fn canonicalize_antigravity_family_slug(slug: &str, was_display_name: bool) -> S
     }
 }
 
-fn unify_orchestrator_slug(lower: &str) -> Option<String> {
+fn map_antigravity_worker_or_orchestrator(lower: &str) -> Option<String> {
     match lower {
+        "gemini-flash-worker"
+        | "gemini-pro-orchestrator-hydrogen"
+        | "gemini-orchestrator-hydrogen"
+        | "orchestrator-hydrogen" => Some("gemini-4-hydrogen".to_string()),
         "gemini-pro-orchestrator"
         | "gemini-orchestrator"
         | "gemini-pro-orchestrator-carbon"
-        | "gemini-orchestrator-carbon" => Some("orchestrator-carbon".to_string()),
+        | "gemini-orchestrator-carbon"
+        | "orchestrator-carbon" => Some("gemini-4-carbon".to_string()),
+        "gemini-pro-orchestrator-neon"
+        | "gemini-orchestrator-neon"
+        | "orchestrator-neon" => Some("gemini-4-neon".to_string()),
+        "gemini-pro-orchestrator-argon"
+        | "gemini-orchestrator-argon"
+        | "orchestrator-argon" => Some("gemini-4-argon".to_string()),
         _ => {
             for prefix in ["gemini-pro-orchestrator-", "gemini-orchestrator-"] {
                 if let Some(rest) = lower.strip_prefix(prefix) {
@@ -1118,18 +1131,26 @@ mod domain_tps_and_title_tests {
             ("Gemini 4 Carbon (Medium)", "gemini-4-carbon"),
             ("gemini-4-carbon-high", "gemini-4-carbon"),
             ("gemini-4-argon-medium", "gemini-4-argon"),
-            // Orchestrator dual spellings unify cleanly
-            ("Orchestrator (Neon)", "orchestrator-neon"),
-            ("gemini-pro-orchestrator-neon", "orchestrator-neon"),
-            ("gemini-pro-orchestrator-neon-high", "orchestrator-neon"),
-            ("Orchestrator (Carbon)", "orchestrator-carbon"),
-            ("gemini-pro-orchestrator", "orchestrator-carbon"),
-            ("gemini-pro-orchestrator-carbon", "orchestrator-carbon"),
-            ("Orchestrator (Argon)", "orchestrator-argon"),
-            ("gemini-pro-orchestrator-argon", "orchestrator-argon"),
-            // Internal worker suffix
-            ("gemini-flash-worker-agy", "gemini-flash-worker"),
-            ("gemini-flash-worker-agy-high", "gemini-flash-worker"),
+            // Orchestrator & worker slots fold into their underlying Gemini 4 models
+            ("Orchestrator (Neon)", "gemini-4-neon"),
+            ("orchestrator-neon", "gemini-4-neon"),
+            ("gemini-pro-orchestrator-neon", "gemini-4-neon"),
+            ("gemini-pro-orchestrator-neon-high", "gemini-4-neon"),
+            ("Orchestrator (Carbon)", "gemini-4-carbon"),
+            ("orchestrator-carbon", "gemini-4-carbon"),
+            ("gemini-pro-orchestrator", "gemini-4-carbon"),
+            ("gemini-pro-orchestrator-carbon", "gemini-4-carbon"),
+            ("Orchestrator (Argon)", "gemini-4-argon"),
+            ("orchestrator-argon", "gemini-4-argon"),
+            ("gemini-pro-orchestrator-argon", "gemini-4-argon"),
+            ("gemini-pro-orchestrator-hydrogen", "gemini-4-hydrogen"),
+            ("orchestrator-hydrogen", "gemini-4-hydrogen"),
+            ("gemini-flash-worker", "gemini-4-hydrogen"),
+            ("gemini-flash-worker-agy", "gemini-4-hydrogen"),
+            ("gemini-flash-worker-agy-high", "gemini-4-hydrogen"),
+            // Unknown future orchestrators still normalize consistently without guessing gemini-4-*
+            ("Orchestrator (Future)", "orchestrator-future"),
+            ("gemini-pro-orchestrator-future", "orchestrator-future"),
             // Antigravity-hosted Claude effort variants unify with Anthropic slugs
             ("Claude Opus 5.5 (Medium)", "claude-opus-5-5"),
             ("claude-opus-5-5-medium", "claude-opus-5-5"),

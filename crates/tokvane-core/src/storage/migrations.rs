@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 19;
+pub const CURRENT_SCHEMA_VERSION: i64 = 20;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -260,6 +260,10 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
 
     if current_version < 19 {
         migrate_v18_to_v19(conn, now_ms)?;
+    }
+
+    if current_version < 20 {
+        migrate_v19_to_v20(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1282,6 +1286,78 @@ fn migrate_v18_to_v19(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     tx.commit()?;
 
     if models_changed || pricing_added {
+        crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
+    }
+    Ok(())
+}
+
+/// Refreshes stale `2026-01-01` built-in Gemini 4 / Orchestrator / worker pricing baselines
+/// (preserving user overrides and newer online-synced rows), folds `gemini-flash-worker` and
+/// Gemini 4 `orchestrator-*` slots into their pure underlying `gemini-4-*` models across events
+/// and rollups, and recomputes historical costs and local rollups.
+fn migrate_v19_to_v20(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    const STALE_GEMINI_PATTERNS: &[&str] = &[
+        "orchestrator",
+        "gemini-4-neon",
+        "gemini 4 argon",
+        "gemini-4-argon",
+        "gemini 4 carbon",
+        "gemini-4-carbon",
+        "gemini 4 hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-flash-worker",
+    ];
+
+    let tx = conn.transaction()?;
+    let mut pricing_updated = false;
+    for item in default_pricing_catalog() {
+        if !STALE_GEMINI_PATTERNS.contains(&item.model_pattern.as_str()) {
+            continue;
+        }
+        let changed = tx.execute(
+            r#"
+            UPDATE model_pricing
+            SET input_per_m_micro_usd = ?2,
+                output_per_m_micro_usd = ?3,
+                cache_read_per_m_micro_usd = ?4,
+                cache_write_per_m_micro_usd = ?5,
+                reasoning_per_m_micro_usd = ?6
+            WHERE model_pattern = ?1
+              AND is_user_override = 0
+              AND effective_from <= '2026-01-01'
+              AND (
+                  input_per_m_micro_usd != ?2
+                  OR output_per_m_micro_usd != ?3
+                  OR cache_read_per_m_micro_usd != ?4
+                  OR cache_write_per_m_micro_usd != ?5
+                  OR reasoning_per_m_micro_usd != ?6
+              )
+            "#,
+            params![
+                item.model_pattern,
+                item.input_per_m_micro_usd,
+                item.output_per_m_micro_usd,
+                item.cache_read_per_m_micro_usd,
+                item.cache_write_per_m_micro_usd,
+                item.reasoning_per_m_micro_usd,
+            ],
+        )?;
+        if changed > 0 {
+            pricing_updated = true;
+        }
+    }
+    if seed_missing_builtin_pricing_tx(&tx)? {
+        pricing_updated = true;
+    }
+    let models_changed = canonicalize_stored_model_ids(&tx, now_ms)?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![20i64, now_ms],
+    )?;
+    tx.commit()?;
+
+    if models_changed || pricing_updated {
         crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
     }
     Ok(())

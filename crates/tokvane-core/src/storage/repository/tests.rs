@@ -1271,10 +1271,10 @@ fn antigravity_auto_subscription_monitors_5h_and_7d_rolling_windows() {
     assert_eq!(subs[0].plan.monthly_fee_micro_usd, 99_990_000);
     assert_eq!(subs[0].plan.auto_source.as_deref(), Some("local_log"));
     // Antigravity has no official quota API, so misleading local_estimation windows must be empty.
-    // Instead, factual API-equivalent spend ($3.20) is reported accurately.
+    // Instead, factual API-equivalent spend ($6.00 at Gemini 4 Carbon rate) is reported accurately.
     assert!(subs[0].windows.is_empty());
-    assert_eq!(subs[0].today_cost_micro_usd, 3_200_000);
-    assert_eq!(subs[0].month_cost_micro_usd, 3_200_000);
+    assert_eq!(subs[0].today_cost_micro_usd, 6_000_000);
+    assert_eq!(subs[0].month_cost_micro_usd, 6_000_000);
     assert_eq!(subs[0].month_tokens, 1_100_000);
 }
 
@@ -2524,11 +2524,9 @@ fn v18_to_v19_migration_merges_gemini_effort_tiered_and_orchestrator_variants() 
                 local_models,
                 vec![
                     "claude-opus-5-5".to_string(),
+                    "gemini-4-carbon".to_string(),
                     "gemini-4-hydrogen".to_string(),
                     "gemini-4-neon".to_string(),
-                    "gemini-flash-worker".to_string(),
-                    "orchestrator-carbon".to_string(),
-                    "orchestrator-neon".to_string(),
                 ]
             );
 
@@ -2537,23 +2535,148 @@ fn v18_to_v19_migration_merges_gemini_effort_tiered_and_orchestrator_variants() 
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(neon_reqs, 4);
+            assert_eq!(neon_reqs, 6);
 
-            // gemini-flash-worker must be repriced at Flash ($0.50 in + $3.00 out = $0.80 = 800_000 micro-USD) rather than _default_antigravity ($2.25).
+            // gemini-flash-worker folds into gemini-4-hydrogen ($1.50 in + $7.50 out = $2.25 = 2_250_000 micro-USD).
             let worker_cost: i64 = conn.query_row(
                 "SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-worker'",
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(worker_cost, 800_000);
+            assert_eq!(worker_cost, 2_250_000);
 
-            let remote_orch: (i64, i64, i64) = conn.query_row(
-                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_hourly_rollups WHERE device_id = 'remote-v18' AND model_id = 'orchestrator-neon'",
+            let remote_neon: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_hourly_rollups WHERE device_id = 'remote-v18' AND model_id = 'gemini-4-neon'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            assert_eq!(remote_orch, (1, 4, 1000));
+            assert_eq!(remote_neon, (1, 4, 1000));
             Ok(())
         })
-        .expect("verify v19");
+        .expect("verify v19->v20");
+}
+
+#[test]
+fn v19_to_v20_migration_folds_worker_and_orchestrator_into_underlying_gemini_4_models() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v19_models.db");
+    let ts = 1_797_300_000_000i64;
+    let bucket = ts.div_euclid(HOUR_MS) * HOUR_MS;
+    {
+        let storage = Storage::open_file(&db_path).expect("open current");
+        storage
+            .with_conn(|conn| {
+                let local: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+                for (id, model) in [
+                    ("ev-w", "gemini-flash-worker"),
+                    ("ev-on", "orchestrator-neon"),
+                    ("ev-oc", "orchestrator-carbon"),
+                    ("ev-oa", "orchestrator-argon"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO usage_events (event_id, device_id, provider_id, session_id, project_label, model_id, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, observable_only, duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd) VALUES (?1, ?2, 'antigravity', 's1', 'p', ?3, ?4, 1000000, 100000, 0, 0, 0, 0, 1000, NULL, NULL, 999, 0)",
+                        params![id, local, model, ts],
+                    )?;
+                }
+                // Simulate stale 2026-01-01 hydrogen price, newer 2026-12-14 synced neon price, and user override on carbon.
+                conn.execute(
+                    "UPDATE model_pricing SET input_per_m_micro_usd = 500000, output_per_m_micro_usd = 3000000, cache_read_per_m_micro_usd = 50000, reasoning_per_m_micro_usd = 3000000, effective_from = '2026-01-01' WHERE model_pattern = 'gemini-4-hydrogen'",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE model_pricing SET input_per_m_micro_usd = 3100000, effective_from = '2026-12-14' WHERE model_pattern = 'gemini-4-neon'",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE model_pricing SET input_per_m_micro_usd = 9000000, is_user_override = 1, effective_from = '2026-01-01' WHERE model_pattern = 'gemini-4-carbon'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-v19', 'remote', 'remote', 0)",
+                    [],
+                )?;
+                for model in ["gemini-flash-worker", "gemini-4-hydrogen"] {
+                    conn.execute(
+                        "INSERT INTO usage_hourly_rollups (device_id, provider_id, model_id, bucket_start_ms, request_count, observable_step_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms) VALUES ('remote-v19', 'antigravity', ?1, ?2, 3, 0, 700, 70, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0)",
+                        params![model, bucket],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO usage_daily_rollups (device_id, provider_id, model_id, bucket_start_ms, request_count, observable_step_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms) VALUES ('remote-v19', 'antigravity', ?1, ?2, 3, 0, 700, 70, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0)",
+                        params![model, bucket.div_euclid(DAY_MS) * DAY_MS],
+                    )?;
+                }
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 20", [])?;
+                Ok(())
+            })
+            .expect("rewind to v19");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v19 -> v20");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+
+            let local_models: Vec<String> = conn
+                .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(
+                local_models,
+                vec![
+                    "gemini-4-argon".to_string(),
+                    "gemini-4-carbon".to_string(),
+                    "gemini-4-hydrogen".to_string(),
+                    "gemini-4-neon".to_string(),
+                ]
+            );
+
+            // Stale 2026-01-01 hydrogen refreshed, newer 2026-12-14 neon & user override carbon preserved.
+            let hyd_in: i64 = conn.query_row(
+                "SELECT input_per_m_micro_usd FROM model_pricing WHERE model_pattern = 'gemini-4-hydrogen'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(hyd_in, 1_500_000);
+            let neon_in: i64 = conn.query_row(
+                "SELECT input_per_m_micro_usd FROM model_pricing WHERE model_pattern = 'gemini-4-neon'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(neon_in, 3_100_000);
+            let carbon_in: i64 = conn.query_row(
+                "SELECT input_per_m_micro_usd FROM model_pricing WHERE model_pattern = 'gemini-4-carbon'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(carbon_in, 9_000_000);
+
+            // Repriced costs: ev-w -> hydrogen ($2.25), ev-on -> synced neon ($3.10 + $1.50 = $4.60), ev-oc -> overridden carbon ($9.00 + $2.00 = $11.00), ev-oa -> argon ($4.00 + $2.00 = $6.00).
+            let cost_w: i64 = conn.query_row("SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-w'", [], |r| r.get(0))?;
+            let cost_on: i64 = conn.query_row("SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-on'", [], |r| r.get(0))?;
+            let cost_oc: i64 = conn.query_row("SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-oc'", [], |r| r.get(0))?;
+            let cost_oa: i64 = conn.query_row("SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-oa'", [], |r| r.get(0))?;
+            assert_eq!(cost_w, 2_250_000);
+            assert_eq!(cost_on, 4_600_000);
+            assert_eq!(cost_oc, 11_000_000);
+            assert_eq!(cost_oa, 6_000_000);
+
+            let remote_hourly: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_hourly_rollups WHERE device_id = 'remote-v19' AND model_id = 'gemini-4-hydrogen'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(remote_hourly, (1, 6, 1400));
+
+            let remote_daily: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(request_count), SUM(input_tokens) FROM usage_daily_rollups WHERE device_id = 'remote-v19' AND model_id = 'gemini-4-hydrogen'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(remote_daily, (1, 6, 1400));
+            Ok(())
+        })
+        .expect("verify v20");
 }
