@@ -582,12 +582,13 @@ pub fn parse_minimax_remains(
         .and_then(|v| v.as_i64())
     {
         if code != 0 {
-            let msg = body
-                .pointer("/base_resp/status_msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("MiniMax API error");
+            let summary = match code {
+                1002 => "rate limit exceeded",
+                1004 | 2049 => "invalid api key",
+                _ => "request rejected",
+            };
             return Err(CoreError::Validation(format!(
-                "MiniMax API returned status_code {code}: {msg}"
+                "MiniMax API returned status_code {code}: {summary}"
             )));
         }
     }

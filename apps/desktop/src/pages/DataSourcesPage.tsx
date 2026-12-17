@@ -23,6 +23,11 @@ import {
   providerDisplayName,
 } from '../lib/format';
 import { ipc, isTauriRuntime } from '../lib/ipc';
+import {
+  API_KEY_FIELD_META,
+  authPauseBadgeLabel,
+  authRecoveryActionLabel,
+} from '../lib/providerAuth';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type {
@@ -47,25 +52,6 @@ const DEFAULT_PATH_HINTS: Record<string, string> = {
   deepseek_harness: '~/.dsh/ 或 ~/.deepseek-harness/',
   qcode: '~/.qcode/',
   minimax_code: '~/.minimax/',
-};
-
-const BALANCE_API_LABELS: Record<string, { label: string; placeholder: string }> = {
-  kimi_code: {
-    label: 'Kimi Code / Moonshot 官方 Key',
-    placeholder: '粘贴 sk-kimi-... (Coding 会员实时配额) 或 sk-... (Moonshot 余额)',
-  },
-  deepseek_harness: {
-    label: 'DeepSeek 官方 API Key',
-    placeholder: '粘贴 sk-... 查询 DeepSeek 余额与赠金',
-  },
-  qcode: {
-    label: 'QCode 只读 OpenAPI Token / API Key',
-    placeholder: '粘贴 qot_... 或 cr_... 查询用量限额',
-  },
-  minimax_code: {
-    label: 'MiniMax 官方 API Key',
-    placeholder: '粘贴 MiniMax Key 查询 Token Plan 余量',
-  },
 };
 
 const PROTOCOL_KINDS: Array<{ id: CustomProtocolKind; label: string }> = [
@@ -155,7 +141,7 @@ export function DataSourcesPage() {
   >({});
   const [otlpPortDraft, setOtlpPortDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const openAntigravityLoginModal = useWorkspaceStore((s) => s.openAntigravityLoginModal);
+  const openAuthModal = useWorkspaceStore((s) => s.openAuthModal);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
   const clearErrorMsg = useCallback(() => setErrorMsg(null), []);
@@ -194,6 +180,8 @@ export function DataSourcesPage() {
   const invalidateAllSources = async () => {
     await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
     await queryClient.invalidateQueries({ queryKey: ['provider_configs'] });
+    await queryClient.invalidateQueries({ queryKey: ['provider-configs'] });
+    await queryClient.invalidateQueries({ queryKey: ['provider_balances'] });
     await queryClient.invalidateQueries({ queryKey: ['provider-balances'] });
     await queryClient.invalidateQueries({ queryKey: ['custom-provider-rules'] });
     await queryClient.invalidateQueries({ queryKey: ['ingestion_cursors'] });
@@ -289,6 +277,19 @@ export function DataSourcesPage() {
     },
     onError: async (err: unknown) => {
       setErrorMsg(err instanceof Error ? err.message : '刷新官方余额接口失败');
+      await invalidateAllSources();
+    },
+  });
+
+  const checkCodexAuthMutation = useMutation({
+    mutationFn: () => ipc.checkCodexCliAuth(),
+    onSuccess: async (ok) => {
+      setErrorMsg(null);
+      setNotice(ok ? 'Codex CLI 登录有效' : '已检查 Codex CLI 状态');
+      await invalidateAllSources();
+    },
+    onError: async (err: unknown) => {
+      setErrorMsg(err instanceof Error ? err.message : '检查 Codex CLI 登录状态失败');
       await invalidateAllSources();
     },
   });
@@ -475,7 +476,7 @@ export function DataSourcesPage() {
           {providers.map((cfg) => {
             const supportsOrgUsageApi =
               cfg.provider_id === 'claude_code' || cfg.provider_id === 'codex';
-            const balanceApiMeta = BALANCE_API_LABELS[cfg.provider_id];
+            const balanceApiMeta = API_KEY_FIELD_META[cfg.provider_id];
             const supportsAnyApi = supportsOrgUsageApi || Boolean(balanceApiMeta);
             const reconcile = reconcileResults[cfg.provider_id];
             const balanceSnap = balanceByProvider.get(cfg.provider_id);
@@ -669,9 +670,35 @@ export function DataSourcesPage() {
                           ? '已存入凭据库'
                           : '可录入密钥'}
                       </span>
+                      {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                          style={{
+                            backgroundColor: 'var(--bg-hover)',
+                            border: '1px solid var(--accent-rose)',
+                            color: 'var(--accent-rose)',
+                          }}
+                        >
+                          {authPauseBadgeLabel(cfg.provider_id)}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
+                        <button
+                          type="button"
+                          onClick={() => openAuthModal(cfg.provider_id)}
+                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
+                          style={{
+                            border: '1px solid var(--accent-rose)',
+                            color: 'var(--accent-rose)',
+                          }}
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
+                        </button>
+                      )}
                       <input
                         type="password"
                         placeholder={
@@ -866,7 +893,9 @@ export function DataSourcesPage() {
                   </div>
                 )}
 
-                {(cfg.provider_id === 'antigravity' || cfg.provider_id === 'claude_code') && (
+                {(cfg.provider_id === 'antigravity' ||
+                  cfg.provider_id === 'claude_code' ||
+                  cfg.provider_id === 'codex') && (
                   <div
                     className="pl-4.5 pt-2 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
                     style={{ borderTop: '1px dashed var(--border-subtle)' }}
@@ -876,7 +905,9 @@ export function DataSourcesPage() {
                       <span style={{ color: 'var(--text-secondary)' }}>
                         {cfg.provider_id === 'antigravity'
                           ? 'Antigravity 官方 CLI 配额'
-                          : 'Claude Code 官方 CLI 配额'}
+                          : cfg.provider_id === 'claude_code'
+                            ? 'Claude Code 官方 CLI 配额'
+                            : 'Codex 官方 CLI 授权'}
                       </span>
                       <span
                         className="px-1.5 py-0.5 rounded-md text-[10.5px]"
@@ -886,22 +917,28 @@ export function DataSourcesPage() {
                           color: 'var(--accent-emerald)',
                         }}
                       >
-                        {cfg.provider_id === 'antigravity' ? 'agy CLI 授权' : 'claude CLI 授权'}
+                        {cfg.provider_id === 'antigravity'
+                          ? 'agy CLI 授权'
+                          : cfg.provider_id === 'claude_code'
+                            ? 'claude CLI 授权'
+                            : 'codex CLI 授权'}
                       </span>
-                      <span
-                        className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                        style={{
-                          backgroundColor: 'var(--bg-hover)',
-                          border: '1px solid var(--border-hairline)',
-                          color: (bootstrap?.preferences.background_cli_quota_poll ?? true)
-                            ? 'var(--accent-emerald)'
-                            : 'var(--text-muted)',
-                        }}
-                      >
-                        {(bootstrap?.preferences.background_cli_quota_poll ?? true)
-                          ? '后台静默轮询'
-                          : '手动按需刷新'}
-                      </span>
+                      {cfg.provider_id !== 'codex' && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                          style={{
+                            backgroundColor: 'var(--bg-hover)',
+                            border: '1px solid var(--border-hairline)',
+                            color: (bootstrap?.preferences.background_cli_quota_poll ?? true)
+                              ? 'var(--accent-emerald)'
+                              : 'var(--text-muted)',
+                          }}
+                        >
+                          {(bootstrap?.preferences.background_cli_quota_poll ?? true)
+                            ? '后台静默轮询'
+                            : '手动按需刷新'}
+                        </span>
+                      )}
                       {cfg.cli_auth_paused_reason && (
                         <span
                           className="px-1.5 py-0.5 rounded-md text-[10.5px]"
@@ -911,15 +948,15 @@ export function DataSourcesPage() {
                             color: 'var(--accent-rose)',
                           }}
                         >
-                          登录已失效
+                          {authPauseBadgeLabel(cfg.provider_id)}
                         </span>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      {cfg.provider_id === 'antigravity' && cfg.cli_auth_paused_reason && (
+                      {cfg.cli_auth_paused_reason && (
                         <button
                           type="button"
-                          onClick={openAntigravityLoginModal}
+                          onClick={() => openAuthModal(cfg.provider_id)}
                           className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
                           style={{
                             border: '1px solid var(--accent-rose)',
@@ -927,25 +964,41 @@ export function DataSourcesPage() {
                           }}
                         >
                           <LogIn className="w-3 h-3" />
-                          <span>重新登录</span>
+                          <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
-                        disabled={refreshBalanceMutation.isPending}
-                        className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                        style={{
-                          backgroundColor: 'var(--accent-primary)',
-                          color: 'var(--accent-primary-fg)',
-                        }}
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>刷新 CLI 配额</span>
-                      </button>
+                      {cfg.provider_id === 'codex' ? (
+                        <button
+                          type="button"
+                          onClick={() => checkCodexAuthMutation.mutate()}
+                          disabled={checkCodexAuthMutation.isPending}
+                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                          style={{
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>检查登录状态</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
+                          disabled={refreshBalanceMutation.isPending}
+                          className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--accent-primary)',
+                            color: 'var(--accent-primary-fg)',
+                          }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>刷新 CLI 配额</span>
+                        </button>
+                      )}
                     </div>
 
-                    {balanceSnap && (
+                    {cfg.provider_id !== 'codex' && balanceSnap && (
                       <div
                         className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
                         style={{

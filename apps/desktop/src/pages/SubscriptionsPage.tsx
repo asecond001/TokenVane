@@ -16,6 +16,11 @@ import {
   resolveSubscriptionTierLabel,
 } from '../lib/format';
 import { ipc } from '../lib/ipc';
+import {
+  authPauseBadgeLabel,
+  authRecoveryActionLabel,
+  getProviderAuthKind,
+} from '../lib/providerAuth';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type {
@@ -23,6 +28,7 @@ import type {
   ObservedRateLimitWindow,
   PaygAccount,
   PaygAccountStatus,
+  ProviderConfig,
   RemoteSubscriptionSnapshot,
   SubscriptionPlanStatus,
   SubscriptionPlanTemplate,
@@ -261,7 +267,7 @@ function computeLiveResetSeconds(
 
 export function SubscriptionsPage() {
   const queryClient = useQueryClient();
-  const { currency, usdToCnyRate, tzOffsetMinutes, openAntigravityLoginModal } =
+  const { currency, usdToCnyRate, tzOffsetMinutes, openAuthModal } =
     useWorkspaceStore();
 
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
@@ -364,6 +370,14 @@ export function SubscriptionsPage() {
     queryFn: () => ipc.getProviderConfigs(),
     staleTime: 30_000,
   });
+
+  const providerConfigById = useMemo(() => {
+    const map = new Map<string, ProviderConfig>();
+    for (const cfg of providerConfigs) {
+      map.set(cfg.provider_id.toLowerCase(), cfg);
+    }
+    return map;
+  }, [providerConfigs]);
 
   const { data: remoteSnapshots = [] } = useQuery({
     queryKey: ['remote-subscriptions'],
@@ -494,6 +508,15 @@ export function SubscriptionsPage() {
 
   const refreshQuotaMutation = useMutation({
     mutationFn: async (providerId: string) => {
+      if (providerId === 'codex') {
+        const [report, authOk] = await Promise.all([
+          ipc.triggerScanNow(),
+          ipc.checkCodexCliAuth(),
+        ]);
+        return authOk
+          ? `${providerDisplayName(providerId)} 配额与登录状态已刷新`
+          : `${providerDisplayName(providerId)} 已同步 ${report.files_scanned} 个文件`;
+      }
       if (QUOTA_BALANCE_API_PROVIDERS.has(providerId) || CLI_QUOTA_LOGIN_PROVIDERS.has(providerId)) {
         const outcome = await ipc.refreshProviderBalance(providerId);
         return outcome.from_cache
@@ -516,20 +539,17 @@ export function SubscriptionsPage() {
     },
   });
 
-  const launchLoginMutation = useMutation({
-    mutationFn: (providerId: string) => ipc.launchProviderCliLogin(providerId),
-    onSuccess: (message) => {
-      setNotice({ kind: 'success', text: message });
-      setAccountFormError(null);
-    },
-    onError: async (err: unknown) => {
-      setAccountFormError(err instanceof Error ? err.message : String(err));
-      await invalidateUsageQueries();
-    },
-  });
-
   const syncLoginAccountMutation = useMutation({
     mutationFn: async (providerId: string) => {
+      if (providerId === 'codex') {
+        const [report, authOk] = await Promise.all([
+          ipc.triggerScanNow(),
+          ipc.checkCodexCliAuth(),
+        ]);
+        return authOk
+          ? `${providerDisplayName(providerId)} 账户与登录状态已同步`
+          : `${providerDisplayName(providerId)} 已同步 ${report.files_scanned} 个文件`;
+      }
       if (CLI_QUOTA_LOGIN_PROVIDERS.has(providerId)) {
         const outcome = await ipc.refreshProviderBalance(providerId);
         if (providerId === 'claude_code') {
@@ -748,70 +768,90 @@ export function SubscriptionsPage() {
     });
   };
 
-  const renderQuotaRowActions = (row: { planId: string; providerId: string; name: string }) => (
-    <div className="flex items-center gap-1.5 shrink-0">
-      {confirmDeleteQuotaId === row.planId ? (
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={deleteQuotaMutation.isPending}
-            onClick={() => deleteQuotaMutation.mutate(row.planId)}
-            className="btn-danger inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: 'var(--accent-rose)',
-              color: '#ffffff',
-            }}
-          >
-            <Check className="w-3 h-3" />
-            <span>确认</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmDeleteQuotaId(null)}
-            className="btn-interactive bg-[var(--bg-elevated)] px-2 py-1 rounded-lg text-[11px] cursor-pointer"
-            style={{
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            取消
-          </button>
-        </div>
-      ) : (
-        <>
-          <button
-            type="button"
-            disabled={refreshQuotaMutation.isPending}
-            onClick={() => refreshQuotaMutation.mutate(row.providerId)}
-            className="btn-interactive bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
-            style={{
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-            title={`刷新 ${row.name}`}
-            aria-label={`刷新 ${row.name}`}
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${refreshQuotaMutation.isPending ? 'animate-spin' : ''}`}
-            />
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmDeleteQuotaId(row.planId)}
-            className="btn-danger bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer"
-            style={{
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--accent-rose)',
-            }}
-            title="移除该配额项"
-            aria-label={`删除 ${row.name}`}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </>
-      )}
-    </div>
-  );
+  const renderQuotaRowActions = (row: { planId: string; providerId: string; name: string }) => {
+    const rowAuthPaused = Boolean(
+      providerConfigById.get(row.providerId.toLowerCase())?.cli_auth_paused_reason?.trim()
+    );
+    const canRecoverRow = rowAuthPaused && getProviderAuthKind(row.providerId) !== null;
+
+    return (
+      <div className="flex items-center gap-1.5 shrink-0">
+        {confirmDeleteQuotaId === row.planId ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={deleteQuotaMutation.isPending}
+              onClick={() => deleteQuotaMutation.mutate(row.planId)}
+              className="btn-danger inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--accent-rose)',
+                color: '#ffffff',
+              }}
+            >
+              <Check className="w-3 h-3" />
+              <span>确认</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteQuotaId(null)}
+              className="btn-interactive bg-[var(--bg-elevated)] px-2 py-1 rounded-lg text-[11px] cursor-pointer"
+              style={{
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              取消
+            </button>
+          </div>
+        ) : (
+          <>
+            {canRecoverRow && (
+              <button
+                type="button"
+                onClick={() => openAuthModal(row.providerId)}
+                className="btn-interactive bg-[var(--bg-elevated)] px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+                style={{
+                  border: '1px solid var(--accent-rose)',
+                  color: 'var(--accent-rose)',
+                }}
+              >
+                {authRecoveryActionLabel(row.providerId)}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={refreshQuotaMutation.isPending}
+              onClick={() => refreshQuotaMutation.mutate(row.providerId)}
+              className="btn-interactive bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+              style={{
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              title={`刷新 ${row.name}`}
+              aria-label={`刷新 ${row.name}`}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshQuotaMutation.isPending ? 'animate-spin' : ''}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteQuotaId(row.planId)}
+              className="btn-danger bg-[var(--bg-elevated)] p-1.5 rounded-lg cursor-pointer"
+              style={{
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--accent-rose)',
+              }}
+              title="移除该配额项"
+              aria-label={`删除 ${row.name}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
 
   const hasCredentialForProvider = (providerId: string): boolean =>
     providerConfigs.some((cfg) => cfg.provider_id === providerId && cfg.has_credential);
@@ -966,6 +1006,20 @@ export function SubscriptionsPage() {
                               已停用
                             </span>
                           )}
+                          {providerConfigById.get(plan.provider_id.toLowerCase())
+                            ?.cli_auth_paused_reason?.trim() &&
+                            getProviderAuthKind(plan.provider_id) && (
+                              <span
+                                className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
+                                style={{
+                                  backgroundColor: 'var(--bg-hover)',
+                                  border: '1px solid var(--accent-rose)',
+                                  color: 'var(--accent-rose)',
+                                }}
+                              >
+                                {authPauseBadgeLabel(plan.provider_id)}
+                              </span>
+                            )}
                         </div>
                         {autoBadge && (
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -1179,7 +1233,7 @@ export function SubscriptionsPage() {
                     className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                   >
                     <div className="col-span-12 lg:col-span-3 space-y-1.5">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           className="inline-block w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: providerAccentColor(group.provider_id) }}
@@ -1187,6 +1241,20 @@ export function SubscriptionsPage() {
                         <span className="text-[14.5px] font-semibold">
                           {providerDisplayName(group.provider_id)}
                         </span>
+                        {providerConfigById.get(group.provider_id.toLowerCase())
+                          ?.cli_auth_paused_reason?.trim() &&
+                          getProviderAuthKind(group.provider_id) && (
+                            <span
+                              className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
+                              style={{
+                                backgroundColor: 'var(--bg-hover)',
+                                border: '1px solid var(--accent-rose)',
+                                color: 'var(--accent-rose)',
+                              }}
+                            >
+                              {authPauseBadgeLabel(group.provider_id)}
+                            </span>
+                          )}
                       </div>
                       <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {group.windows[0]?.plan_hint
@@ -1274,6 +1342,12 @@ export function SubscriptionsPage() {
                   const acc = status.account;
                   const offBal = status.official_balance;
                   const confirmingDelete = confirmDeletePaygId === acc.account_id;
+                  const paygPausedReason =
+                    providerConfigById.get(acc.provider_id.toLowerCase())?.cli_auth_paused_reason
+                      ?.trim() ?? null;
+                  const canRecoverPayg = Boolean(
+                    paygPausedReason && getProviderAuthKind(acc.provider_id) !== null
+                  );
                   const supportsBalanceRefresh =
                     QUOTA_BALANCE_API_PROVIDERS.has(acc.provider_id) ||
                     (acc.provider_id === 'deepseek_harness' &&
@@ -1317,6 +1391,18 @@ export function SubscriptionsPage() {
                               }}
                             >
                               已停用
+                            </span>
+                          )}
+                          {canRecoverPayg && (
+                            <span
+                              className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0"
+                              style={{
+                                backgroundColor: 'var(--bg-hover)',
+                                border: '1px solid var(--accent-rose)',
+                                color: 'var(--accent-rose)',
+                              }}
+                            >
+                              {authPauseBadgeLabel(acc.provider_id)}
                             </span>
                           )}
                         </div>
@@ -1474,6 +1560,19 @@ export function SubscriptionsPage() {
                             </div>
                           ) : (
                             <>
+                              {canRecoverPayg && (
+                                <button
+                                  type="button"
+                                  onClick={() => openAuthModal(acc.provider_id)}
+                                  className="btn-interactive bg-[var(--bg-elevated)] px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+                                  style={{
+                                    border: '1px solid var(--accent-rose)',
+                                    color: 'var(--accent-rose)',
+                                  }}
+                                >
+                                  {authRecoveryActionLabel(acc.provider_id)}
+                                </button>
+                              )}
                               {supportsBalanceRefresh && hasCredentialForProvider(acc.provider_id) && (
                                 <button
                                   type="button"
@@ -1792,38 +1891,23 @@ export function SubscriptionsPage() {
                       </span>
                     </button>
 
-                    {accountDraft.provider_id === 'antigravity' ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAccountFormError(null);
-                          setAccountDraft(null);
-                          openAntigravityLoginModal();
-                        }}
-                        className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer"
-                        style={{
-                          border: '1px solid var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>浏览器登录</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={launchLoginMutation.isPending}
-                        onClick={() => launchLoginMutation.mutate(accountDraft.provider_id)}
-                        className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer disabled:opacity-50"
-                        style={{
-                          border: '1px solid var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>启动终端登录</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetProvider = accountDraft.provider_id;
+                        setAccountFormError(null);
+                        setAccountDraft(null);
+                        openAuthModal(targetProvider);
+                      }}
+                      className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] cursor-pointer"
+                      style={{
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>浏览器登录</span>
+                    </button>
 
                     <button
                       type="button"

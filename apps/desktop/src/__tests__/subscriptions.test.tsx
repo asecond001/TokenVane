@@ -9,6 +9,7 @@ import { TrayPopupPage } from '../pages/TrayPopupPage';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type {
   ObservedRateLimitWindow,
+  PaygAccountStatus,
   ProviderConfig,
   SubscriptionPlanStatus,
   SubscriptionPlanTemplate,
@@ -82,9 +83,15 @@ describe('Usage page unified account connection, observed rate limits & quota de
       from_cache: false,
       cooldown_remaining_secs: 0,
     });
-    const loginSpy = vi
-      .spyOn(ipc, 'launchProviderCliLogin')
-      .mockResolvedValue('已在系统终端打开登录窗口，完成授权后点击同步即可');
+    const scanSpy = vi.spyOn(ipc, 'triggerScanNow').mockResolvedValue({
+      scanned_at_ms: now,
+      files_scanned: 3,
+      events_inserted: 1,
+      events_deduplicated: 0,
+      rate_limits_updated: 2,
+      errors: [],
+    });
+    const codexCheckSpy = vi.spyOn(ipc, 'checkCodexCliAuth').mockResolvedValue(true);
 
     renderWithQuery(<SubscriptionsPage />);
 
@@ -95,25 +102,47 @@ describe('Usage page unified account connection, observed rate limits & quota de
     fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
     expect(await screen.findByRole('heading', { name: '添加账户' })).toBeInTheDocument();
 
-    // Antigravity opens the in-app browser + auth-code modal instead of spawning a raw terminal
+    // Antigravity opens the unified in-app auth modal
     fireEvent.click(screen.getByRole('button', { name: '浏览器登录' }));
-    expect(useWorkspaceStore.getState().antigravityLoginModalOpen).toBe(true);
-    expect(loginSpy).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('antigravity');
 
-    // Re-open drawer and verify Claude Code still launches terminal CLI login
-    useWorkspaceStore.getState().closeAntigravityLoginModal();
+    // Claude Code also uses unified in-app browser login modal and refreshes CLI usage
+    useWorkspaceStore.getState().closeAuthModal();
     fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
     fireEvent.change(await screen.findByLabelText('登录提供商'), {
       target: { value: 'claude_code' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '启动终端登录' }));
-    await waitFor(() => {
-      expect(loginSpy).toHaveBeenCalledWith('claude_code');
-    });
+    fireEvent.click(screen.getByRole('button', { name: '浏览器登录' }));
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('claude_code');
 
+    useWorkspaceStore.getState().closeAuthModal();
+    fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
+    fireEvent.change(await screen.findByLabelText('登录提供商'), {
+      target: { value: 'claude_code' },
+    });
     fireEvent.click(screen.getByRole('button', { name: '同步账户用量' }));
     await waitFor(() => {
       expect(refreshSpy).toHaveBeenCalledWith('claude_code');
+      expect(scanSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Codex opens unified browser login modal and syncs both rollout logs + codex login status
+    fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
+    fireEvent.change(await screen.findByLabelText('登录提供商'), {
+      target: { value: 'codex' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '浏览器登录' }));
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('codex');
+
+    useWorkspaceStore.getState().closeAuthModal();
+    fireEvent.click(screen.getByRole('button', { name: '添加账户' }));
+    fireEvent.change(await screen.findByLabelText('登录提供商'), {
+      target: { value: 'codex' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '同步账户用量' }));
+    await waitFor(() => {
+      expect(scanSpy).toHaveBeenCalledTimes(2);
+      expect(codexCheckSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -993,10 +1022,96 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
 
     renderWithQuery(<DataSourcesPage />);
 
-    expect(
-      await screen.findByText('Claude Code 官方 CLI 配额已同步至「用量」')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Claude Code 官方 CLI 配额已同步至「用量」')).toBeInTheDocument();
     expect(screen.queryByText('Kimi Code 实时配额已同步至「用量」')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '刷新 CLI 配额' })).toBeInTheDocument();
+  });
+
+  it('shows auth pause badges and inline recovery actions on quota, unbound observed, and PAYG cards', async () => {
+    const now = Date.now();
+    const claudePlan = makePlanStatus();
+    const codexObserved: ObservedRateLimitWindow[] = [
+      {
+        provider_id: 'codex',
+        window_name: '5h',
+        used_percent: 18,
+        window_minutes: 300,
+        resets_at_ms: now + 3_600_000,
+        observed_at_ms: now - 10_000,
+      },
+    ];
+    const kimiPayg: PaygAccountStatus = {
+      account: {
+        account_id: 'payg_kimi_1',
+        provider_id: 'kimi_code',
+        account_name: 'Kimi Code 主账户',
+        enabled: true,
+        is_auto: false,
+        manual_balance_micro_usd: null,
+        balance_anchor_ms: null,
+        monthly_budget_micro_usd: null,
+        updated_at_ms: now,
+      },
+      official_balance: null,
+      remaining_manual_balance_micro_usd: null,
+      budget_used_percent: null,
+      today_cost_micro_usd: 0,
+      month_cost_micro_usd: 0,
+    };
+
+    vi.spyOn(ipc, 'getSubscriptions').mockResolvedValue([claudePlan]);
+    vi.spyOn(ipc, 'getObservedRateLimits').mockResolvedValue(codexObserved);
+    vi.spyOn(ipc, 'getPaygAccounts').mockResolvedValue([kimiPayg]);
+    vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([
+      {
+        provider_id: 'claude_code',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 60_000,
+        last_error: null,
+        cli_auth_paused_reason: 'Claude Code OAuth 已失效',
+        updated_at_ms: now,
+      },
+      {
+        provider_id: 'codex',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 60_000,
+        last_error: null,
+        cli_auth_paused_reason: 'Codex CLI 登录已失效',
+        updated_at_ms: now,
+      },
+      {
+        provider_id: 'kimi_code',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: true,
+        last_sync_at_ms: now - 60_000,
+        last_error: null,
+        cli_auth_paused_reason: 'kimi_code 官方接口返回 HTTP 401: invalid_authentication_error',
+        updated_at_ms: now,
+      },
+    ]);
+
+    renderWithQuery(<SubscriptionsPage />);
+
+    expect(await screen.findByText(claudePlan.plan.plan_name)).toBeInTheDocument();
+    expect(screen.getAllByText('登录已失效')).toHaveLength(2);
+    expect(screen.getByText('密钥已失效')).toBeInTheDocument();
+
+    const reloginBtns = screen.getAllByRole('button', { name: '重新登录' });
+    expect(reloginBtns).toHaveLength(2);
+    fireEvent.click(reloginBtns[0]);
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('claude_code');
+    fireEvent.click(reloginBtns[1]);
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('codex');
+
+    fireEvent.click(screen.getByRole('button', { name: '更新密钥' }));
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('kimi_code');
   });
 });

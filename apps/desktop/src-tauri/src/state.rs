@@ -9,7 +9,7 @@ use tokvane_collectors::quota_refresh::{
     activity_refresh_kind, ActivityRefreshThrottle, QuotaRefreshKind,
 };
 use tokvane_collectors::{
-    start_loopback_otlp_server, sync_catalog_and_rate, AgyLoginSessionManager,
+    start_loopback_otlp_server, sync_catalog_and_rate, CliLoginSessionManager,
     CollectorCoordinator, CredentialManager, OsKeyringStore, OtlpServerHandle, SyncClientHandle,
 };
 use tokvane_core::domain::{provider_ids, CatalogSyncResult, ProviderConfig};
@@ -63,7 +63,7 @@ pub struct AppState {
     pub watcher_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub catalog_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub sync_client: SyncClientHandle,
-    pub agy_login_manager: Arc<AgyLoginSessionManager>,
+    pub cli_login_manager: Arc<CliLoginSessionManager>,
 }
 
 impl AppState {
@@ -85,7 +85,7 @@ impl AppState {
             watcher_shutdown_tx: Mutex::new(None),
             catalog_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_client,
-            agy_login_manager: Arc::new(AgyLoginSessionManager::new()),
+            cli_login_manager: Arc::new(CliLoginSessionManager::new()),
         })
     }
 
@@ -322,7 +322,7 @@ impl AppState {
     }
 
     pub fn shutdown_background_services(&self) {
-        self.agy_login_manager.cancel();
+        self.cli_login_manager.cancel(None);
         self.sync_client.shutdown();
         if let Ok(mut guard) = self.watcher_shutdown_tx.lock() {
             if let Some(tx) = guard.take() {
@@ -380,6 +380,42 @@ async fn poll_configured_provider_apis(
     let mut any_rate_limits = false;
 
     for cfg in configs {
+        if cfg.provider_id == provider_ids::CODEX {
+            if codex_background_auth_check_eligible(storage, &cfg, allow_background_cli, fullscreen_busy)
+            {
+                let start_epoch = tokvane_collectors::current_provider_auth_epoch(provider_ids::CODEX);
+                match tokvane_collectors::providers::codex::check_codex_cli_auth_status().await {
+                    Ok(Some(false)) => {
+                        if tokvane_collectors::current_provider_auth_epoch(provider_ids::CODEX)
+                            == start_epoch
+                        {
+                            let reason = "Codex CLI 登录已失效，请在应用内重新登录并完成授权";
+                            let _ =
+                                storage.set_cli_auth_paused_reason(provider_ids::CODEX, Some(reason));
+                            let _ = storage.set_provider_sync_status(
+                                provider_ids::CODEX,
+                                None,
+                                Some(reason),
+                            );
+                            let _ = app.emit("usage-updated", "cli_auth_paused");
+                        }
+                    }
+                    Ok(Some(true)) => {
+                        if tokvane_collectors::current_provider_auth_epoch(provider_ids::CODEX)
+                            == start_epoch
+                            && cfg.last_error.as_deref().is_some_and(|e| {
+                                tokvane_collectors::is_cli_auth_pause_error(provider_ids::CODEX, e)
+                            })
+                        {
+                            let _ = storage.set_provider_sync_status(provider_ids::CODEX, None, None);
+                            any_updated = true;
+                        }
+                    }
+                    Ok(None) | Err(_) => {}
+                }
+            }
+            continue;
+        }
         if !quota_refresh_available(storage, &cfg, allow_background_cli, fullscreen_busy) {
             continue;
         }
@@ -391,29 +427,34 @@ async fn poll_configured_provider_apis(
         if !should_run {
             continue;
         }
+        let start_epoch = tokvane_collectors::current_provider_auth_epoch(&cfg.provider_id);
         match tokvane_collectors::refresh_provider_balance(storage, &cfg.provider_id, credentials)
             .await
         {
             Ok(outcome) => {
-                if !outcome.from_cache {
-                    any_updated = true;
-                    let _ = storage.set_provider_sync_status(
-                        &cfg.provider_id,
-                        Some(outcome.snapshot.fetched_at_ms),
-                        None,
-                    );
-                }
-                if outcome.rate_limits_updated > 0
-                    || (!outcome.from_cache
-                        && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
-                {
-                    any_rate_limits = true;
+                if tokvane_collectors::current_provider_auth_epoch(&cfg.provider_id) == start_epoch {
+                    if !outcome.from_cache {
+                        any_updated = true;
+                        let _ = storage.set_provider_sync_status(
+                            &cfg.provider_id,
+                            Some(outcome.snapshot.fetched_at_ms),
+                            None,
+                        );
+                    }
+                    if outcome.rate_limits_updated > 0
+                        || (!outcome.from_cache
+                            && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
+                    {
+                        any_rate_limits = true;
+                    }
                 }
             }
             Err(err) => {
                 let msg = err.to_string();
                 tracing::debug!("Background API poll warning for {}: {msg}", cfg.provider_id);
-                if tokvane_collectors::is_cli_auth_pause_error(&cfg.provider_id, &msg) {
+                if tokvane_collectors::current_provider_auth_epoch(&cfg.provider_id) == start_epoch
+                    && tokvane_collectors::is_cli_auth_pause_error(&cfg.provider_id, &msg)
+                {
                     let _ = app.emit("usage-updated", "cli_auth_paused");
                 }
             }
@@ -453,6 +494,9 @@ fn official_cli_installed(provider_id: &str) -> bool {
         provider_ids::CLAUDE_CODE => {
             tokvane_collectors::providers::claude_cli::resolve_claude_cli_binary().is_some()
         }
+        provider_ids::CODEX => {
+            tokvane_collectors::providers::codex::resolve_codex_cli_binary().is_some()
+        }
         _ => false,
     };
 
@@ -483,11 +527,58 @@ fn resolve_cli_auth_paused(storage: &Storage, provider_id: &str) -> bool {
     false
 }
 
+fn has_local_codex_activity(storage: &Storage) -> bool {
+    storage
+        .list_cursors()
+        .ok()
+        .is_some_and(|list| list.iter().any(|c| c.provider_id == provider_ids::CODEX))
+        || storage
+            .list_observed_rate_limits()
+            .ok()
+            .is_some_and(|list| list.iter().any(|w| w.provider_id == provider_ids::CODEX))
+        || storage
+            .list_subscription_plans()
+            .ok()
+            .is_some_and(|list| list.iter().any(|p| p.provider_id == provider_ids::CODEX))
+}
+
+fn codex_auth_check_gate(
+    enabled: bool,
+    allow_background_cli: bool,
+    cli_installed: bool,
+    has_activity: bool,
+    auth_paused: bool,
+    fullscreen_busy: bool,
+) -> bool {
+    enabled && allow_background_cli && !fullscreen_busy && cli_installed && has_activity && !auth_paused
+}
+
+fn codex_background_auth_check_eligible(
+    storage: &Storage,
+    cfg: &ProviderConfig,
+    allow_background_cli: bool,
+    fullscreen_busy: bool,
+) -> bool {
+    if !cfg.enabled || !allow_background_cli || fullscreen_busy || !official_cli_installed(provider_ids::CODEX) {
+        return false;
+    }
+    let has_activity = has_local_codex_activity(storage);
+    let auth_paused = resolve_cli_auth_paused(storage, provider_ids::CODEX);
+    codex_auth_check_gate(
+        cfg.enabled,
+        allow_background_cli,
+        true,
+        has_activity,
+        auth_paused,
+        fullscreen_busy,
+    )
+}
+
 /// Whether an enabled provider's official quota / balance can be refreshed in the background:
 /// CLI-backed providers require the user opt-in preference (`background_cli_quota_poll`), no
 /// fullscreen/DND state, the binary on disk, at least one prior successful snapshot (so unconfigured
 /// CLIs are never probed blindly), and no persisted auth/timeout pause; API-key providers require a
-/// stored credential.
+/// stored credential and no persisted auth pause.
 ///
 /// [`activity_refresh_kind`] is the single source of truth for which providers qualify.
 fn quota_refresh_available(
@@ -500,7 +591,9 @@ fn quota_refresh_available(
         return false;
     }
     match activity_refresh_kind(&cfg.provider_id) {
-        Some(QuotaRefreshKind::OfficialApiKey) => cfg.has_credential,
+        Some(QuotaRefreshKind::OfficialApiKey) => {
+            cfg.has_credential && !resolve_cli_auth_paused(storage, &cfg.provider_id)
+        }
         Some(QuotaRefreshKind::OfficialCli) => {
             if !allow_background_cli || fullscreen_busy || !official_cli_installed(&cfg.provider_id) {
                 return false;
@@ -563,6 +656,7 @@ async fn run_activity_quota_refresher(
         let throttle = Arc::clone(&throttle);
         let finish_notify = Arc::clone(&finish_notify);
         tauri::async_runtime::spawn(async move {
+            let start_epoch = tokvane_collectors::current_provider_auth_epoch(&provider_id);
             let outcome_res = match activity_refresh_kind(&provider_id) {
                 Some(QuotaRefreshKind::OfficialCli) => {
                     tokvane_collectors::refresh_provider_balance(
@@ -581,26 +675,28 @@ async fn run_activity_quota_refresher(
                     .await
                 }
             };
-            match outcome_res {
-                Ok(outcome) => {
-                    let _ = storage.set_provider_sync_status(
-                        &provider_id,
-                        Some(outcome.snapshot.fetched_at_ms),
-                        None,
-                    );
-                    let _ = app.emit("usage-updated", "activity_quota_refresh");
-                    if outcome.rate_limits_updated > 0
-                        || (!outcome.from_cache
-                            && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
-                    {
-                        sync_client.notify_local_change();
+            if tokvane_collectors::current_provider_auth_epoch(&provider_id) == start_epoch {
+                match outcome_res {
+                    Ok(outcome) => {
+                        let _ = storage.set_provider_sync_status(
+                            &provider_id,
+                            Some(outcome.snapshot.fetched_at_ms),
+                            None,
+                        );
+                        let _ = app.emit("usage-updated", "activity_quota_refresh");
+                        if outcome.rate_limits_updated > 0
+                            || (!outcome.from_cache
+                                && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
+                        {
+                            sync_client.notify_local_change();
+                        }
                     }
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    tracing::debug!("Activity quota refresh warning for {provider_id}: {msg}");
-                    if tokvane_collectors::is_cli_auth_pause_error(&provider_id, &msg) {
-                        let _ = app.emit("usage-updated", "cli_auth_paused");
+                    Err(err) => {
+                        let msg = err.to_string();
+                        tracing::debug!("Activity quota refresh warning for {provider_id}: {msg}");
+                        if tokvane_collectors::is_cli_auth_pause_error(&provider_id, &msg) {
+                            let _ = app.emit("usage-updated", "cli_auth_paused");
+                        }
                     }
                 }
             }
@@ -754,5 +850,52 @@ mod tests {
                 .as_deref(),
             Some(genuine_reason)
         );
+    }
+
+    #[test]
+    fn api_key_auth_pause_gates_background_poll_and_codex_check_requires_all_guards() {
+        let storage = Storage::open_in_memory().expect("in-memory db");
+        let kimi_cfg = make_cfg(provider_ids::KIMI_CODE, true, true);
+        let minimax_cfg = make_cfg(provider_ids::MINIMAX_CODE, true, true);
+
+        assert!(quota_refresh_available(&storage, &kimi_cfg, false, false));
+        storage
+            .set_cli_auth_paused_reason(
+                provider_ids::KIMI_CODE,
+                Some("kimi_code 官方接口返回 HTTP 401: invalid_authentication_error"),
+            )
+            .expect("seed kimi 401 pause");
+        assert!(!quota_refresh_available(&storage, &kimi_cfg, false, false));
+
+        storage
+            .set_cli_auth_paused_reason(
+                provider_ids::MINIMAX_CODE,
+                Some("MiniMax API returned status_code 1004: invalid api key"),
+            )
+            .expect("seed minimax 1004 pause");
+        assert!(!quota_refresh_available(&storage, &minimax_cfg, false, false));
+
+        // Stale non-auth error self-heals instead of blocking
+        storage
+            .set_cli_auth_paused_reason(
+                provider_ids::KIMI_CODE,
+                Some("Network request failed: connection timed out"),
+            )
+            .expect("seed stale transient error");
+        assert!(quota_refresh_available(&storage, &kimi_cfg, false, false));
+        assert_eq!(
+            storage
+                .get_cli_auth_paused_reason(provider_ids::KIMI_CODE)
+                .expect("read self-healed kimi"),
+            None
+        );
+
+        assert!(codex_auth_check_gate(true, true, true, true, false, false));
+        assert!(!codex_auth_check_gate(false, true, true, true, false, false));
+        assert!(!codex_auth_check_gate(true, false, true, true, false, false));
+        assert!(!codex_auth_check_gate(true, true, false, true, false, false));
+        assert!(!codex_auth_check_gate(true, true, true, false, false, false));
+        assert!(!codex_auth_check_gate(true, true, true, true, true, false));
+        assert!(!codex_auth_check_gate(true, true, true, true, false, true));
     }
 }

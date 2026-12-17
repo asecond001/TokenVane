@@ -2924,4 +2924,595 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
     assert_eq!(overview_after.total_tokens, 29_750 + 7_300);
 }
 
+#[tokio::test]
+async fn official_api_auth_pause_persists_short_circuits_and_recovers_for_all_api_plans() {
+    use tokvane_collectors::providers::official_api::refresh_provider_balance_with_fetcher_inner;
 
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let creds = MemoryCredentialStore::new();
+    creds
+        .set_api_key(provider_ids::KIMI_CODE, "sk-kimi-expired")
+        .expect("set kimi");
+    creds
+        .set_api_key(provider_ids::MINIMAX_CODE, "sk-mm-test")
+        .expect("set mm");
+    creds
+        .set_api_key(provider_ids::QCODE, "qot_bad")
+        .expect("set qcode");
+    creds
+        .set_api_key(provider_ids::DEEPSEEK_HARNESS, "sk-ds-bad")
+        .expect("set ds");
+
+    let endpoints = BalanceApiEndpoints {
+        moonshot_url: "https://api.moonshot.cn/v1/users/me/balance".to_string(),
+        moonshot_global_url: "https://api.moonshot.ai/v1/users/me/balance".to_string(),
+        kimi_coding_url: "https://api.kimi.com/coding/v1/usages".to_string(),
+        deepseek_url: "https://api.deepseek.com/user/balance".to_string(),
+        qcode_url: "https://api.qcode.cc/api/v1/usage".to_string(),
+        minimax_url: "https://www.minimaxi.com/v1/token_plan/remains".to_string(),
+    };
+
+    let mut responses = HashMap::new();
+    responses.insert(
+        endpoints.kimi_coding_url.clone(),
+        (
+            401,
+            r#"{"error":{"type":"invalid_authentication_error","message":"Invalid API key sk-kimi-SUPERSECRET-LEAK"}}"#
+                .to_string(),
+        ),
+    );
+    responses.insert(
+        endpoints.minimax_url.clone(),
+        (
+            200,
+            r#"{"base_resp":{"status_code":1002,"status_msg":"rate limit invalid token"}}"#
+                .to_string(),
+        ),
+    );
+    responses.insert(
+        endpoints.qcode_url.clone(),
+        (403, r#"{"message":"forbidden qot_SUPERSECRET_LEAK"}"#.to_string()),
+    );
+    responses.insert(
+        endpoints.deepseek_url.clone(),
+        (401, r#"{"error":{"message":"Authentication Fails sk-ds-SUPERSECRET"}}"#.to_string()),
+    );
+
+    let fetcher = Arc::new(MockAuthFetcher {
+        responses: Mutex::new(responses),
+        calls: Mutex::new(Vec::new()),
+    });
+    let now_ms = 1_763_400_000_000i64;
+
+    // 1. Kimi HTTP 401 -> persists sanitized pause without echoing secret or URL, and short-circuits
+    let kimi_err = refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::KIMI_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms,
+    )
+    .await
+    .expect_err("kimi 401");
+    assert!(kimi_err.to_string().contains("401"));
+    assert!(!kimi_err.to_string().contains("SUPERSECRET"));
+    let kimi_pause = storage
+        .get_cli_auth_paused_reason(provider_ids::KIMI_CODE)
+        .expect("read kimi pause")
+        .expect("kimi pause present");
+    assert!(!kimi_pause.contains("SUPERSECRET"));
+    assert!(!kimi_pause.contains(&endpoints.kimi_coding_url));
+
+    let calls_before_short = fetcher.calls.lock().expect("lock").len();
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::KIMI_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms + 70_000,
+    )
+    .await
+    .expect_err("kimi paused short-circuit");
+    assert_eq!(fetcher.calls.lock().expect("lock").len(), calls_before_short);
+
+    // 2. MiniMax 1002 (rate limit) does NOT pause; 1004 and 2049 DO pause and short-circuit
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::MINIMAX_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms,
+    )
+    .await
+    .expect_err("minimax 1002");
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::MINIMAX_CODE)
+            .expect("read mm pause after 1002"),
+        None
+    );
+
+    fetcher.responses.lock().expect("lock").insert(
+        endpoints.minimax_url.clone(),
+        (
+            200,
+            r#"{"base_resp":{"status_code":1004,"status_msg":"invalid api key sk-mm-SUPERSECRET-LEAK"}}"#.to_string(),
+        ),
+    );
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::MINIMAX_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms + 70_000,
+    )
+    .await
+    .expect_err("minimax 1004");
+    let mm_pause = storage
+        .get_cli_auth_paused_reason(provider_ids::MINIMAX_CODE)
+        .expect("read mm 1004 pause")
+        .expect("mm pause present");
+    assert!(mm_pause.contains("1004"));
+    assert!(!mm_pause.contains("SUPERSECRET"));
+
+    storage
+        .set_cli_auth_paused_reason(provider_ids::MINIMAX_CODE, None)
+        .expect("clear mm pause");
+    fetcher.responses.lock().expect("lock").insert(
+        endpoints.minimax_url.clone(),
+        (
+            200,
+            r#"{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}"#.to_string(),
+        ),
+    );
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::MINIMAX_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms + 140_000,
+    )
+    .await
+    .expect_err("minimax 2049");
+    assert!(storage
+        .get_cli_auth_paused_reason(provider_ids::MINIMAX_CODE)
+        .expect("read mm 2049 pause")
+        .is_some_and(|s| s.contains("2049")));
+
+    // Prefix digits like 10040 / 20491 must NEVER match MiniMax 1004 / 2049
+    assert!(!tokvane_collectors::is_cli_auth_pause_error(
+        provider_ids::MINIMAX_CODE,
+        "MiniMax API returned status_code 10040: invalid token"
+    ));
+    assert!(!tokvane_collectors::is_cli_auth_pause_error(
+        provider_ids::MINIMAX_CODE,
+        "MiniMax API returned status_code 20491: unauthorized"
+    ));
+    assert!(tokvane_collectors::is_cli_auth_pause_error(
+        provider_ids::MINIMAX_CODE,
+        "MiniMax API returned status_code 1004: request rejected"
+    ));
+    assert!(tokvane_collectors::is_cli_auth_pause_error(
+        provider_ids::MINIMAX_CODE,
+        "MiniMax API returned status_code 2049: invalid api key"
+    ));
+
+    // 3. QCode 403 and DeepSeek 401 persist auth pause
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::QCODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms,
+    )
+    .await
+    .expect_err("qcode 403");
+    assert!(storage
+        .get_cli_auth_paused_reason(provider_ids::QCODE)
+        .expect("read qcode pause")
+        .is_some());
+
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::DEEPSEEK_HARNESS,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms,
+    )
+    .await
+    .expect_err("deepseek 401");
+    assert!(storage
+        .get_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS)
+        .expect("read ds pause")
+        .is_some());
+
+    // 4. Stale transient error self-heals on retry and valid response clears pause
+    storage
+        .set_cli_auth_paused_reason(
+            provider_ids::DEEPSEEK_HARNESS,
+            Some("Network request failed: timeout"),
+        )
+        .expect("seed transient pause");
+    fetcher.responses.lock().expect("lock").insert(
+        endpoints.deepseek_url.clone(),
+        (
+            200,
+            serde_json::json!({
+                "is_available": true,
+                "balance_infos": [{
+                    "currency": "USD",
+                    "total_balance": "12.50",
+                    "granted_balance": "0.00",
+                    "topped_up_balance": "12.50"
+                }]
+            })
+            .to_string(),
+        ),
+    );
+    let ds_ok = refresh_provider_balance_with_fetcher_inner(
+        &storage,
+        provider_ids::DEEPSEEK_HARNESS,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms + 210_000,
+        true,
+    )
+    .await
+    .expect("deepseek recovery succeeds");
+    assert!(!ds_ok.from_cache);
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS)
+            .expect("ds pause cleared"),
+        None
+    );
+
+    // 5. Moonshot candidate fallback: transport error on .cn + 401 on .ai must NOT trigger pause
+    storage
+        .set_cli_auth_paused_reason(provider_ids::KIMI_CODE, None)
+        .expect("clear kimi pause");
+    creds
+        .set_api_key(provider_ids::KIMI_CODE, "sk-moonshot-fallback")
+        .expect("set moonshot key");
+    {
+        let mut map = fetcher.responses.lock().expect("lock");
+        map.remove(&endpoints.moonshot_url); // returns transport Err in MockAuthFetcher
+        map.insert(
+            endpoints.moonshot_global_url.clone(),
+            (401, r#"{"error":{"message":"invalid key"}}"#.to_string()),
+        );
+    }
+    refresh_provider_balance_with_fetcher(
+        &storage,
+        provider_ids::KIMI_CODE,
+        &creds,
+        fetcher.as_ref(),
+        &endpoints,
+        now_ms + 280_000,
+    )
+    .await
+    .expect_err("moonshot fallback error");
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::KIMI_CODE)
+            .expect("mixed transient + 401 must not persist pause"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn stale_in_flight_refresh_does_not_overwrite_newer_auth_epoch() {
+    use tokvane_collectors::providers::official_api::refresh_provider_balance_with_fetcher_inner;
+    use tokvane_collectors::{bump_provider_auth_epoch, current_provider_auth_epoch};
+
+    struct BlockingFetcher {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        status: u16,
+        body: String,
+    }
+
+    impl AuthHttpFetcher for BlockingFetcher {
+        fn fetch_bearer_get<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer_token: &'a str,
+        ) -> tokvane_collectors::providers::official_api::BoxFuture<
+            'a,
+            Result<(u16, String), String>,
+        > {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                Ok((self.status, self.body.clone()))
+            })
+        }
+    }
+
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let creds = MemoryCredentialStore::new();
+    creds
+        .set_api_key(provider_ids::DEEPSEEK_HARNESS, "sk-ds-old")
+        .expect("set ds key");
+    let endpoints = BalanceApiEndpoints::default();
+    let now_ms = 1_763_450_000_000i64;
+
+    // Case 1: Slow background 401 started on old key must not re-pause after user saves valid key
+    let started1 = Arc::new(tokio::sync::Notify::new());
+    let release1 = Arc::new(tokio::sync::Notify::new());
+    let stale_401_fetcher = BlockingFetcher {
+        started: Arc::clone(&started1),
+        release: Arc::clone(&release1),
+        status: 401,
+        body: r#"{"error":{"message":"old key invalid"}}"#.to_string(),
+    };
+
+    let storage_bg = storage.clone();
+    let creds_bg = creds.clone();
+    let endpoints_bg = endpoints.clone();
+    let stale_task = tokio::spawn(async move {
+        refresh_provider_balance_with_fetcher_inner(
+            &storage_bg,
+            provider_ids::DEEPSEEK_HARNESS,
+            &creds_bg,
+            &stale_401_fetcher,
+            &endpoints_bg,
+            now_ms,
+            true,
+        )
+        .await
+    });
+
+    started1.notified().await;
+
+    // User updates key -> bumps epoch, saves valid balance
+    creds
+        .set_api_key(provider_ids::DEEPSEEK_HARNESS, "sk-ds-fresh")
+        .expect("update ds key");
+    storage
+        .set_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS, None)
+        .expect("clear pause");
+    let epoch_after_save = bump_provider_auth_epoch(provider_ids::DEEPSEEK_HARNESS);
+    let mut ok_map = HashMap::new();
+    ok_map.insert(
+        endpoints.deepseek_url.clone(),
+        (
+            200,
+            serde_json::json!({
+                "is_available": true,
+                "balance_infos": [{
+                    "currency": "USD",
+                    "total_balance": "25.00",
+                    "granted_balance": "0.00",
+                    "topped_up_balance": "25.00"
+                }]
+            })
+            .to_string(),
+        ),
+    );
+    let ok_fetcher = MockAuthFetcher {
+        responses: Mutex::new(ok_map),
+        calls: Mutex::new(Vec::new()),
+    };
+    refresh_provider_balance_with_fetcher_inner(
+        &storage,
+        provider_ids::DEEPSEEK_HARNESS,
+        &creds,
+        &ok_fetcher,
+        &endpoints,
+        now_ms + 1_000,
+        true,
+    )
+    .await
+    .expect("fresh key refresh succeeds");
+    assert_eq!(
+        current_provider_auth_epoch(provider_ids::DEEPSEEK_HARNESS),
+        epoch_after_save
+    );
+
+    release1.notify_one();
+    let stale_res = stale_task.await.expect("join stale task");
+    assert!(stale_res.is_err());
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS)
+            .expect("pause must remain cleared"),
+        None
+    );
+
+    // Case 2: Slow background 200 started before auth failure must not clear a newer pause
+    let started2 = Arc::new(tokio::sync::Notify::new());
+    let release2 = Arc::new(tokio::sync::Notify::new());
+    let stale_200_fetcher = BlockingFetcher {
+        started: Arc::clone(&started2),
+        release: Arc::clone(&release2),
+        status: 200,
+        body: serde_json::json!({
+            "is_available": true,
+            "balance_infos": [{
+                "currency": "USD",
+                "total_balance": "25.00",
+                "granted_balance": "0.00",
+                "topped_up_balance": "25.00"
+            }]
+        })
+        .to_string(),
+    };
+    let storage_bg2 = storage.clone();
+    let creds_bg2 = creds.clone();
+    let endpoints_bg2 = endpoints.clone();
+    let stale_ok_task = tokio::spawn(async move {
+        refresh_provider_balance_with_fetcher_inner(
+            &storage_bg2,
+            provider_ids::DEEPSEEK_HARNESS,
+            &creds_bg2,
+            &stale_200_fetcher,
+            &endpoints_bg2,
+            now_ms + 2_000,
+            true,
+        )
+        .await
+    });
+
+    started2.notified().await;
+    bump_provider_auth_epoch(provider_ids::DEEPSEEK_HARNESS);
+    let pause_reason = "deepseek_harness 官方接口返回 HTTP 401: authentication failed";
+    storage
+        .set_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS, Some(pause_reason))
+        .expect("persist newer pause");
+
+    release2.notify_one();
+    let stale_ok_res = stale_ok_task.await.expect("join stale ok task");
+    assert!(stale_ok_res.is_err());
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS)
+            .expect("newer pause must stay active")
+            .as_deref(),
+        Some(pause_reason)
+    );
+
+    // Case 3: Credential-read race (epoch bumps while reading old key before HTTP runs)
+    struct EpochBumpingCredStore {
+        key: String,
+    }
+
+    impl CredentialManager for EpochBumpingCredStore {
+        fn set_api_key(
+            &self,
+            _provider_id: &str,
+            _api_key: &str,
+        ) -> tokvane_collectors::CollectorResult<()> {
+            Ok(())
+        }
+        fn get_api_key(
+            &self,
+            provider_id: &str,
+        ) -> tokvane_collectors::CollectorResult<Option<String>> {
+            bump_provider_auth_epoch(provider_id);
+            Ok(Some(self.key.clone()))
+        }
+        fn delete_api_key(&self, _provider_id: &str) -> tokvane_collectors::CollectorResult<()> {
+            Ok(())
+        }
+        fn has_api_key(&self, _provider_id: &str) -> tokvane_collectors::CollectorResult<bool> {
+            Ok(true)
+        }
+    }
+
+    storage
+        .set_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS, None)
+        .expect("clear ds pause for case 3");
+    let mut bad_map_c3 = HashMap::new();
+    bad_map_c3.insert(
+        endpoints.deepseek_url.clone(),
+        (401, r#"{"error":{"message":"stale"}}"#.to_string()),
+    );
+    let fetcher_c3 = MockAuthFetcher {
+        responses: Mutex::new(bad_map_c3),
+        calls: Mutex::new(Vec::new()),
+    };
+    let cred_bumper = EpochBumpingCredStore {
+        key: "sk-ds-stale".to_string(),
+    };
+    let stale_cred_res = refresh_provider_balance_with_fetcher_inner(
+        &storage,
+        provider_ids::DEEPSEEK_HARNESS,
+        &cred_bumper,
+        &fetcher_c3,
+        &endpoints,
+        now_ms + 3_000,
+        true,
+    )
+    .await;
+    assert!(stale_cred_res.is_err());
+    assert!(fetcher_c3.calls.lock().expect("lock").is_empty());
+    assert_eq!(
+        storage
+            .get_cli_auth_paused_reason(provider_ids::DEEPSEEK_HARNESS)
+            .expect("cred read race must not persist pause"),
+        None
+    );
+
+    // Case 4: Kimi `/me` profile fetch race must not persist stale tier_hint
+    struct KimiMeBlockingFetcher {
+        me_started: Arc<tokio::sync::Notify>,
+        me_release: Arc<tokio::sync::Notify>,
+    }
+
+    impl AuthHttpFetcher for KimiMeBlockingFetcher {
+        fn fetch_bearer_get<'a>(
+            &'a self,
+            url: &'a str,
+            _bearer_token: &'a str,
+        ) -> tokvane_collectors::providers::official_api::BoxFuture<
+            'a,
+            Result<(u16, String), String>,
+        > {
+            let u = url.to_string();
+            Box::pin(async move {
+                if u.ends_with("/me") {
+                    self.me_started.notify_one();
+                    self.me_release.notified().await;
+                    return Ok((
+                        200,
+                        r#"{"user_level_name":"LEVEL_OLD_STALE"}"#.to_string(),
+                    ));
+                }
+                Ok((
+                    200,
+                    serde_json::json!({
+                        "usage": { "limit": "100", "used": "10" },
+                        "limits": []
+                    })
+                    .to_string(),
+                ))
+            })
+        }
+    }
+
+    creds
+        .set_api_key(provider_ids::KIMI_CODE, "sk-kimi-me-race")
+        .expect("set kimi key");
+    let me_started = Arc::new(tokio::sync::Notify::new());
+    let me_release = Arc::new(tokio::sync::Notify::new());
+    let kimi_me_fetcher = KimiMeBlockingFetcher {
+        me_started: Arc::clone(&me_started),
+        me_release: Arc::clone(&me_release),
+    };
+    let storage_c4 = storage.clone();
+    let creds_c4 = creds.clone();
+    let ep_c4 = endpoints.clone();
+    let me_task = tokio::spawn(async move {
+        refresh_provider_balance_with_fetcher_inner(
+            &storage_c4,
+            provider_ids::KIMI_CODE,
+            &creds_c4,
+            &kimi_me_fetcher,
+            &ep_c4,
+            now_ms + 4_000,
+            true,
+        )
+        .await
+    });
+    me_started.notified().await;
+    bump_provider_auth_epoch(provider_ids::KIMI_CODE);
+    me_release.notify_one();
+    let stale_me_res = me_task.await.expect("join me task");
+    assert!(stale_me_res.is_err());
+    let obs_after_me = storage.list_observed_rate_limits().expect("read rate limits");
+    assert!(
+        !obs_after_me
+            .iter()
+            .any(|w| w.provider_id == provider_ids::KIMI_CODE && w.window_name == "tier_hint"),
+        "superseded /me must not leak stale tier_hint into SQLite"
+    );
+}

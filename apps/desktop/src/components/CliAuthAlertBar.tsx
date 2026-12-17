@@ -1,52 +1,26 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, LogIn, X } from 'lucide-react';
+import { useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import type { ProviderConfig } from '../types/ipc';
+import { providerDisplayName } from '../lib/format';
+import {
+  authPauseHeadline,
+  authRecoveryActionLabel,
+  getProviderAuthKind,
+} from '../lib/providerAuth';
 
 export interface CliAuthAlertBarProps {
   providers: ProviderConfig[];
-  onReloginAntigravity: () => void;
-  onReloginClaude?: () => void;
+  onRecoverAuth: (providerId: string) => void;
 }
 
-function authPauseHeadline(providerId: string): string {
-  switch (providerId) {
-    case 'antigravity':
-      return 'Antigravity 登录已失效，配额同步已暂停';
-    case 'claude_code':
-      return 'Claude Code 授权待恢复，配额同步已暂停';
-    default:
-      return `${providerId} 授权待恢复，配额同步已暂停`;
-  }
-}
-
-export function CliAuthAlertBar({
-  providers,
-  onReloginAntigravity,
-  onReloginClaude,
-}: CliAuthAlertBarProps) {
+export function CliAuthAlertBar({ providers, onRecoverAuth }: CliAuthAlertBarProps) {
   const [dismissedReasons, setDismissedReasons] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    setDismissedReasons((prev) => {
-      let changed = false;
-      const next: Record<string, string> = {};
-      for (const [pid, dismissedReason] of Object.entries(prev)) {
-        const cfg = providers.find((p) => p.provider_id === pid);
-        const activeReason = cfg?.cli_auth_paused_reason?.trim();
-        if (activeReason && activeReason === dismissedReason) {
-          next[pid] = dismissedReason;
-        } else {
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [providers]);
-
   const pausedProviders = providers.filter((cfg) => {
+    if (!cfg.enabled) return false;
     const reason = cfg.cli_auth_paused_reason?.trim();
     if (!reason) return false;
-    if (cfg.provider_id !== 'antigravity' && cfg.provider_id !== 'claude_code') return false;
+    if (getProviderAuthKind(cfg.provider_id) === null) return false;
     return dismissedReasons[cfg.provider_id] !== reason;
   });
 
@@ -55,56 +29,61 @@ export function CliAuthAlertBar({
   }
 
   return (
-    <div className="space-y-2 mb-4" data-testid="cli-auth-alert-bar">
+    <div className="space-y-1.5 px-6 pt-3">
       {pausedProviders.map((cfg) => {
         const reason = cfg.cli_auth_paused_reason?.trim() ?? '';
-        const isAntigravity = cfg.provider_id === 'antigravity';
-        const handleRelogin = isAntigravity
-          ? onReloginAntigravity
-          : onReloginClaude ?? onReloginAntigravity;
+        const label = providerDisplayName(cfg.provider_id);
+        const headline = authPauseHeadline(cfg.provider_id, label);
+        const actionLabel = authRecoveryActionLabel(cfg.provider_id);
 
         return (
           <div
             key={cfg.provider_id}
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-[12px]"
+            className="flex items-center justify-between gap-3 px-3 py-2 rounded-md text-[12px]"
             style={{
-              backgroundColor: 'var(--bg-elevated)',
-              border: '1px solid var(--accent-rose)',
+              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
+              border: '1px solid color-mix(in srgb, var(--accent-amber) 38%, transparent)',
               color: 'var(--text-primary)',
             }}
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle
                 className="w-4 h-4 shrink-0"
-                style={{ color: 'var(--accent-rose)' }}
+                style={{ color: 'var(--accent-amber)' }}
               />
-              <span className="font-medium">{authPauseHeadline(cfg.provider_id)}</span>
+              <span className="font-medium shrink-0">{headline}</span>
+              <span
+                className="truncate text-[11.5px]"
+                style={{ color: 'var(--text-secondary)' }}
+                title={reason}
+              >
+                {reason}
+              </span>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={handleRelogin}
-                className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium cursor-pointer"
+                onClick={() => onRecoverAuth(cfg.provider_id)}
+                className="px-2.5 py-1 rounded text-[11.5px] font-medium transition-opacity hover:opacity-90 cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--accent-primary)',
-                  color: 'var(--accent-primary-fg)',
+                  backgroundColor: 'var(--accent-amber)',
+                  color: '#141414',
                 }}
               >
-                <LogIn className="w-3 h-3" />
-                <span>重新登录</span>
+                {actionLabel}
               </button>
               <button
                 type="button"
-                aria-label={`关闭 ${cfg.provider_id} 登录提示`}
+                aria-label="忽略提示"
                 onClick={() =>
                   setDismissedReasons((prev) => ({
                     ...prev,
                     [cfg.provider_id]: reason,
                   }))
                 }
-                className="btn-interactive p-1 rounded-md cursor-pointer"
+                className="p-1 rounded transition-colors cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <X className="w-3.5 h-3.5" />

@@ -816,7 +816,7 @@ describe('v0.3.0 Analytics Differentiation, Sync Pairing QR, TZ & UX Fixes', () 
     expect(latOpt.series?.map((s) => s.name)).toEqual(['平均首字延迟', '平均总耗时']);
   });
 
-  it('shows Antigravity re-login button in DataSourcesPage when cli_auth_paused_reason is active', async () => {
+  it('shows Antigravity, Claude Code, Codex and API-key auth recovery controls in DataSourcesPage when cli_auth_paused_reason is active', async () => {
     const now = Date.now();
     vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([
       {
@@ -830,17 +830,67 @@ describe('v0.3.0 Analytics Differentiation, Sync Pairing QR, TZ & UX Fixes', () 
         cli_auth_paused_reason: 'Antigravity CLI 登录已失效，请在应用内重新登录并完成授权',
         updated_at_ms: now,
       },
+      {
+        provider_id: 'claude_code',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 30_000,
+        last_error: 'Claude Code 待登录',
+        cli_auth_paused_reason: 'Claude Code 登录已失效，请在应用内重新登录',
+        updated_at_ms: now,
+      },
+      {
+        provider_id: 'codex',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: false,
+        last_sync_at_ms: now - 30_000,
+        last_error: null,
+        cli_auth_paused_reason: 'Codex CLI 登录已失效，请在应用内重新登录并完成授权',
+        updated_at_ms: now,
+      },
+      {
+        provider_id: 'kimi_code',
+        enabled: true,
+        collection_mode: 'local_log',
+        custom_log_paths: [],
+        has_credential: true,
+        last_sync_at_ms: now - 30_000,
+        last_error: null,
+        cli_auth_paused_reason: 'kimi_code 官方接口返回 HTTP 401: invalid_authentication_error',
+        updated_at_ms: now,
+      },
     ]);
     vi.spyOn(ipc, 'getIngestionCursors').mockResolvedValue([]);
     vi.spyOn(ipc, 'listCustomProviderRules').mockResolvedValue([]);
     vi.spyOn(ipc, 'getProviderBalances').mockResolvedValue([]);
     vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
+    const codexCheckSpy = vi.spyOn(ipc, 'checkCodexCliAuth').mockResolvedValue(true);
 
     renderWithQuery(<DataSourcesPage />);
 
-    expect(await screen.findByText('登录已失效')).toBeInTheDocument();
-    const reloginBtn = screen.getByRole('button', { name: '重新登录' });
-    fireEvent.click(reloginBtn);
-    expect(useWorkspaceStore.getState().antigravityLoginModalOpen).toBe(true);
+    expect(await screen.findByText('Codex 官方 CLI 授权')).toBeInTheDocument();
+    expect(screen.getAllByText('登录已失效')).toHaveLength(3);
+    expect(screen.getByText('密钥已失效')).toBeInTheDocument();
+
+    const reloginButtons = screen.getAllByRole('button', { name: '重新登录' });
+    expect(reloginButtons).toHaveLength(3);
+    fireEvent.click(reloginButtons[0]);
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('antigravity');
+    fireEvent.click(reloginButtons[1]);
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('claude_code');
+    fireEvent.click(reloginButtons[2]);
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('codex');
+
+    fireEvent.click(screen.getByRole('button', { name: '更新密钥' }));
+    expect(useWorkspaceStore.getState().authModalProviderId).toBe('kimi_code');
+
+    fireEvent.click(screen.getByRole('button', { name: '检查登录状态' }));
+    await waitFor(() => {
+      expect(codexCheckSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokvane_core::domain::{
@@ -8,9 +10,11 @@ use tokvane_core::domain::{
     NormalizedUsageEvent, ObservedRateLimitWindow, ProviderBalanceSnapshot, SessionTitleRecord,
 };
 
+use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
-    compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms, user_home_dir,
-    CodexRawTotals, FileParseContext, ParsedLineResult, ProviderLogParser,
+    compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
+    provider_probe_dir, strip_ansi_codes, user_home_dir, CodexRawTotals, FileParseContext,
+    ParsedLineResult, ProviderLogParser,
 };
 use crate::watcher::open_shared_readonly;
 
@@ -223,6 +227,235 @@ fn scan_initial_codex_metadata(path: &Path) -> InitialCodexMetadata {
     }
 
     meta
+}
+
+const CODEX_AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(any(windows, test))]
+fn resolve_windows_codex_candidates(
+    home: Option<&Path>,
+    path_dirs: &[PathBuf],
+    app_data: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for dir in path_dirs {
+        candidates.push(dir.join("codex.exe"));
+        candidates.push(dir.join("codex.cmd"));
+    }
+    if let Some(app_data) = app_data {
+        candidates.push(app_data.join("npm").join("codex.cmd"));
+    }
+    if let Some(home) = home {
+        candidates.push(home.join(".local").join("bin").join("codex.exe"));
+        candidates.push(home.join(".cargo").join("bin").join("codex.exe"));
+    }
+    if let Some(local_app_data) = local_app_data {
+        candidates.push(local_app_data.join("Programs").join("codex").join("codex.exe"));
+    }
+    candidates
+}
+
+/// Locate the official OpenAI Codex CLI executable (`codex` / `codex.exe`), including Lody-managed fallback.
+pub fn resolve_codex_cli_binary() -> Option<PathBuf> {
+    if let Some(override_bin) = std::env::var_os("TOKENVANE_CODEX_BIN") {
+        let path = PathBuf::from(override_bin);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        let home = user_home_dir();
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        candidates.extend(resolve_windows_codex_candidates(
+            home.as_deref(),
+            &path_dirs,
+            app_data.as_deref(),
+            local_app_data.as_deref(),
+        ));
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = user_home_dir() {
+            candidates.push(home.join(".local").join("bin").join("codex"));
+            candidates.push(home.join(".cargo").join("bin").join("codex"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/codex"));
+        candidates.push(PathBuf::from("/usr/local/bin/codex"));
+        if let Some(path_env) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                candidates.push(dir.join("codex"));
+            }
+        }
+    }
+
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    #[cfg(windows)]
+    let lody_bins: &[&str] = &["codex.exe", "codex.cmd"];
+    #[cfg(not(windows))]
+    let lody_bins: &[&str] = &["codex"];
+    user_home_dir()
+        .and_then(|home| crate::providers::resolve_lody_managed_binary(&home, "codex", lody_bins))
+}
+
+/// Dedicated private working directory for `codex` CLI checks.
+pub(crate) fn codex_probe_dir() -> CollectorResult<PathBuf> {
+    provider_probe_dir("codex-probe")
+}
+
+/// Classify whether a Codex CLI message indicates genuine authentication expiration / logout.
+pub(crate) fn is_codex_auth_error(msg: &str) -> bool {
+    if crate::providers::is_transient_network_error(msg) {
+        return false;
+    }
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("unauthenticated")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid_grant")
+        || lower.contains("invalid_token")
+        || lower.contains("token expired")
+        || lower.contains("login required")
+        || lower.contains("re-authenticate")
+        || msg.contains("登录已失效")
+        || msg.contains("待登录")
+        || msg.contains("重新登录")
+}
+
+/// Parse `codex login status` output. Negative phrases are checked before `logged in`.
+pub(crate) fn parse_codex_login_status(
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> Result<bool, String> {
+    let combined = format!(
+        "{}\n{}",
+        strip_ansi_codes(stdout),
+        strip_ansi_codes(stderr)
+    );
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("login required")
+    {
+        return Ok(false);
+    }
+    if success || lower.contains("logged in") {
+        return Ok(true);
+    }
+    let snippet: String = combined
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("WARNING:"))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" | ")
+        .chars()
+        .take(180)
+        .collect();
+    Err(if snippet.is_empty() {
+        "codex login status 返回非零状态".to_string()
+    } else {
+        snippet
+    })
+}
+
+fn check_codex_cli_auth_status_blocking(bin_path: &Path) -> CollectorResult<bool> {
+    let cwd = codex_probe_dir()?;
+    let mut cmd = std::process::Command::new(bin_path);
+    cmd.args(["login", "status"])
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    crate::cli_process::apply_headless_no_browser_env(&mut cmd);
+    crate::cli_process::configure_hidden_cli_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| CollectorError::Compliance(format!("启动 Codex CLI 失败: {e}")))?;
+    let job_guard = crate::cli_process::ChildProcessGuard::attach(&child);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let (status, stdout_bytes, stderr_bytes) = std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stdout_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stderr_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let deadline = Instant::now() + CODEX_AUTH_STATUS_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        job_guard.terminate_tree();
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(CollectorError::Compliance(format!(
+                            "调用 Codex CLI status 超时（>{}s）",
+                            CODEX_AUTH_STATUS_TIMEOUT.as_secs()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => {
+                    job_guard.terminate_tree();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(CollectorError::Compliance(format!(
+                        "等待 Codex CLI 退出失败: {e}"
+                    )));
+                }
+            }
+        };
+        let out_b = out_handle.join().unwrap_or_default();
+        let err_b = err_handle.join().unwrap_or_default();
+        (status, out_b, err_b)
+    });
+    drop(job_guard);
+
+    let status = status?;
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+    parse_codex_login_status(status.success(), &stdout, &stderr)
+        .map_err(|detail| CollectorError::Compliance(format!("Codex CLI 登录状态检查失败: {detail}")))
+}
+
+/// Non-interactively check Codex CLI authentication via official `codex login status`.
+/// Returns `Ok(None)` when `codex` binary is not installed locally.
+pub async fn check_codex_cli_auth_status() -> CollectorResult<Option<bool>> {
+    let Some(bin_path) = resolve_codex_cli_binary() else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || check_codex_cli_auth_status_blocking(&bin_path))
+        .await
+        .map_err(|e| CollectorError::Compliance(format!("执行 Codex CLI 后台任务异常: {e}")))?
+        .map(Some)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1126,5 +1359,40 @@ mod tests {
         assert_eq!(ctx.codex_first_output_ts_ms, None);
         assert_eq!(ctx.codex_response_end_ts_ms, None);
         assert_eq!(ctx.last_prompt_ts_ms, Some(ms("2026-10-28T10:00:05.000Z")));
+    }
+
+    #[test]
+    fn codex_login_status_parser_auth_errors_and_lody_binary_lookup() {
+        assert_eq!(parse_codex_login_status(true, "Logged in using ChatGPT\n", ""), Ok(true));
+        assert_eq!(parse_codex_login_status(false, "Not logged in\n", ""), Ok(false));
+        assert_eq!(
+            parse_codex_login_status(true, "\x1b[31mNot logged in\x1b[0m", ""),
+            Ok(false)
+        );
+        assert!(parse_codex_login_status(false, "", "unexpected internal error").is_err());
+
+        assert!(is_codex_auth_error("Not logged in"));
+        assert!(is_codex_auth_error("Codex CLI 登录已失效，请在应用内重新登录"));
+        assert!(is_codex_auth_error("invalid_grant while refreshing token"));
+        assert!(!is_codex_auth_error("request timed out connecting to auth.openai.com"));
+        assert!(!is_codex_auth_error("unexpected EOF"));
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let lody_codex = temp
+            .path()
+            .join(".lody")
+            .join("agent-binaries")
+            .join("codex")
+            .join("0.177.3")
+            .join("win32-x64")
+            .join("bin");
+        std::fs::create_dir_all(&lody_codex).expect("mkdir lody codex");
+        let bin = lody_codex.join("codex.exe");
+        std::fs::write(&bin, b"MZ").expect("write lody codex");
+        assert_eq!(
+            crate::providers::resolve_lody_managed_binary(temp.path(), "codex", &["codex.exe"])
+                .as_ref(),
+            Some(&bin)
+        );
     }
 }

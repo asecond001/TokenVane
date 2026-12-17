@@ -101,6 +101,31 @@ impl ChildProcessGuard {
         Self {}
     }
 
+    /// Clear kill-on-close so external processes (e.g. a browser launched during login)
+    /// survive when the child CLI has already exited cleanly.
+    pub fn disarm(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = self.handle.take() {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::{
+                JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            };
+            let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `job` is an owned, open Job Object handle; zeroing LimitFlags clears
+            // `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before closing the handle.
+            unsafe {
+                let _ = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                CloseHandle(job);
+            }
+        }
+    }
+
     /// Terminate the entire process tree associated with this guard immediately.
     pub fn terminate_tree(&self) {
         #[cfg(windows)]

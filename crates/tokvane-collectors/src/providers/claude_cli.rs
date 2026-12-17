@@ -243,19 +243,22 @@ pub fn resolve_claude_cli_binary() -> Option<PathBuf> {
         }
     }
 
-    candidates.into_iter().find(|p| p.is_file())
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    #[cfg(windows)]
+    let lody_bins: &[&str] = &["claude.exe", "claude.cmd"];
+    #[cfg(not(windows))]
+    let lody_bins: &[&str] = &["claude"];
+    user_home_dir().and_then(|home| {
+        crate::providers::resolve_lody_managed_binary(&home, "claude-code", lody_bins)
+    })
 }
 
 /// Dedicated private working directory for CLI probes so no project-level settings are loaded.
-fn claude_probe_dir() -> CollectorResult<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(|p| PathBuf::from(p).join("TokenVane"))
-        .or_else(|| user_home_dir().map(|h| h.join(".tokenvane")))
-        .ok_or_else(|| CollectorError::Compliance("无法定位 TokenVane 本地数据目录".to_string()))?;
-    let dir = base.join("claude-probe");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| CollectorError::Compliance(format!("创建 Claude CLI 探测目录失败: {e}")))?;
-    Ok(dir)
+pub(crate) fn claude_probe_dir() -> CollectorResult<PathBuf> {
+    crate::providers::provider_probe_dir("claude-probe")
 }
 
 struct CliOutput {
@@ -497,41 +500,7 @@ fn parse_clock(token: &str, meridiem: Option<&str>) -> Option<NaiveTime> {
 }
 
 fn strip_ansi_codes(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for n in chars.by_ref() {
-                        if ('@'..='~').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(n) = chars.next() {
-                        if n == '\x07' {
-                            break;
-                        }
-                        if n == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    crate::providers::strip_ansi_codes(input)
 }
 
 fn parse_relative_reset_ms(phrase: &str, now_ms: i64) -> Option<i64> {
@@ -867,8 +836,22 @@ pub(crate) fn is_claude_auth_error(msg: &str) -> bool {
         || lower.contains("unauthenticated")
         || lower.contains("unauthorized")
         || lower.contains("authentication")
+        || lower.contains("invalid_grant")
+        || lower.contains("invalid_token")
+        || lower.contains("token expired")
+        || lower.contains("token has been expired")
+        || lower.contains("oauth error")
+        || lower.contains("oauth failed")
+        || lower.contains("oauth token")
+        || lower.contains("please run /login")
+        || lower.contains("re-authenticate")
+        || lower.contains("reauthenticate")
+        || lower.contains("login required")
+        || lower.contains("sign in required")
         || msg.contains("待登录")
         || msg.contains("API 计费登录")
+        || msg.contains("登录已失效")
+        || msg.contains("重新登录")
 }
 
 fn collect_claude_cli_usage_blocking(
@@ -1175,5 +1158,38 @@ mod tests {
         std::fs::create_dir_all(home_exe.parent().expect("parent")).expect("mkdir local bin");
         std::fs::write(&home_exe, b"MZ").expect("write home exe");
         assert_eq!(pick(std::slice::from_ref(&npm_dir)).as_ref(), Some(&home_exe));
+    }
+
+    #[test]
+    fn claude_auth_error_detection_and_lody_fallback_resolution() {
+        assert!(is_claude_auth_error("OAuth error: invalid_grant"));
+        assert!(is_claude_auth_error("OAuth token has expired, please run /login"));
+        assert!(is_claude_auth_error("Please re-authenticate your session"));
+        assert!(is_claude_auth_error("Claude Code 登录已失效，请重新登录"));
+        assert!(!is_claude_auth_error(
+            "OAuth token refresh failed: connection reset by peer (ECONNRESET)"
+        ));
+        assert!(!is_claude_auth_error("HTTP 503 service unavailable"));
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let lody_bin_dir = temp
+            .path()
+            .join(".lody")
+            .join("agent-binaries")
+            .join("claude-code")
+            .join("2.1.341")
+            .join("win32-x64");
+        std::fs::create_dir_all(&lody_bin_dir).expect("mkdir lody bin");
+        let bin = lody_bin_dir.join("claude.exe");
+        std::fs::write(&bin, b"MZ").expect("write lody claude");
+        assert_eq!(
+            crate::providers::resolve_lody_managed_binary(
+                temp.path(),
+                "claude-code",
+                &["claude.exe"]
+            )
+            .as_ref(),
+            Some(&bin)
+        );
     }
 }

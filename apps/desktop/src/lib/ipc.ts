@@ -519,32 +519,62 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
     }
     case 'launch_provider_cli_login':
       return '已在系统终端打开登录窗口' as T;
-    case 'start_antigravity_cli_login': {
+    case 'start_provider_cli_login': {
+      const pid = String(args?.providerId ?? 'antigravity');
+      const isCodePaste = pid === 'antigravity';
       const status: CliLoginSessionStatus = {
-        provider_id: 'antigravity',
-        session_id: 'preview-agy-login-session',
-        state: 'awaiting_code',
-        auth_url: 'https://accounts.google.com/o/oauth2/auth?preview=1',
+        provider_id: pid,
+        session_id: `preview-${pid}-login-session`,
+        state: isCodePaste ? 'awaiting_code' : 'awaiting_browser',
+        auth_url:
+          pid === 'claude_code'
+            ? 'https://claude.ai/oauth/authorize?preview=1'
+            : pid === 'codex'
+              ? 'https://auth.openai.com/oauth/authorize?preview=1'
+              : 'https://accounts.google.com/o/oauth2/auth?preview=1',
+        supports_code_input: isCodePaste || pid === 'claude_code',
         expires_at_ms: now + 60_000,
-        message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+        message: isCodePaste
+          ? '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码'
+          : `已在浏览器打开 ${pid === 'claude_code' ? 'Claude' : 'Codex'} 登录页，完成授权后将自动返回`,
         error: null,
       };
       return status as T;
     }
-    case 'submit_antigravity_cli_login_code': {
+    case 'poll_provider_cli_login': {
+      const pid = String(args?.providerId ?? 'antigravity');
       const status: CliLoginSessionStatus = {
-        provider_id: 'antigravity',
-        session_id: (args?.sessionId as string | undefined) ?? 'preview-agy-login-session',
+        provider_id: pid,
+        session_id: (args?.sessionId as string | undefined) ?? `preview-${pid}-login-session`,
         state: 'succeeded',
         auth_url: null,
+        supports_code_input: false,
         expires_at_ms: null,
-        message: 'Antigravity 登录成功',
+        message: `${pid} 登录成功`,
         error: null,
       };
       return status as T;
     }
-    case 'cancel_antigravity_cli_login':
+    case 'submit_provider_cli_login_code': {
+      const pid = String(args?.providerId ?? 'antigravity');
+      const status: CliLoginSessionStatus = {
+        provider_id: pid,
+        session_id: (args?.sessionId as string | undefined) ?? `preview-${pid}-login-session`,
+        state: 'succeeded',
+        auth_url: null,
+        supports_code_input: false,
+        expires_at_ms: null,
+        message: `${pid} 登录成功`,
+        error: null,
+      };
+      return status as T;
+    }
+    case 'open_provider_cli_login_url':
+      return 'https://accounts.google.com/o/oauth2/auth?preview=1' as T;
+    case 'cancel_provider_cli_login':
       return undefined as T;
+    case 'check_codex_cli_auth':
+      return true as T;
     case 'get_subscription_templates':
       return previewSubscriptionTemplates() as T;
     case 'get_speed_latency':
@@ -962,8 +992,12 @@ export const ipc = {
 
   triggerScanNow: (): Promise<ScanReport> => callIpc('trigger_scan_now'),
 
-  setProviderApiKey: (providerId: string, apiKey: string): Promise<void> =>
-    callIpc('set_provider_api_key', { providerId, apiKey }),
+  setProviderApiKey: (
+    providerId: string,
+    apiKey: string,
+    verifyImmediately?: boolean
+  ): Promise<void> =>
+    callIpc('set_provider_api_key', { providerId, apiKey, verifyImmediately }),
 
   deleteProviderApiKey: (providerId: string): Promise<void> =>
     callIpc('delete_provider_api_key', { providerId }),
@@ -1029,16 +1063,29 @@ export const ipc = {
   launchProviderCliLogin: (providerId: string): Promise<string> =>
     callIpc('launch_provider_cli_login', { providerId }),
 
-  startAntigravityCliLogin: (): Promise<CliLoginSessionStatus> =>
-    callIpc('start_antigravity_cli_login'),
+  startProviderCliLogin: (providerId: string): Promise<CliLoginSessionStatus> =>
+    callIpc('start_provider_cli_login', { providerId }),
 
-  submitAntigravityCliLoginCode: (
+  pollProviderCliLogin: (
+    providerId: string,
+    sessionId: string
+  ): Promise<CliLoginSessionStatus> =>
+    callIpc('poll_provider_cli_login', { providerId, sessionId }),
+
+  submitProviderCliLoginCode: (
+    providerId: string,
     sessionId: string,
     code: string
   ): Promise<CliLoginSessionStatus> =>
-    callIpc('submit_antigravity_cli_login_code', { sessionId, code }),
+    callIpc('submit_provider_cli_login_code', { providerId, sessionId, code }),
 
-  cancelAntigravityCliLogin: (): Promise<void> => callIpc('cancel_antigravity_cli_login'),
+  openProviderCliLoginUrl: (providerId: string): Promise<string> =>
+    callIpc('open_provider_cli_login_url', { providerId }),
+
+  cancelProviderCliLogin: (providerId?: string): Promise<void> =>
+    callIpc('cancel_provider_cli_login', { providerId: providerId ?? null }),
+
+  checkCodexCliAuth: (): Promise<boolean> => callIpc('check_codex_cli_auth'),
 
   getPaygAccounts: (tzOffsetMinutes?: number): Promise<PaygAccountStatus[]> =>
     callIpc('get_payg_accounts', {

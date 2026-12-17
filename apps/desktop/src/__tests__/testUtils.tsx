@@ -631,6 +631,7 @@ export function resetWorkspaceState() {
     theme: 'dark',
     resolvedTheme: 'dark',
     themeAccentHex: DEFAULT_THEME_ACCENT_HEX,
+    authModalProviderId: null,
   });
   document.documentElement.dataset.theme = 'dark';
   const meta = document.querySelector('meta[name="color-scheme"]');

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { TitleBar } from '../components/TitleBar';
@@ -788,23 +788,35 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
           cli_auth_paused_reason: authPausedReason,
           updated_at_ms: now,
         },
+        {
+          provider_id: 'codex',
+          enabled: false,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: null,
+          last_error: null,
+          cli_auth_paused_reason: 'Codex CLI 登录已失效（已停用提供商不应显示）',
+          updated_at_ms: now,
+        },
       ],
     }));
     vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
     vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
     vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
 
-    const startLoginSpy = vi.spyOn(ipc, 'startAntigravityCliLogin').mockResolvedValue({
+    const startLoginSpy = vi.spyOn(ipc, 'startProviderCliLogin').mockResolvedValue({
       provider_id: 'antigravity',
       session_id: 'agy-session-42',
       state: 'awaiting_code',
       auth_url: 'https://accounts.google.com/o/oauth2/auth?state=xyz',
+      supports_code_input: true,
       expires_at_ms: now + 55_000,
       message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
       error: null,
     });
     const submitCodeSpy = vi
-      .spyOn(ipc, 'submitAntigravityCliLoginCode')
+      .spyOn(ipc, 'submitProviderCliLoginCode')
       .mockImplementation(async () => {
         authPausedReason = null;
         return {
@@ -812,46 +824,386 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
           session_id: 'agy-session-42',
           state: 'succeeded',
           auth_url: null,
+          supports_code_input: false,
           expires_at_ms: null,
           message: 'Antigravity 登录成功',
           error: null,
         };
       });
-    const cancelSpy = vi.spyOn(ipc, 'cancelAntigravityCliLogin').mockResolvedValue(undefined);
+    const cancelSpy = vi.spyOn(ipc, 'cancelProviderCliLogin').mockResolvedValue(undefined);
 
     renderWithQuery(<App />);
 
-    expect(
-      await screen.findByText('Antigravity 登录已失效，配额同步已暂停')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Antigravity CLI 登录已失效')).toBeInTheDocument();
+    // Disabled provider with stale pause reason must not show banner
+    expect(screen.queryByText('Codex CLI 登录已失效')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '重新登录' }));
     await waitFor(() => {
-      expect(startLoginSpy).toHaveBeenCalledTimes(1);
+      expect(startLoginSpy).toHaveBeenCalledWith('antigravity');
     });
 
-    const dialog = await screen.findByRole('dialog', { name: 'Antigravity 重新登录' });
+    const dialog = await screen.findByRole('dialog', { name: 'Antigravity 登录' });
     const codeInput = within(dialog).getByLabelText('授权码') as HTMLInputElement;
     fireEvent.change(codeInput, { target: { value: '4/0A-sample-auth-code' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '提交授权码' }));
 
     await waitFor(() => {
-      expect(submitCodeSpy).toHaveBeenCalledWith('agy-session-42', '4/0A-sample-auth-code');
+      expect(submitCodeSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'agy-session-42',
+        '4/0A-sample-auth-code'
+      );
     });
+
+    expect(await within(dialog).findByText('Antigravity 登录成功')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: '完成' }));
 
     await waitFor(() => {
-      expect(
-        screen.queryByText('Antigravity 登录已失效，配额同步已暂停')
-      ).not.toBeInTheDocument();
-      expect(screen.queryByRole('dialog', { name: 'Antigravity 重新登录' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Antigravity CLI 登录已失效')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Antigravity 登录' })).not.toBeInTheDocument();
     });
 
-    // Re-opening and cancelling must invoke cancelAntigravityCliLogin
-    useWorkspaceStore.getState().openAntigravityLoginModal();
-    const reopened = await screen.findByRole('dialog', { name: 'Antigravity 重新登录' });
+    // Re-opening and cancelling must invoke cancelProviderCliLogin
+    useWorkspaceStore.getState().openAuthModal('antigravity');
+    const reopened = await screen.findByRole('dialog', { name: 'Antigravity 登录' });
     fireEvent.click(within(reopened).getByRole('button', { name: '取消' }));
     await waitFor(() => {
-      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(cancelSpy).toHaveBeenCalledWith('antigravity');
+    });
+  });
+
+  it('polls Claude Code / Codex browser callbacks and supports Claude code fallback + API key verification recovery', async () => {
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+    let claudePaused: string | null = 'Claude Code OAuth 已过期';
+    let kimiPaused: string | null = 'kimi_code 官方接口返回 HTTP 401: invalid key';
+
+    vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => ({
+      ...baseBootstrap,
+      providers: [
+        {
+          provider_id: 'claude_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 30_000,
+          last_error: null,
+          cli_auth_paused_reason: claudePaused,
+          updated_at_ms: now,
+        },
+        {
+          provider_id: 'kimi_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: true,
+          last_sync_at_ms: now - 30_000,
+          last_error: null,
+          cli_auth_paused_reason: kimiPaused,
+          updated_at_ms: now,
+        },
+      ],
+    }));
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+
+    const startCliSpy = vi.spyOn(ipc, 'startProviderCliLogin').mockImplementation(async (pid) => ({
+      provider_id: pid,
+      session_id: `${pid}-sess-1`,
+      state: 'awaiting_browser',
+      auth_url:
+        pid === 'claude_code'
+          ? 'https://claude.ai/oauth/authorize?state=1'
+          : 'https://auth.openai.com/oauth/authorize?state=2',
+      supports_code_input: pid === 'claude_code',
+      expires_at_ms: now + 60_000,
+      message:
+        pid === 'claude_code'
+          ? '已在浏览器打开 Claude 登录页，完成授权后将自动恢复同步'
+          : '已在浏览器打开 OpenAI 登录页，完成授权后将自动恢复同步',
+      error: null,
+    }));
+    const pollCliSpy = vi.spyOn(ipc, 'pollProviderCliLogin').mockImplementation(async (pid, sid) => {
+      claudePaused = null;
+      return {
+        provider_id: pid,
+        session_id: sid,
+        state: 'succeeded',
+        auth_url: null,
+        supports_code_input: false,
+        expires_at_ms: null,
+        message: `${pid === 'claude_code' ? 'Claude Code' : 'Codex'} 登录成功`,
+        error: null,
+      };
+    });
+    const setKeySpy = vi
+      .spyOn(ipc, 'setProviderApiKey')
+      .mockRejectedValueOnce(new Error('kimi_code 官方接口返回 HTTP 401: invalid_authentication_error'))
+      .mockImplementationOnce(async () => {
+        kimiPaused = null;
+      });
+    vi.spyOn(ipc, 'cancelProviderCliLogin').mockResolvedValue(undefined);
+
+    renderWithQuery(<App />);
+
+    expect(await screen.findByText('Claude Code CLI 登录已失效')).toBeInTheDocument();
+    expect(screen.getByText('Kimi Code 密钥已失效')).toBeInTheDocument();
+
+    // 1. Recover Claude Code via browser polling
+    fireEvent.click(screen.getByRole('button', { name: '重新登录' }));
+    const claudeDialog = await screen.findByRole('dialog', { name: 'Claude Code 登录' });
+    expect(startCliSpy).toHaveBeenCalledWith('claude_code');
+    expect(within(claudeDialog).getByRole('button', { name: '粘贴授权码' })).toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        expect(pollCliSpy).toHaveBeenCalledWith('claude_code', 'claude_code-sess-1');
+      },
+      { timeout: 3000 }
+    );
+    expect(await within(claudeDialog).findByText('Claude Code 登录成功')).toBeInTheDocument();
+    fireEvent.click(within(claudeDialog).getByRole('button', { name: '完成' }));
+
+    // 2. Recover Kimi Code API key with verification failure then retry success
+    fireEvent.click(screen.getByRole('button', { name: '更新密钥' }));
+    const kimiDialog = await screen.findByRole('dialog', { name: 'Kimi Code 密钥更新' });
+    const keyInput = within(kimiDialog).getByLabelText('Kimi Code / Moonshot 官方 Key') as HTMLInputElement;
+    fireEvent.change(keyInput, { target: { value: 'sk-kimi-wrong' } });
+    fireEvent.click(within(kimiDialog).getByRole('button', { name: '验证并保存' }));
+
+    expect(
+      await within(kimiDialog).findByText('kimi_code 官方接口返回 HTTP 401: invalid_authentication_error')
+    ).toBeInTheDocument();
+    expect(setKeySpy).toHaveBeenNthCalledWith(1, 'kimi_code', 'sk-kimi-wrong', true);
+
+    fireEvent.change(keyInput, { target: { value: 'sk-kimi-valid' } });
+    fireEvent.click(within(kimiDialog).getByRole('button', { name: '验证并保存' }));
+    expect(await within(kimiDialog).findByText('Kimi Code 密钥已验证并恢复同步')).toBeInTheDocument();
+    expect(setKeySpy).toHaveBeenNthCalledWith(2, 'kimi_code', 'sk-kimi-valid', true);
+
+    fireEvent.click(within(kimiDialog).getByRole('button', { name: '完成' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Kimi Code 密钥已失效')).not.toBeInTheDocument();
+    });
+
+    // 3. Codex modal does not offer code fallback input and polls browser callback cleanly
+    useWorkspaceStore.getState().openAuthModal('codex');
+    const codexDialog = await screen.findByRole('dialog', { name: 'Codex 登录' });
+    expect(within(codexDialog).queryByRole('button', { name: '粘贴授权码' })).not.toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(pollCliSpy).toHaveBeenCalledWith('codex', 'codex-sess-1');
+      },
+      { timeout: 3000 }
+    );
+    expect(await within(codexDialog).findByText('Codex 登录成功')).toBeInTheDocument();
+  });
+
+  it('keeps polling Claude awaiting_code until browser callback completes and isolates stale API key modal requests', async () => {
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+    let claudePaused: string | null = 'Claude Code OAuth 已失效';
+
+    vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => ({
+      ...baseBootstrap,
+      providers: [
+        {
+          provider_id: 'claude_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 30_000,
+          last_error: null,
+          cli_auth_paused_reason: claudePaused,
+          updated_at_ms: now,
+        },
+        {
+          provider_id: 'kimi_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: true,
+          last_sync_at_ms: now - 30_000,
+          last_error: null,
+          cli_auth_paused_reason: 'kimi_code 官方接口返回 HTTP 401: authentication failed',
+          updated_at_ms: now,
+        },
+      ],
+    }));
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+
+    vi.spyOn(ipc, 'startProviderCliLogin').mockResolvedValue({
+      provider_id: 'claude_code',
+      session_id: 'claude-awaiting-code-1',
+      state: 'awaiting_code',
+      auth_url: 'https://claude.ai/oauth/authorize?state=abc',
+      supports_code_input: true,
+      expires_at_ms: now + 60_000,
+      message: '请粘贴浏览器获取的 Claude 授权码',
+      error: null,
+    });
+    const pollSpy = vi
+      .spyOn(ipc, 'pollProviderCliLogin')
+      .mockImplementation(async (_pid, sid) => {
+        claudePaused = null;
+        return {
+          provider_id: 'claude_code',
+          session_id: sid,
+          state: 'succeeded',
+          auth_url: null,
+          supports_code_input: false,
+          expires_at_ms: null,
+          message: 'Claude Code 登录成功',
+          error: null,
+        };
+      });
+    vi.spyOn(ipc, 'cancelProviderCliLogin').mockResolvedValue(undefined);
+
+    let resolveSlowKey!: () => void;
+    const setKeySpy = vi
+      .spyOn(ipc, 'setProviderApiKey')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSlowKey = resolve;
+          })
+      )
+      .mockResolvedValue(undefined);
+
+    renderWithQuery(<App />);
+
+    // 1. Even in `awaiting_code`, polling must continue so localhost browser callback clears pause
+    expect(await screen.findByText('Claude Code CLI 登录已失效')).toBeInTheDocument();
+    useWorkspaceStore.getState().openAuthModal('claude_code');
+    const claudeDialog = await screen.findByRole('dialog', { name: 'Claude Code 登录' });
+    await waitFor(
+      () => {
+        expect(pollSpy).toHaveBeenCalledWith('claude_code', 'claude-awaiting-code-1');
+      },
+      { timeout: 3000 }
+    );
+    expect(await within(claudeDialog).findByText('Claude Code 登录成功')).toBeInTheDocument();
+    fireEvent.click(within(claudeDialog).getByRole('button', { name: '完成' }));
+
+    // 2. Switching provider while setProviderApiKey is in-flight must ignore stale success
+    useWorkspaceStore.getState().openAuthModal('kimi_code');
+    const kimiDialog = await screen.findByRole('dialog', { name: 'Kimi Code 密钥更新' });
+    fireEvent.change(within(kimiDialog).getByLabelText('Kimi Code / Moonshot 官方 Key'), {
+      target: { value: 'sk-kimi-slow' },
+    });
+    fireEvent.click(within(kimiDialog).getByRole('button', { name: '验证并保存' }));
+    expect(setKeySpy).toHaveBeenCalledWith('kimi_code', 'sk-kimi-slow', true);
+
+    act(() => {
+      useWorkspaceStore.getState().openAuthModal('minimax_code');
+    });
+    const mmDialog = await screen.findByRole('dialog', { name: 'MiniMax Code 密钥更新' });
+
+    await act(async () => {
+      resolveSlowKey();
+      await Promise.resolve();
+    });
+
+    expect(
+      within(mmDialog).queryByText(/密钥已验证并恢复同步/)
+    ).not.toBeInTheDocument();
+    expect(within(mmDialog).getByLabelText('MiniMax 官方 API Key')).toBeInTheDocument();
+  });
+
+  it('adopts terminal poll result instead of calling submit_code when in-flight poll completes during code submission', async () => {
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+    let claudePaused: string | null = 'Claude Code OAuth 已失效';
+
+    vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => ({
+      ...baseBootstrap,
+      providers: [
+        {
+          provider_id: 'claude_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 30_000,
+          last_error: null,
+          cli_auth_paused_reason: claudePaused,
+          updated_at_ms: now,
+        },
+      ],
+    }));
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+
+    vi.spyOn(ipc, 'startProviderCliLogin').mockResolvedValue({
+      provider_id: 'claude_code',
+      session_id: 'claude-race-1',
+      state: 'awaiting_code',
+      auth_url: 'https://claude.ai/oauth/authorize?state=race',
+      supports_code_input: true,
+      expires_at_ms: now + 60_000,
+      message: '请粘贴浏览器获取的 Claude 授权码',
+      error: null,
+    });
+
+    let resolvePoll!: (res: Awaited<ReturnType<typeof ipc.pollProviderCliLogin>>) => void;
+    const pollSpy = vi.spyOn(ipc, 'pollProviderCliLogin').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePoll = resolve;
+        })
+    );
+    const submitSpy = vi.spyOn(ipc, 'submitProviderCliLoginCode').mockRejectedValue(
+      new Error('should not be called when in-flight poll already succeeded')
+    );
+    vi.spyOn(ipc, 'cancelProviderCliLogin').mockResolvedValue(undefined);
+
+    renderWithQuery(<App />);
+    expect(await screen.findByText('Claude Code CLI 登录已失效')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新登录' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Claude Code 登录' });
+
+    await waitFor(
+      () => {
+        expect(pollSpy).toHaveBeenCalledWith('claude_code', 'claude-race-1');
+      },
+      { timeout: 3000 }
+    );
+
+    // User clicks submit while the poll request is still in-flight
+    fireEvent.change(within(dialog).getByLabelText('授权码'), {
+      target: { value: 'code_abc#state_xyz' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交授权码' }));
+
+    await act(async () => {
+      claudePaused = null;
+      resolvePoll({
+        provider_id: 'claude_code',
+        session_id: 'claude-race-1',
+        state: 'succeeded',
+        auth_url: null,
+        supports_code_input: false,
+        expires_at_ms: null,
+        message: 'Claude Code 登录成功',
+        error: null,
+      });
+      await Promise.resolve();
+    });
+
+    expect(await within(dialog).findByText('Claude Code 登录成功')).toBeInTheDocument();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '完成' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Claude Code CLI 登录已失效')).not.toBeInTheDocument();
     });
   });
 });

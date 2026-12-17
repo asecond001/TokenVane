@@ -743,6 +743,7 @@ export interface RemoteSubscriptionSnapshot {
 export type CliLoginSessionState =
   | 'idle'
   | 'starting'
+  | 'awaiting_browser'
   | 'awaiting_code'
   | 'submitting'
   | 'succeeded'
@@ -753,6 +754,7 @@ export interface CliLoginSessionStatus {
   session_id: string;
   state: CliLoginSessionState;
   auth_url: string | null;
+  supports_code_input?: boolean;
   expires_at_ms: number | null;
   message: string | null;
   error: string | null;

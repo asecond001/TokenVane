@@ -11,13 +11,14 @@ use tokvane_collectors::providers::official_api::{
 };
 use tokvane_collectors::quota_refresh::{activity_refresh_kind, QuotaRefreshKind};
 use tokvane_collectors::{
-    build_sync_pairing_uri, clear_sync_credentials as clear_sync_creds, has_sync_credentials,
-    is_cli_auth_pause_error, normalize_worker_url, provision_worker,
-    refresh_provider_balance as collect_provider_balance,
+    build_sync_pairing_uri, bump_provider_auth_epoch, clear_sync_credentials as clear_sync_creds,
+    current_provider_auth_epoch, has_sync_credentials, is_cli_auth_pause_error,
+    normalize_worker_url, provision_worker, refresh_provider_balance as collect_provider_balance,
     refresh_provider_balance_force as collect_provider_balance_force,
     set_sync_credentials as set_sync_creds, BalanceRefreshOutcome, CliLoginSessionState,
-    CliLoginSessionStatus, CloudSyncProvisionRequest, CredentialManager, ProvisionStep,
-    ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY, SYNC_E2EE_PASSPHRASE_KEY,
+    CliLoginSessionStatus, CloudSyncProvisionRequest, CollectorError, CredentialManager,
+    ProvisionStep, ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
+    SYNC_E2EE_PASSPHRASE_KEY,
 };
 use tokvane_core::analytics::{
     export_monthly_csv, export_monthly_json, AnalyticsFilter, ModelStatsReport, MonthlyQuery,
@@ -491,49 +492,74 @@ pub async fn set_provider_api_key(
     state: State<'_, AppState>,
     provider_id: String,
     api_key: String,
+    verify_immediately: Option<bool>,
 ) -> Result<(), IpcError> {
     let credentials = Arc::clone(&state.credentials);
     let storage = state.storage.clone();
-    let pid = provider_id.clone();
-    run_blocking(move || {
-        credentials.set_api_key(&pid, &api_key)?;
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let key_owned = api_key.clone();
+    let key_epoch = run_blocking(move || {
+        credentials.set_api_key(&pid, &key_owned)?;
         storage.set_provider_has_credential(&pid, true)?;
         storage.reset_auto_subscription_dismissal(&pid)?;
-        Ok(())
+        storage.set_cli_auth_paused_reason(&pid, None)?;
+        Ok(bump_provider_auth_epoch(&pid))
     })
     .await?;
 
-    if activity_refresh_kind(&provider_id) == Some(QuotaRefreshKind::OfficialApiKey) {
+    let normalized_pid = provider_id.trim().to_ascii_lowercase();
+    let mut verify_err: Option<IpcError> = None;
+    if activity_refresh_kind(&normalized_pid) == Some(QuotaRefreshKind::OfficialApiKey) {
         match collect_provider_balance_force(
             &state.storage,
-            &provider_id,
+            &normalized_pid,
             state.credentials.as_ref(),
         )
         .await
         {
             Ok(outcome) => {
-                let _ = state.storage.set_provider_sync_status(
-                    &provider_id,
-                    Some(outcome.snapshot.fetched_at_ms),
-                    None,
-                );
-                if outcome.rate_limits_updated > 0
-                    || !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA")
-                {
-                    state.sync_client.notify_local_change();
+                if current_provider_auth_epoch(&normalized_pid) == key_epoch {
+                    let _ = state.storage.set_provider_sync_status(
+                        &normalized_pid,
+                        Some(outcome.snapshot.fetched_at_ms),
+                        None,
+                    );
+                    if outcome.rate_limits_updated > 0
+                        || !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA")
+                    {
+                        state.sync_client.notify_local_change();
+                    }
+                } else if verify_immediately.unwrap_or(false) {
+                    verify_err = Some(IpcError::new(
+                        "AUTH_VERIFICATION_SUPERSEDED",
+                        "密钥状态已更新，请重新验证",
+                    ));
                 }
             }
             Err(err) => {
-                let _ = state.storage.set_provider_sync_status(
-                    &provider_id,
-                    Some(Utc::now().timestamp_millis()),
-                    Some(&err.to_string()),
-                );
+                if current_provider_auth_epoch(&normalized_pid) == key_epoch {
+                    let _ = state.storage.set_provider_sync_status(
+                        &normalized_pid,
+                        None,
+                        Some(&err.to_string()),
+                    );
+                    if verify_immediately.unwrap_or(false) {
+                        verify_err = Some(IpcError::from(err));
+                    }
+                } else if verify_immediately.unwrap_or(false) {
+                    verify_err = Some(IpcError::new(
+                        "AUTH_VERIFICATION_SUPERSEDED",
+                        "密钥状态已更新，请重新验证",
+                    ));
+                }
             }
         }
     }
 
-    let _ = app.emit("usage-updated", &provider_id);
+    let _ = app.emit("usage-updated", &normalized_pid);
+    if let Some(err) = verify_err {
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -545,16 +571,19 @@ pub async fn delete_provider_api_key(
 ) -> Result<(), IpcError> {
     let credentials = Arc::clone(&state.credentials);
     let storage = state.storage.clone();
-    let pid = provider_id.clone();
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let emit_pid = pid.clone();
     run_blocking(move || {
         credentials.delete_api_key(&pid)?;
         storage.set_provider_has_credential(&pid, false)?;
         storage.clear_provider_api_artifacts(&pid)?;
+        let _ = storage.set_cli_auth_paused_reason(&pid, None);
         let _ = storage.set_provider_sync_status(&pid, None, None);
+        bump_provider_auth_epoch(&pid);
         Ok(())
     })
     .await?;
-    let _ = app.emit("usage-updated", &provider_id);
+    let _ = app.emit("usage-updated", &emit_pid);
     state.sync_client.notify_local_change();
     Ok(())
 }
@@ -964,41 +993,72 @@ pub async fn refresh_provider_balance(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<BalanceRefreshOutcome, IpcError> {
-    let trimmed_provider = provider_id.trim();
-    if trimmed_provider.eq_ignore_ascii_case("antigravity")
-        || trimmed_provider.eq_ignore_ascii_case("claude_code")
-    {
-        let _ = state.storage.reset_auto_subscription_dismissal(trimmed_provider);
+    let normalized_provider = provider_id.trim().to_ascii_lowercase();
+    if normalized_provider == "antigravity" || normalized_provider == "claude_code" {
+        let _ = state
+            .storage
+            .reset_auto_subscription_dismissal(&normalized_provider);
     }
-    if trimmed_provider.eq_ignore_ascii_case("claude_code") {
+    if normalized_provider == "claude_code" {
         // Explicit user sync re-checks the subscription tier instead of reusing the 6h cache.
         tokvane_collectors::providers::claude_cli::invalidate_claude_auth_cache();
-        let _ = state
-            .storage
-            .set_cli_auth_paused_reason("claude_code", None);
     }
-    if trimmed_provider.eq_ignore_ascii_case("antigravity") {
+    if normalized_provider == "antigravity" {
         // Explicit user sync retries immediately instead of waiting out the failure backoff.
         tokvane_collectors::providers::antigravity::reset_agy_probe_backoff();
-        let _ = state
-            .storage
-            .set_cli_auth_paused_reason("antigravity", None);
     }
-    let outcome = match collect_provider_balance(&state.storage, &provider_id, state.credentials.as_ref())
+
+    let previous_auth_pause = state
+        .storage
+        .get_cli_auth_paused_reason(&normalized_provider)
+        .ok()
+        .flatten();
+    let was_auth_paused = previous_auth_pause.is_some();
+    let _ = state
+        .storage
+        .set_cli_auth_paused_reason(&normalized_provider, None);
+    let req_epoch = bump_provider_auth_epoch(&normalized_provider);
+
+    let refresh_res = if was_auth_paused {
+        collect_provider_balance_force(
+            &state.storage,
+            &normalized_provider,
+            state.credentials.as_ref(),
+        )
         .await
-    {
+    } else {
+        collect_provider_balance(
+            &state.storage,
+            &normalized_provider,
+            state.credentials.as_ref(),
+        )
+        .await
+    };
+
+    let outcome = match refresh_res {
         Ok(out) => out,
         Err(err) => {
-            let msg = err.to_string();
-            if is_cli_auth_pause_error(&provider_id, &msg) {
-                let _ = app.emit("usage-updated", "cli_auth_paused");
+            if current_provider_auth_epoch(&normalized_provider) == req_epoch {
+                let msg = err.to_string();
+                if is_cli_auth_pause_error(&normalized_provider, &msg) {
+                    let _ = app.emit("usage-updated", "cli_auth_paused");
+                } else if !matches!(err, CollectorError::Credential(_)) {
+                    if let Some(prev) = previous_auth_pause
+                        .as_deref()
+                        .filter(|p| is_cli_auth_pause_error(&normalized_provider, p))
+                    {
+                        let _ = state
+                            .storage
+                            .set_cli_auth_paused_reason(&normalized_provider, Some(prev));
+                    }
+                }
             }
             return Err(IpcError::from(err));
         }
     };
-    if !outcome.from_cache {
+    if !outcome.from_cache && current_provider_auth_epoch(&normalized_provider) == req_epoch {
         let _ = state.storage.set_provider_sync_status(
-            &provider_id,
+            &normalized_provider,
             Some(outcome.snapshot.fetched_at_ms),
             None,
         );
@@ -1025,6 +1085,45 @@ pub async fn launch_provider_cli_login(
     run_blocking(move || launch_provider_cli_login_blocking(&storage, &provider_id)).await
 }
 
+fn validate_cli_binary_path(program: &str) -> Result<(), IpcError> {
+    if program.trim().is_empty() || program.chars().any(|c| c.is_control()) {
+        return Err(IpcError::new(
+            "CLI_LOGIN_UNAVAILABLE",
+            "CLI 启动路径格式无效",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn validate_windows_cmd_shim_path(program: &str) -> Result<(), IpcError> {
+    validate_cli_binary_path(program)?;
+    if program
+        .chars()
+        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | ';' | '`'))
+    {
+        return Err(IpcError::new(
+            "CLI_LOGIN_UNAVAILABLE",
+            "CLI 启动路径包含不允许的脚本字符",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn format_macos_terminal_command(program: &str, cli_args: &[&str]) -> String {
+    let quoted_prog = format!("'{}'", program.replace('\'', "'\\''"));
+    if cli_args.is_empty() {
+        quoted_prog
+    } else {
+        let quoted_args: Vec<String> = cli_args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+            .collect();
+        format!("{quoted_prog} {}", quoted_args.join(" "))
+    }
+}
+
 fn launch_provider_cli_login_blocking(
     storage: &Storage,
     provider_id: &str,
@@ -1046,7 +1145,15 @@ fn launch_provider_cli_login_blocking(
             let _ = storage.set_cli_auth_paused_reason("antigravity", None);
             (bin, Vec::new())
         }
-        "codex" => ("codex".to_string(), vec!["login"]),
+        "codex" => {
+            let bin = tokvane_collectors::providers::codex::resolve_codex_cli_binary()
+                .map(|p| p.to_string_lossy().into_owned())
+                .ok_or_else(|| {
+                    IpcError::new("CLI_LOGIN_UNAVAILABLE", "请先安装官方 Codex CLI（codex）")
+                })?;
+            let _ = storage.set_cli_auth_paused_reason("codex", None);
+            (bin, vec!["login"])
+        }
         "claude_code" => {
             let bin = tokvane_collectors::providers::claude_cli::resolve_claude_cli_binary()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -1055,7 +1162,7 @@ fn launch_provider_cli_login_blocking(
                 })?;
             tokvane_collectors::providers::claude_cli::invalidate_claude_auth_cache();
             let _ = storage.set_cli_auth_paused_reason("claude_code", None);
-            (bin, vec!["auth", "login"])
+            (bin, vec!["auth", "login", "--claudeai"])
         }
         _ => {
             return Err(IpcError::new(
@@ -1065,17 +1172,30 @@ fn launch_provider_cli_login_blocking(
         }
     };
 
+    validate_cli_binary_path(&program)?;
+    bump_provider_auth_epoch(&trimmed);
+
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("cmd.exe");
-        cmd.arg("/c")
-            .arg("start")
-            .arg("TokenVane Account Login")
-            .arg(&program);
-        for arg in &cli_args {
-            cmd.arg(arg);
-        }
-        cmd.spawn().map_err(|e| {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+        let is_cmd_shim = Path::new(&program)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+
+        let mut cmd = if is_cmd_shim {
+            validate_windows_cmd_shim_path(&program)?;
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/d", "/c", &program]).args(&cli_args);
+            c
+        } else {
+            let mut c = std::process::Command::new(&program);
+            c.args(&cli_args);
+            c
+        };
+        cmd.creation_flags(CREATE_NEW_CONSOLE).spawn().map_err(|e| {
             IpcError::new(
                 "CLI_LOGIN_SPAWN_ERROR",
                 format!("启动系统终端登录窗口失败: {e}"),
@@ -1085,15 +1205,9 @@ fn launch_provider_cli_login_blocking(
 
     #[cfg(target_os = "macos")]
     {
-        let full_cmd = if cli_args.is_empty() {
-            format!("\"{}\"", program.replace('"', "\\\""))
-        } else {
-            format!("\"{}\" {}", program.replace('"', "\\\""), cli_args.join(" "))
-        };
-        let osa_script = format!(
-            "tell application \"Terminal\" to do script \"{}\"",
-            full_cmd.replace('"', "\\\"")
-        );
+        let full_cmd = format_macos_terminal_command(&program, &cli_args);
+        let escaped = full_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let osa_script = format!("tell application \"Terminal\" to do script \"{escaped}\"");
         std::process::Command::new("osascript")
             .args(["-e", &osa_script])
             .spawn()
@@ -1124,72 +1238,174 @@ fn launch_provider_cli_login_blocking(
 }
 
 #[tauri::command]
-pub async fn start_antigravity_cli_login(
+pub async fn start_provider_cli_login(
     app: AppHandle,
     state: State<'_, AppState>,
+    provider_id: String,
 ) -> Result<CliLoginSessionStatus, IpcError> {
-    let manager = Arc::clone(&state.agy_login_manager);
-    let status = run_blocking(move || manager.start_session().map_err(IpcError::from)).await?;
+    let manager = Arc::clone(&state.cli_login_manager);
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let pid_spawn = pid.clone();
+    let status =
+        run_blocking(move || manager.start_session(&pid_spawn).map_err(IpcError::from)).await?;
     if status.state == CliLoginSessionState::Succeeded {
-        finalize_antigravity_login_success(&app, &state).await;
+        finalize_provider_login_success(&app, &state, &pid).await;
     }
     Ok(status)
 }
 
 #[tauri::command]
-pub async fn submit_antigravity_cli_login_code(
+pub async fn poll_provider_cli_login(
     app: AppHandle,
     state: State<'_, AppState>,
+    provider_id: String,
+    session_id: String,
+) -> Result<CliLoginSessionStatus, IpcError> {
+    let manager = Arc::clone(&state.cli_login_manager);
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let pid_poll = pid.clone();
+    let status = run_blocking(move || {
+        manager
+            .poll_session(&pid_poll, &session_id)
+            .map_err(IpcError::from)
+    })
+    .await?;
+    if status.state == CliLoginSessionState::Succeeded {
+        finalize_provider_login_success(&app, &state, &pid).await;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn submit_provider_cli_login_code(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
     session_id: String,
     code: String,
 ) -> Result<CliLoginSessionStatus, IpcError> {
-    let manager = Arc::clone(&state.agy_login_manager);
-    let status =
-        run_blocking(move || manager.submit_code(&session_id, &code).map_err(IpcError::from))
-            .await?;
+    let manager = Arc::clone(&state.cli_login_manager);
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let pid_submit = pid.clone();
+    let status = run_blocking(move || {
+        manager
+            .submit_code(&pid_submit, &session_id, &code)
+            .map_err(IpcError::from)
+    })
+    .await?;
     if status.state == CliLoginSessionState::Succeeded {
-        finalize_antigravity_login_success(&app, &state).await;
+        finalize_provider_login_success(&app, &state, &pid).await;
     }
     Ok(status)
 }
 
 #[tauri::command]
-pub async fn cancel_antigravity_cli_login(state: State<'_, AppState>) -> Result<(), IpcError> {
-    let manager = Arc::clone(&state.agy_login_manager);
+pub async fn open_provider_cli_login_url(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<String, IpcError> {
+    let manager = Arc::clone(&state.cli_login_manager);
+    let pid = provider_id.trim().to_ascii_lowercase();
+    run_blocking(move || manager.open_active_url(&pid).map_err(IpcError::from)).await
+}
+
+#[tauri::command]
+pub async fn cancel_provider_cli_login(
+    state: State<'_, AppState>,
+    provider_id: Option<String>,
+) -> Result<(), IpcError> {
+    let manager = Arc::clone(&state.cli_login_manager);
     run_blocking(move || {
-        manager.cancel();
+        manager.cancel(provider_id.as_deref());
         Ok(())
     })
     .await
 }
 
-async fn finalize_antigravity_login_success(app: &AppHandle, state: &State<'_, AppState>) {
-    tokvane_collectors::providers::antigravity::reset_agy_probe_backoff();
-    let storage = state.storage.clone();
-    let _ = run_blocking(move || {
-        let _ = storage.reset_auto_subscription_dismissal("antigravity");
-        let _ = storage.set_cli_auth_paused_reason("antigravity", None);
-        let _ = storage.set_provider_sync_status("antigravity", None, None);
-        Ok(())
-    })
-    .await;
-
-    match collect_provider_balance_force(&state.storage, "antigravity", state.credentials.as_ref())
-        .await
-    {
-        Ok(outcome) => {
-            let _ = state.storage.set_provider_sync_status(
-                "antigravity",
-                Some(outcome.snapshot.fetched_at_ms),
-                None,
-            );
-            state.sync_client.notify_local_change();
+#[tauri::command]
+pub async fn check_codex_cli_auth(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, IpcError> {
+    let req_epoch = bump_provider_auth_epoch("codex");
+    match tokvane_collectors::providers::codex::check_codex_cli_auth_status().await {
+        Ok(Some(true)) => {
+            if current_provider_auth_epoch("codex") == req_epoch {
+                let _ = state.storage.set_cli_auth_paused_reason("codex", None);
+                let _ = state.storage.set_provider_sync_status("codex", None, None);
+                let _ = app.emit("usage-updated", "codex_auth_checked");
+            }
+            Ok(true)
         }
-        Err(err) => {
-            tracing::debug!("Post-login Antigravity balance refresh warning: {err}");
+        Ok(Some(false)) => {
+            let reason = "Codex CLI 登录已失效，请在应用内重新登录并完成授权";
+            if current_provider_auth_epoch("codex") == req_epoch {
+                let _ = state
+                    .storage
+                    .set_cli_auth_paused_reason("codex", Some(reason));
+                let _ = state
+                    .storage
+                    .set_provider_sync_status("codex", None, Some(reason));
+                let _ = app.emit("usage-updated", "cli_auth_paused");
+            }
+            Err(IpcError::new("COLLECTOR_ERROR", reason))
+        }
+        Ok(None) => Ok(false),
+        Err(err) => Err(IpcError::from(err)),
+    }
+}
+
+async fn finalize_provider_login_success(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    provider_id: &str,
+) {
+    let pid = provider_id.trim().to_ascii_lowercase();
+    if pid == "antigravity" {
+        tokvane_collectors::providers::antigravity::reset_agy_probe_backoff();
+    } else if pid == "claude_code" {
+        tokvane_collectors::providers::claude_cli::invalidate_claude_auth_cache();
+    }
+
+    let storage = state.storage.clone();
+    let pid_clear = pid.clone();
+    let login_epoch = run_blocking(move || {
+        let _ = storage.reset_auto_subscription_dismissal(&pid_clear);
+        let _ = storage.set_cli_auth_paused_reason(&pid_clear, None);
+        let _ = storage.set_provider_sync_status(&pid_clear, None, None);
+        Ok(bump_provider_auth_epoch(&pid_clear))
+    })
+    .await
+    .unwrap_or_else(|_| bump_provider_auth_epoch(&pid));
+
+    if pid == "antigravity" || pid == "claude_code" {
+        match collect_provider_balance_force(&state.storage, &pid, state.credentials.as_ref()).await
+        {
+            Ok(outcome) => {
+                if current_provider_auth_epoch(&pid) == login_epoch {
+                    let _ = state.storage.set_provider_sync_status(
+                        &pid,
+                        Some(outcome.snapshot.fetched_at_ms),
+                        None,
+                    );
+                    state.sync_client.notify_local_change();
+                }
+            }
+            Err(err) => {
+                tracing::debug!("Post-login {pid} balance refresh warning: {err}");
+            }
+        }
+    } else if pid == "codex" {
+        let coord = state.coordinator.clone();
+        if let Ok(report) = run_blocking(move || coord.scan_now().map_err(IpcError::from)).await
+        {
+            if report.events_inserted > 0 || report.rate_limits_updated > 0 {
+                state.sync_client.notify_local_change();
+            }
         }
     }
-    let _ = app.emit("usage-updated", "antigravity_login_succeeded");
+
+    let _ = app.emit("usage-updated", format!("{pid}_login_succeeded"));
 }
 
 #[tauri::command]
@@ -1733,5 +1949,25 @@ mod tests {
         assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
         assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn terminal_login_path_validation_and_quoting_block_shell_metachars() {
+        assert!(validate_cli_binary_path("C:\\Program Files\\codex\\codex.exe").is_ok());
+        assert!(validate_cli_binary_path("").is_err());
+        assert!(validate_cli_binary_path("codex\nwhoami").is_err());
+
+        assert!(validate_windows_cmd_shim_path("C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd").is_ok());
+        assert!(validate_windows_cmd_shim_path("C:\\tmp\\evil&whoami.cmd").is_err());
+        assert!(validate_windows_cmd_shim_path("C:\\tmp\\evil|calc.cmd").is_err());
+
+        assert_eq!(
+            format_macos_terminal_command("/opt/homebrew/bin/codex", &["login"]),
+            "'/opt/homebrew/bin/codex' 'login'"
+        );
+        assert_eq!(
+            format_macos_terminal_command("/Applications/O'Reilly/codex", &["login"]),
+            "'/Applications/O'\\''Reilly/codex' 'login'"
+        );
     }
 }

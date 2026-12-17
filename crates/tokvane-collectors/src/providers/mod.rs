@@ -1,6 +1,6 @@
 pub mod antigravity;
-pub mod antigravity_login;
 pub mod claude_cli;
+pub mod cli_login;
 pub mod claude_code;
 pub mod codex;
 pub mod compatible_common;
@@ -14,6 +14,7 @@ pub mod workbuddy;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
@@ -331,6 +332,127 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub(crate) fn provider_probe_dir(subdir: &str) -> crate::error::CollectorResult<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("TokenVane"))
+        .or_else(|| user_home_dir().map(|h| h.join(".tokenvane")))
+        .ok_or_else(|| {
+            crate::error::CollectorError::Compliance("无法定位 TokenVane 本地数据目录".to_string())
+        })?;
+    let dir = base.join(subdir);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        crate::error::CollectorError::Compliance(format!("创建 {subdir} 探测目录失败: {e}"))
+    })?;
+    Ok(dir)
+}
+
+fn parse_semver_key(version_name: &str) -> (Vec<u64>, String) {
+    let core = version_name.split(['-', '+']).next().unwrap_or(version_name);
+    let nums: Vec<u64> = core
+        .split('.')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect();
+    (nums, version_name.to_string())
+}
+
+/// Lowest-priority fallback for official CLI binaries managed by Lody under
+/// `~/.lody/agent-binaries/<agent_dir>/<version>/<platform>[/bin]/<bin_name>`.
+pub(crate) fn resolve_lody_managed_binary(
+    home: &Path,
+    agent_dir: &str,
+    bin_names: &[&str],
+) -> Option<PathBuf> {
+    let root = home.join(".lody").join("agent-binaries").join(agent_dir);
+    let entries = std::fs::read_dir(&root).ok()?;
+    let mut version_dirs: Vec<(Vec<u64>, String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let (nums, key) = parse_semver_key(&name);
+            Some((nums, key, path))
+        })
+        .collect();
+
+    // Prefer highest semantic version first.
+    version_dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    for (_, _, version_dir) in version_dirs {
+        for bin_name in bin_names {
+            let direct = version_dir.join(bin_name);
+            if direct.is_file() {
+                return Some(direct);
+            }
+        }
+        let Ok(platform_entries) = std::fs::read_dir(&version_dir) else {
+            continue;
+        };
+        let mut platform_dirs: Vec<PathBuf> = platform_entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        platform_dirs.sort();
+        for platform_dir in platform_dirs {
+            for bin_name in bin_names {
+                let candidate = platform_dir.join(bin_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+                let nested = platform_dir.join("bin").join(bin_name);
+                if nested.is_file() {
+                    return Some(nested);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(n) = chars.next() {
+                        if n == '\x07' {
+                            break;
+                        }
+                        if n == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub(crate) fn get_i64(obj: &Value, keys: &[&str]) -> i64 {
     for k in keys {
         if let Some(v) = obj.get(*k) {
@@ -351,6 +473,34 @@ pub(crate) fn compute_tps(output_tokens: i64, duration_ms: Option<i64>) -> Optio
 
 pub(crate) fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
+}
+
+fn provider_auth_epochs() -> &'static Mutex<HashMap<String, u64>> {
+    static EPOCHS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    EPOCHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Return the current monotonic auth-mutation epoch for `provider_id`.
+pub fn current_provider_auth_epoch(provider_id: &str) -> u64 {
+    let key = provider_id.trim().to_ascii_lowercase();
+    provider_auth_epochs()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&key).copied())
+        .unwrap_or(0)
+}
+
+/// Advance and return the auth-mutation epoch for `provider_id` when credentials or login state change.
+pub fn bump_provider_auth_epoch(provider_id: &str) -> u64 {
+    let key = provider_id.trim().to_ascii_lowercase();
+    match provider_auth_epochs().lock() {
+        Ok(mut g) => {
+            let next = g.get(&key).copied().unwrap_or(0).saturating_add(1);
+            g.insert(key, next);
+            next
+        }
+        Err(_) => 0,
+    }
 }
 
 /// Detect transient transport, DNS, TLS, proxy, timeout, or upstream 5xx/429 errors so URL

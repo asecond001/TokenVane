@@ -361,8 +361,80 @@ where
     .await
 }
 
-/// Classify whether an official CLI error message represents a genuine authentication/login
-/// failure that should pause automated background probes until the user signs in or manually syncs.
+fn safe_http_error_summary(status: u16) -> &'static str {
+    match status {
+        401 => "authentication failed",
+        403 => "forbidden",
+        404 => "not found",
+        429 => "rate limit exceeded",
+        500..=599 => "server error",
+        _ => "request rejected",
+    }
+}
+
+fn extract_minimax_status_code(lower: &str) -> Option<i64> {
+    let idx = lower.find("status_code ")?;
+    let rest = lower[idx + "status_code ".len()..].trim_start();
+    let token_end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '-')
+        .unwrap_or(rest.len());
+    let num_str = &rest[..token_end];
+    if num_str.is_empty() || num_str == "-" {
+        return None;
+    }
+    num_str.parse::<i64>().ok()
+}
+
+/// Classify whether an official REST balance/quota error represents an invalid, expired, or
+/// revoked credential (never triggered by missing keys or transient transport/5xx/429 errors).
+pub(crate) fn is_official_api_auth_error(provider_id: &str, msg: &str) -> bool {
+    if crate::providers::is_transient_network_error(msg) {
+        return false;
+    }
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("请先录入") {
+        return false;
+    }
+
+    if provider_id == provider_ids::MINIMAX_CODE {
+        if let Some(code) = extract_minimax_status_code(&lower) {
+            return matches!(code, 1004 | 2049);
+        }
+    }
+
+    lower.contains("http 401")
+        || lower.contains("http 403")
+        || lower.contains("unauthorized")
+        || lower.contains("unauthenticated")
+        || lower.contains("forbidden")
+        || lower.contains("permission denied")
+        || lower.contains("access denied")
+        || lower.contains("invalid_authentication_error")
+        || lower.contains("authentication fail")
+        || lower.contains("authentication required")
+        || lower.contains("auth failed")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+        || lower.contains("incorrect api key")
+        || lower.contains("api key is invalid")
+        || lower.contains("api_key_invalid")
+        || lower.contains("invalid token")
+        || lower.contains("invalid_token")
+        || lower.contains("token expired")
+        || lower.contains("api key expired")
+        || lower.contains("key expired")
+        || lower.contains("expired token")
+        || lower.contains("login fail")
+        || lower.contains("log in again")
+        || lower.contains("cookie is missing")
+        || msg.contains("密钥已失效")
+        || msg.contains("授权已失效")
+        || msg.contains("登录已失效")
+        || msg.contains("待重新授权")
+}
+
+/// Classify whether a CLI or official API error represents an authentication/credential failure
+/// that should pause automated background probes until the user signs in or updates the key.
 pub fn is_cli_auth_pause_error(provider_id: &str, msg: &str) -> bool {
     match provider_id {
         provider_ids::ANTIGRAVITY => {
@@ -371,6 +443,11 @@ pub fn is_cli_auth_pause_error(provider_id: &str, msg: &str) -> bool {
         provider_ids::CLAUDE_CODE => {
             crate::providers::claude_cli::is_claude_auth_error(msg)
         }
+        provider_ids::CODEX => crate::providers::codex::is_codex_auth_error(msg),
+        provider_ids::KIMI_CODE
+        | provider_ids::MINIMAX_CODE
+        | provider_ids::QCODE
+        | provider_ids::DEEPSEEK_HARNESS => is_official_api_auth_error(provider_id, msg),
         _ => false,
     }
 }
@@ -391,6 +468,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = CollectorResult<(ProviderBalanceSnapshot, Vec<ObservedRateLimitWindow>)>>,
 {
+    let start_epoch = crate::providers::current_provider_auth_epoch(provider_id);
     if let Some(reason) = storage.get_cli_auth_paused_reason(provider_id)? {
         if is_cli_auth_pause_error(provider_id, &reason) {
             return Err(CollectorError::Compliance(reason));
@@ -415,7 +493,14 @@ where
         }
     }
 
-    match runner().await {
+    let runner_res = runner().await;
+    if crate::providers::current_provider_auth_epoch(provider_id) != start_epoch {
+        return Err(CollectorError::Compliance(
+            "refresh superseded by newer auth state".to_string(),
+        ));
+    }
+
+    match runner_res {
         Ok((snapshot, rate_limits)) => {
             let rate_limits_updated = rate_limits.len();
             storage.replace_provider_source_rate_limits(provider_id, "official_cli", &rate_limits)?;
@@ -469,6 +554,14 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
     }
 
     let default_ep = default_endpoint_label(provider_id, endpoints)?;
+    let start_epoch = crate::providers::current_provider_auth_epoch(provider_id);
+
+    if let Some(reason) = storage.get_cli_auth_paused_reason(provider_id)? {
+        if is_cli_auth_pause_error(provider_id, &reason) {
+            return Err(CollectorError::Compliance(reason));
+        }
+        let _ = storage.set_cli_auth_paused_reason(provider_id, None);
+    }
 
     if !bypass_cooldown {
         if let Some(cached) = storage.get_provider_balance(provider_id)? {
@@ -490,11 +583,17 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
     let api_key = credentials
         .get_api_key(provider_id)?
         .ok_or_else(|| CollectorError::Credential(format!("请先录入 {provider_id} 官方 API Key")))?;
+    if crate::providers::current_provider_auth_epoch(provider_id) != start_epoch {
+        return Err(CollectorError::Compliance(
+            "refresh superseded by newer auth state".to_string(),
+        ));
+    }
 
     let candidates = candidate_endpoints_for_provider(provider_id, &api_key, endpoints)?;
     let mut selected_endpoint = default_ep;
     let mut response_body: Option<Value> = None;
     let mut last_error: Option<CollectorError> = None;
+    let mut had_transient_error = false;
 
     for (idx, candidate_ep) in candidates.iter().enumerate() {
         let fetched = fetcher.fetch_bearer_get(candidate_ep, &api_key).await;
@@ -506,14 +605,13 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
                     response_body = Some(body);
                     break;
                 }
-                let detail = body
-                    .get("error")
-                    .and_then(|e| e.get("message").or(Some(e)))
-                    .or_else(|| body.get("message"))
-                    .or_else(|| body.get("msg"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("request rejected");
-                let err_msg = format!("{provider_id} 官方接口 ({candidate_ep}) 返回 HTTP {status}: {detail}");
+                if status >= 500 || status == 429 {
+                    had_transient_error = true;
+                }
+                let err_msg = format!(
+                    "{provider_id} 官方接口返回 HTTP {status}: {}",
+                    safe_http_error_summary(status)
+                );
                 last_error = Some(CollectorError::Compliance(err_msg));
                 let retryable_fallback = idx + 1 < candidates.len()
                     && matches!(status, 401 | 403 | 404);
@@ -522,6 +620,7 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
                 }
             }
             Err(net_err) => {
+                had_transient_error = true;
                 last_error = Some(CollectorError::Compliance(net_err));
                 if idx + 1 >= candidates.len() {
                     break;
@@ -530,22 +629,54 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
         }
     }
 
+    if crate::providers::current_provider_auth_epoch(provider_id) != start_epoch {
+        return Err(CollectorError::Compliance(
+            "refresh superseded by newer auth state".to_string(),
+        ));
+    }
+
     let body = match response_body {
         Some(b) => b,
         None => {
-            return Err(last_error.unwrap_or_else(|| {
+            let err = last_error.unwrap_or_else(|| {
                 CollectorError::Compliance(format!("{provider_id} 官方接口请求失败"))
-            }))
+            });
+            let msg = err.to_string();
+            if !had_transient_error && is_cli_auth_pause_error(provider_id, &msg) {
+                let _ = storage.set_cli_auth_paused_reason(provider_id, Some(&msg));
+            }
+            let _ = storage.set_provider_sync_status(provider_id, None, Some(&msg));
+            return Err(err);
         }
     };
 
-    if provider_id == provider_ids::KIMI_CODE && selected_endpoint == endpoints.kimi_coding_url {
-        refresh_kimi_plan_level(storage, fetcher, &selected_endpoint, &api_key, now_ms).await;
+    let kimi_tier_hint = if provider_id == provider_ids::KIMI_CODE
+        && selected_endpoint == endpoints.kimi_coding_url
+    {
+        fetch_kimi_plan_level_hint(fetcher, &selected_endpoint, &api_key, now_ms).await
+    } else {
+        None
+    };
+
+    if crate::providers::current_provider_auth_epoch(provider_id) != start_epoch {
+        return Err(CollectorError::Compliance(
+            "refresh superseded by newer auth state".to_string(),
+        ));
     }
 
     let (snapshot, rate_limits) =
-        parse_official_balance_payload(provider_id, &selected_endpoint, &body, now_ms)
-            .map_err(|e| CollectorError::Compliance(e.to_string()))?;
+        match parse_official_balance_payload(provider_id, &selected_endpoint, &body, now_ms) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let err = CollectorError::Compliance(e.to_string());
+                let msg = err.to_string();
+                if is_cli_auth_pause_error(provider_id, &msg) {
+                    let _ = storage.set_cli_auth_paused_reason(provider_id, Some(&msg));
+                }
+                let _ = storage.set_provider_sync_status(provider_id, None, Some(&msg));
+                return Err(err);
+            }
+        };
 
     storage.upsert_provider_balance(&snapshot)?;
     let rate_limits_updated = rate_limits.len();
@@ -560,6 +691,12 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
     } else if !rate_limits.is_empty() {
         storage.upsert_observed_rate_limits(&rate_limits)?;
     }
+    if let Some(hint) = kimi_tier_hint {
+        // Best effort by design (see doc comment): persisted only after epoch check succeeds.
+        let _ = storage.upsert_observed_rate_limits(&[hint]);
+    }
+    let _ = storage.set_cli_auth_paused_reason(provider_id, None);
+    let _ = storage.set_provider_sync_status(provider_id, Some(now_ms), None);
 
     Ok(BalanceRefreshOutcome {
         snapshot,
@@ -577,34 +714,26 @@ fn kimi_profile_url(usages_url: &str) -> String {
     format!("{base}/me")
 }
 
-/// Read the Kimi Code plan level from the profile endpoint with the user's own key and store it
-/// as a hidden tier hint. Only `user_level_name` / `user_level` are kept; nickname, phone,
-/// avatar and identifiers are dropped here and never persisted or synced. Best effort: any
-/// failure leaves tier detection to the manual tier picker and never fails the usages refresh.
-async fn refresh_kimi_plan_level(
-    storage: &Storage,
+/// Read the Kimi Code plan level from the profile endpoint with the user's own key and return it
+/// as a hidden tier hint without writing storage directly. Only `user_level_name` / `user_level`
+/// are kept; nickname, phone, avatar and identifiers are dropped here and never persisted or
+/// synced. Best effort: any failure leaves tier detection to the manual tier picker.
+async fn fetch_kimi_plan_level_hint(
     fetcher: &dyn AuthHttpFetcher,
     usages_url: &str,
     api_key: &str,
     now_ms: i64,
-) {
-    let Ok((status, raw_body)) = fetcher
+) -> Option<ObservedRateLimitWindow> {
+    let (status, raw_body) = fetcher
         .fetch_bearer_get(&kimi_profile_url(usages_url), api_key)
         .await
-    else {
-        return;
-    };
+        .ok()?;
     if status >= 400 {
-        return;
+        return None;
     }
-    let Ok(body) = serde_json::from_str::<Value>(&raw_body) else {
-        return;
-    };
-    if let Some(level) = parse_kimi_user_level(&body) {
-        let hint = kimi_profile_tier_hint(provider_ids::KIMI_CODE, &level, now_ms);
-        // Best effort by design (see doc comment): a storage hiccup only delays tier detection.
-        let _ = storage.upsert_observed_rate_limits(&[hint]);
-    }
+    let body = serde_json::from_str::<Value>(&raw_body).ok()?;
+    let level = parse_kimi_user_level(&body)?;
+    Some(kimi_profile_tier_hint(provider_ids::KIMI_CODE, &level, now_ms))
 }
 
 fn sum_anthropic_buckets(body: &Value) -> (i64, i64) {

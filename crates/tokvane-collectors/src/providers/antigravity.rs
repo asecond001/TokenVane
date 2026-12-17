@@ -239,70 +239,12 @@ fn resolve_antigravity_plan_hint(transcript_path: &Path) -> Option<String> {
     detect_explicit_tier_from_local_settings()
 }
 
-fn parse_semver_key(version_name: &str) -> (Vec<u64>, String) {
-    let core = version_name.split(['-', '+']).next().unwrap_or(version_name);
-    let nums: Vec<u64> = core
-        .split('.')
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect();
-    (nums, version_name.to_string())
-}
-
-/// Lowest-priority fallback for official `agy` binaries managed by Lody under
-/// `~/.lody/agent-binaries/antigravity/<version>/<platform>/agy(.exe)`.
 fn resolve_lody_managed_agy_binary(home: &Path) -> Option<PathBuf> {
-    let root = home.join(".lody").join("agent-binaries").join("antigravity");
-    let entries = std::fs::read_dir(&root).ok()?;
-    let mut version_dirs: Vec<(Vec<u64>, String, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.is_dir() {
-                return None;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                return None;
-            }
-            let (nums, key) = parse_semver_key(&name);
-            Some((nums, key, path))
-        })
-        .collect();
-
-    // Prefer highest semantic version first.
-    version_dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-
     #[cfg(windows)]
     let bin_names: &[&str] = &["agy.exe", "agy.cmd"];
     #[cfg(not(windows))]
     let bin_names: &[&str] = &["agy"];
-
-    for (_, _, version_dir) in version_dirs {
-        for bin_name in bin_names {
-            let direct = version_dir.join(bin_name);
-            if direct.is_file() {
-                return Some(direct);
-            }
-        }
-        let Ok(platform_entries) = std::fs::read_dir(&version_dir) else {
-            continue;
-        };
-        let mut platform_dirs: Vec<PathBuf> = platform_entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        platform_dirs.sort();
-        for platform_dir in platform_dirs {
-            for bin_name in bin_names {
-                let candidate = platform_dir.join(bin_name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
+    crate::providers::resolve_lody_managed_binary(home, "antigravity", bin_names)
 }
 
 /// Locate the official Antigravity CLI executable (`agy` / `agy.exe`) without triggering GUI wrappers.
@@ -658,14 +600,7 @@ static AGY_BACKOFF: Mutex<AgyProbeBackoff> = Mutex::new(AgyProbeBackoff {
 
 /// Dedicated private working directory for `agy` probes so project-level files cannot affect it.
 pub(crate) fn agy_probe_dir() -> CollectorResult<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(|p| PathBuf::from(p).join("TokenVane"))
-        .or_else(|| user_home_dir().map(|h| h.join(".tokenvane")))
-        .ok_or_else(|| CollectorError::Compliance("无法定位 TokenVane 本地数据目录".to_string()))?;
-    let dir = base.join("agy-probe");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| CollectorError::Compliance(format!("创建 agy CLI 探测目录失败: {e}")))?;
-    Ok(dir)
+    crate::providers::provider_probe_dir("agy-probe")
 }
 
 /// Detect when `agy` stderr prints an interactive OAuth login prompt (e.g. under `SSH_CONNECTION`),
