@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, KeyRound, Loader2, RefreshCw, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import type { CliLoginSessionStatus } from '../types/ipc';
 import { ipc } from '../lib/ipc';
 import { providerDisplayName } from '../lib/format';
 import { API_KEY_FIELD_META, getProviderAuthKind } from '../lib/providerAuth';
+import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 
 export interface ProviderAuthModalProps {
   providerId: string | null;
@@ -28,10 +39,17 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
   const [savingKey, setSavingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [keyVerified, setKeyVerified] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [manualCopyUrlVisible, setManualCopyUrlVisible] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeSessionRef = useRef<{ providerId: string; state: string } | null>(null);
+  const activeSessionIdRef = useRef<string>('');
   const modalOpEpochRef = useRef(0);
   const inFlightPollRef = useRef<Promise<CliLoginSessionStatus | null> | null>(null);
+  const codeInputRef = useRef<HTMLInputElement | null>(null);
+  const manualUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const copiedUrlTimerRef = useRef<number | null>(null);
 
   const invalidateAuthQueries = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
@@ -43,15 +61,25 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     void queryClient.invalidateQueries({ queryKey: ['quota-plans'] });
     void queryClient.invalidateQueries({ queryKey: ['accounts'] });
     void queryClient.invalidateQueries({ queryKey: ['usage'] });
+    void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    void queryClient.invalidateQueries({ queryKey: ['observed-rate-limits'] });
+    void queryClient.invalidateQueries({ queryKey: ['observed_rate_limits'] });
+    void queryClient.invalidateQueries({ queryKey: ['payg-accounts'] });
+    void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    void queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
   }, [queryClient]);
 
   useEffect(() => {
     if (!providerId) {
       activeSessionRef.current = null;
+      activeSessionIdRef.current = '';
       return;
     }
     if (session) {
       activeSessionRef.current = { providerId, state: session.state };
+      activeSessionIdRef.current = session.session_id;
+    } else {
+      activeSessionIdRef.current = '';
     }
   }, [providerId, session]);
 
@@ -88,10 +116,23 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [providerId, authKind, handleClose]);
 
+  useEffect(() => {
+    return () => {
+      if (copiedUrlTimerRef.current !== null) {
+        window.clearTimeout(copiedUrlTimerRef.current);
+      }
+    };
+  }, []);
+
   // Reset modal local state whenever target provider or retry sequence changes
   useEffect(() => {
     const opEpoch = ++modalOpEpochRef.current;
     inFlightPollRef.current = null;
+    activeSessionIdRef.current = '';
+    if (copiedUrlTimerRef.current !== null) {
+      window.clearTimeout(copiedUrlTimerRef.current);
+      copiedUrlTimerRef.current = null;
+    }
     setCodeInput('');
     setShowCodeFallback(false);
     setCliError(null);
@@ -99,6 +140,9 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     setSavingKey(false);
     setKeyError(null);
     setKeyVerified(false);
+    setCopiedUrl(false);
+    setManualCopyUrlVisible(false);
+    setNowMs(Date.now());
 
     if (!providerId || authKind !== 'cli') {
       setSession(null);
@@ -125,7 +169,9 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
       .then((next) => {
         if (cancelled || modalOpEpochRef.current !== opEpoch) return;
         setSession(next);
+        setNowMs(Date.now());
         activeSessionRef.current = { providerId, state: next.state };
+        activeSessionIdRef.current = next.session_id;
         if (next.state === 'failed') {
           setCliError(next.error ?? next.message ?? 'CLI 登录失败');
         } else if (next.state === 'succeeded') {
@@ -200,7 +246,9 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
             ...next,
             message: next.message ?? prev?.message ?? null,
           }));
+          setNowMs(Date.now());
           activeSessionRef.current = { providerId, state: next.state };
+          activeSessionIdRef.current = next.session_id;
           if (next.state === 'failed') {
             setCliError(next.error ?? next.message ?? 'CLI 登录失败');
             return;
@@ -239,11 +287,77 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     };
   }, [providerId, authKind, session?.session_id, session?.state, invalidateAuthQueries]);
 
+  // Countdown tick for CLI sessions with an expiration deadline
+  useEffect(() => {
+    if (
+      authKind !== 'cli' ||
+      (session?.state !== 'awaiting_code' && session?.state !== 'awaiting_browser') ||
+      session?.expires_at_ms === null ||
+      session?.expires_at_ms === undefined
+    ) {
+      return;
+    }
+    const expiresAtMs = session.expires_at_ms;
+    const initialNow = Date.now();
+    setNowMs(initialNow);
+    if (initialNow >= expiresAtMs) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+      if (currentNow >= expiresAtMs) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [authKind, session?.state, session?.expires_at_ms]);
+
+  const showCliCodeInput =
+    authKind === 'cli' &&
+    session?.state !== 'succeeded' &&
+    session?.state !== 'failed' &&
+    (providerId === 'antigravity' ||
+      session?.state === 'awaiting_code' ||
+      session?.state === 'submitting' ||
+      (Boolean(session?.supports_code_input) &&
+        showCodeFallback &&
+        Boolean(session?.session_id)));
+
+  const isCliSessionReady = Boolean(session?.session_id) && session?.state !== 'starting';
+  const isCliAwaiting =
+    session?.state === 'awaiting_code' || session?.state === 'awaiting_browser';
+  const remainingSecs =
+    isCliAwaiting &&
+    session?.expires_at_ms !== null &&
+    session?.expires_at_ms !== undefined
+      ? Math.max(0, Math.ceil((session.expires_at_ms - nowMs) / 1000))
+      : null;
+  const isCliSessionExpired = remainingSecs !== null && remainingSecs <= 0;
+  const showCliUrlActions =
+    authKind === 'cli' && Boolean(session?.auth_url) && isCliAwaiting && !isCliSessionExpired;
+
+  useEffect(() => {
+    if (showCliCodeInput && isCliSessionReady && !cliBusy && !manualCopyUrlVisible) {
+      codeInputRef.current?.focus();
+    }
+  }, [showCliCodeInput, isCliSessionReady, cliBusy, manualCopyUrlVisible]);
+
+  useEffect(() => {
+    if (showCliUrlActions && manualCopyUrlVisible) {
+      manualUrlInputRef.current?.focus();
+      manualUrlInputRef.current?.select();
+    }
+  }, [showCliUrlActions, manualCopyUrlVisible]);
+
   if (!providerId || !authKind) {
     return null;
   }
 
   const label = providerDisplayName(providerId);
+  const canSubmitCliCode =
+    !cliBusy && isCliSessionReady && !isCliSessionExpired && codeInput.trim().length > 0;
+  const isSubmittingCliCode = session?.state === 'submitting';
 
   const handleOpenBrowser = async () => {
     if (!providerId) return;
@@ -257,9 +371,64 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     }
   };
 
+  const handleCopyUrl = async () => {
+    const targetUrl = session?.auth_url;
+    const targetSessionId = session?.session_id ?? '';
+    if (!targetUrl || !isCliAwaiting || isCliSessionExpired) {
+      return;
+    }
+    const copyEpoch = modalOpEpochRef.current;
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setCopiedUrl(false);
+      setManualCopyUrlVisible(true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      if (
+        modalOpEpochRef.current !== copyEpoch ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
+        return;
+      }
+      setManualCopyUrlVisible(false);
+      setCopiedUrl(true);
+      if (copiedUrlTimerRef.current !== null) {
+        window.clearTimeout(copiedUrlTimerRef.current);
+      }
+      copiedUrlTimerRef.current = window.setTimeout(() => {
+        copiedUrlTimerRef.current = null;
+        if (
+          modalOpEpochRef.current === copyEpoch &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          setCopiedUrl(false);
+        }
+      }, 1800);
+    } catch {
+      if (
+        modalOpEpochRef.current !== copyEpoch ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
+        return;
+      }
+      setCopiedUrl(false);
+      setManualCopyUrlVisible(true);
+    }
+  };
+
   const handleSubmitCode = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!providerId || !session?.session_id || !codeInput.trim() || cliBusy) return;
+    if (
+      !providerId ||
+      !session?.session_id ||
+      session.state === 'starting' ||
+      isCliSessionExpired ||
+      !codeInput.trim() ||
+      cliBusy
+    ) {
+      return;
+    }
 
     const prevState = session.state;
     const pendingPoll = inFlightPollRef.current;
@@ -335,24 +504,18 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
     }
   };
 
-  const showCliCodeInput =
-    authKind === 'cli' &&
-    session?.state !== 'succeeded' &&
-    session?.state !== 'failed' &&
-    (session?.state === 'awaiting_code' ||
-      session?.state === 'submitting' ||
-      (providerId === 'claude_code' && showCodeFallback && Boolean(session?.session_id)));
-
   const fieldMeta = API_KEY_FIELD_META[providerId] ?? {
     label: `${label} API Key`,
     placeholder: '粘贴官方 API Key',
   };
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.56)' }}
-      onClick={handleClose}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose();
+      }}
     >
       <div
         role="dialog"
@@ -364,16 +527,13 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
           border: '1px solid var(--border-subtle)',
           color: 'var(--text-primary)',
         }}
-        onClick={(e) => e.stopPropagation()}
       >
         <div
           className="flex items-center justify-between px-4 py-3"
           style={{ borderBottom: '1px solid var(--border-hairline)' }}
         >
           <div className="flex items-center gap-2">
-            {authKind === 'api_key' && (
-              <KeyRound className="w-4 h-4" style={{ color: 'var(--accent-blue)' }} />
-            )}
+            <KeyRound className="w-4 h-4" style={{ color: 'var(--accent-primary)' }} />
             <h2 id="provider-auth-modal-title" className="text-[13.5px] font-semibold">
               {authKind === 'api_key' ? `${label} 密钥更新` : `${label} 登录`}
             </h2>
@@ -382,7 +542,7 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
             type="button"
             aria-label="关闭窗口"
             onClick={handleClose}
-            className="p-1 rounded transition-colors cursor-pointer"
+            className="btn-interactive p-1 rounded transition-colors cursor-pointer"
             style={{ color: 'var(--text-muted)' }}
           >
             <X className="w-4 h-4" />
@@ -408,7 +568,7 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                   ) : session?.state !== 'failed' && !cliError ? (
                     <Loader2
                       className="w-4 h-4 shrink-0 animate-spin"
-                      style={{ color: 'var(--accent-blue)' }}
+                      style={{ color: 'var(--accent-primary)' }}
                     />
                   ) : null}
                   <span className="font-medium">
@@ -416,48 +576,111 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                       ? `${label} 登录成功`
                       : session?.message ?? `等待 ${label} 完成授权`}
                   </span>
+                  {providerId === 'antigravity' &&
+                    session?.state === 'awaiting_code' &&
+                    remainingSecs !== null && (
+                      <span
+                        className="tabular-nums text-[11.5px] font-medium shrink-0 ml-auto"
+                        style={{
+                          color:
+                            remainingSecs <= 10 ? 'var(--accent-rose)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {remainingSecs > 0 ? `剩余 ${remainingSecs}s` : '会话已到期'}
+                      </span>
+                    )}
                 </div>
 
-                {session?.auth_url && session.state !== 'succeeded' && (
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenBrowser()}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-hover)',
-                        border: '1px solid var(--border-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      打开浏览器授权页
-                    </button>
+                {showCliUrlActions && session?.auth_url && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenBrowser()}
+                        className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-hover)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        打开浏览器授权页
+                      </button>
 
-                    {providerId === 'claude_code' &&
-                      session.supports_code_input &&
-                      session.state === 'awaiting_browser' &&
-                      !showCodeFallback && (
-                        <button
-                          type="button"
-                          onClick={() => setShowCodeFallback(true)}
-                          className="px-2 py-1 rounded text-[11.5px] cursor-pointer"
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyUrl()}
+                        className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-hover)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {copiedUrl ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedUrl ? '已复制' : '复制链接'}</span>
+                      </button>
+
+                      {Boolean(session.supports_code_input) &&
+                        session.state === 'awaiting_browser' &&
+                        !showCliCodeInput && (
+                          <button
+                            type="button"
+                            onClick={() => setShowCodeFallback(true)}
+                            className="btn-interactive px-2 py-1 rounded text-[11.5px] cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-hover)',
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            粘贴授权码
+                          </button>
+                        )}
+                    </div>
+
+                    {manualCopyUrlVisible && (
+                      <div className="w-full space-y-1 pt-1">
+                        <div
+                          className="text-[11.5px] font-medium"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          粘贴授权码
-                        </button>
-                      )}
+                          请手动复制授权链接
+                        </div>
+                        <input
+                          ref={manualUrlInputRef}
+                          type="text"
+                          readOnly
+                          aria-label="授权链接"
+                          value={session.auth_url}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onClick={(e) => e.currentTarget.select()}
+                          className="select-text w-full px-2.5 py-1.5 rounded text-[11.5px] outline-none tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--bg-input)',
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
               {cliError && (
                 <div
+                  role="alert"
                   className="px-3 py-2 rounded-md text-[12px]"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-red) 10%, transparent)',
-                    border: '1px solid color-mix(in srgb, var(--accent-red) 35%, transparent)',
-                    color: 'var(--accent-red)',
+                    backgroundColor: 'var(--status-danger-soft)',
+                    border: '1px solid var(--accent-rose)',
+                    color: 'var(--accent-rose)',
                   }}
                 >
                   {cliError}
@@ -470,15 +693,17 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     授权码
                   </label>
                   <input
+                    ref={codeInputRef}
                     id="cli-auth-code-input"
                     type="text"
                     value={codeInput}
                     onChange={(e) => setCodeInput(e.target.value)}
                     placeholder="粘贴浏览器返回的授权码或回调链接"
                     autoFocus
-                    className="w-full px-3 py-2 rounded-md text-[12.5px] outline-none"
+                    disabled={isSubmittingCliCode}
+                    className="select-text w-full px-3 py-2 rounded-md text-[12.5px] outline-none tabular-nums"
                     style={{
-                      backgroundColor: 'var(--bg-elevated)',
+                      backgroundColor: 'var(--bg-input)',
                       border: '1px solid var(--border-subtle)',
                       color: 'var(--text-primary)',
                     }}
@@ -487,9 +712,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     <button
                       type="button"
                       onClick={handleClose}
-                      className="px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
+                      className="btn-interactive px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-hover)',
+                        border: '1px solid var(--border-subtle)',
                         color: 'var(--text-secondary)',
                       }}
                     >
@@ -497,14 +723,19 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     </button>
                     <button
                       type="submit"
-                      disabled={cliBusy || !codeInput.trim()}
-                      className="px-3 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50 cursor-pointer"
+                      disabled={!canSubmitCliCode}
+                      className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50 cursor-pointer"
                       style={{
-                        backgroundColor: 'var(--accent-blue)',
-                        color: '#ffffff',
+                        backgroundColor: 'var(--accent-primary)',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
-                      {cliBusy ? '验证中…' : '提交授权码'}
+                      {isSubmittingCliCode ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isSubmittingCliCode ? '验证中…' : '提交授权码'}</span>
                     </button>
                   </div>
                 </form>
@@ -517,9 +748,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                       <button
                         type="button"
                         onClick={handleClose}
-                        className="px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
+                        className="btn-interactive px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
                         style={{
                           backgroundColor: 'var(--bg-hover)',
+                          border: '1px solid var(--border-subtle)',
                           color: 'var(--text-secondary)',
                         }}
                       >
@@ -528,10 +760,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                       <button
                         type="button"
                         onClick={() => setAttemptSeq((n) => n + 1)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
+                        className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
                         style={{
-                          backgroundColor: 'var(--accent-blue)',
-                          color: '#ffffff',
+                          backgroundColor: 'var(--accent-primary)',
+                          color: 'var(--accent-primary-fg)',
                         }}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -542,10 +774,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     <button
                       type="button"
                       onClick={handleClose}
-                      className="px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
+                      className="btn-primary px-3.5 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
                       style={{
-                        backgroundColor: 'var(--accent-emerald)',
-                        color: '#ffffff',
+                        backgroundColor: 'var(--accent-primary)',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
                       完成
@@ -554,9 +786,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     <button
                       type="button"
                       onClick={handleClose}
-                      className="px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
+                      className="btn-interactive px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-hover)',
+                        border: '1px solid var(--border-subtle)',
                         color: 'var(--text-secondary)',
                       }}
                     >
@@ -572,8 +805,8 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                 <div
                   className="flex items-center gap-2 px-3 py-2.5 rounded-md"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
-                    border: '1px solid color-mix(in srgb, var(--accent-emerald) 35%, transparent)',
+                    backgroundColor: 'var(--status-live-soft)',
+                    border: '1px solid var(--accent-emerald)',
                     color: 'var(--accent-emerald)',
                   }}
                 >
@@ -596,9 +829,9 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
                     placeholder={fieldMeta.placeholder}
-                    className="w-full px-3 py-2 rounded-md text-[12.5px] outline-none"
+                    className="select-text w-full px-3 py-2 rounded-md text-[12.5px] outline-none"
                     style={{
-                      backgroundColor: 'var(--bg-elevated)',
+                      backgroundColor: 'var(--bg-input)',
                       border: '1px solid var(--border-subtle)',
                       color: 'var(--text-primary)',
                     }}
@@ -608,11 +841,12 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
 
               {keyError && (
                 <div
+                  role="alert"
                   className="px-3 py-2 rounded-md text-[12px]"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-red) 10%, transparent)',
-                    border: '1px solid color-mix(in srgb, var(--accent-red) 35%, transparent)',
-                    color: 'var(--accent-red)',
+                    backgroundColor: 'var(--status-danger-soft)',
+                    border: '1px solid var(--accent-rose)',
+                    color: 'var(--accent-rose)',
                   }}
                 >
                   {keyError}
@@ -624,10 +858,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                   <button
                     type="button"
                     onClick={handleClose}
-                    className="px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
+                    className="btn-primary px-3.5 py-1.5 rounded-md text-[12px] font-medium cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--accent-emerald)',
-                      color: '#ffffff',
+                      backgroundColor: 'var(--accent-primary)',
+                      color: 'var(--accent-primary-fg)',
                     }}
                   >
                     完成
@@ -637,9 +871,10 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     <button
                       type="button"
                       onClick={handleClose}
-                      className="px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
+                      className="btn-interactive px-3 py-1.5 rounded-md text-[12px] cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-hover)',
+                        border: '1px solid var(--border-subtle)',
                         color: 'var(--text-secondary)',
                       }}
                     >
@@ -648,13 +883,18 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
                     <button
                       type="submit"
                       disabled={savingKey || !apiKeyInput.trim()}
-                      className="px-3 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50 cursor-pointer"
+                      className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50 cursor-pointer"
                       style={{
-                        backgroundColor: 'var(--accent-blue)',
-                        color: '#ffffff',
+                        backgroundColor: 'var(--accent-primary)',
+                        color: 'var(--accent-primary-fg)',
                       }}
                     >
-                      {savingKey ? '验证中…' : '验证并保存'}
+                      {savingKey ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>{savingKey ? '验证中…' : '验证并保存'}</span>
                     </button>
                   </>
                 )}
@@ -665,4 +905,9 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') {
+    return modalNode;
+  }
+  return createPortal(modalNode, document.body);
 }

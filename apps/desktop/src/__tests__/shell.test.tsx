@@ -8,6 +8,7 @@ import { getChartTheme } from '../lib/chartTheme';
 import { TOKEN_TYPE_COLORS, providerAccentColor } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import { DEFAULT_THEME_ACCENT_HEX, THEME_ACCENT_STORAGE_KEY } from '../lib/themeAccent';
+import indexCssRaw from '../styles/index.css?raw';
 import { ModelsPricingPage } from '../pages/ModelsPricingPage';
 import { MonthlyPage, computeHeatmapIntensityLevels } from '../pages/MonthlyPage';
 import { OverviewPage } from '../pages/OverviewPage';
@@ -1205,5 +1206,375 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     await waitFor(() => {
       expect(screen.queryByText('Claude Code CLI 登录已失效')).not.toBeInTheDocument();
     });
+  });
+
+  it('always renders Antigravity auth code confirm button with defined theme tokens across all modal states', async () => {
+    const parseCssCustomProperties = (block: string): Record<string, string> => {
+      const vars: Record<string, string> = {};
+      for (const match of block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g)) {
+        vars[match[1]] = match[2].trim();
+      }
+      return vars;
+    };
+    const rootBlockMatch = indexCssRaw.match(/^:root\s*\{([\s\S]*?)^\}/m);
+    const lightBlockMatch = indexCssRaw.match(
+      /^:root\[data-theme="light"\],\s*\r?\n\[data-theme="light"\]\s*\{([\s\S]*?)^\}/m
+    );
+    const rootCssVars = parseCssCustomProperties(rootBlockMatch?.[1] ?? '');
+    const lightCssVars = parseCssCustomProperties(lightBlockMatch?.[1] ?? '');
+    expect(Object.keys(rootCssVars).length).toBeGreaterThan(0);
+    expect(Object.keys(lightCssVars).length).toBeGreaterThan(0);
+
+    const serializeCssVars = (vars: Record<string, string>) =>
+      Object.entries(vars)
+        .map(([k, v]) => `${k}: ${v};`)
+        .join(' ');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `:root { ${serializeCssVars(rootCssVars)} } :root[data-theme="light"] { ${serializeCssVars(lightCssVars)} }`;
+    document.head.appendChild(styleEl);
+
+    const prevThemeAttr = document.documentElement.dataset.theme;
+    const prevInlineStyleAttr = document.documentElement.getAttribute('style');
+
+    const assertThemeComputedTokens = (theme: 'dark' | 'light') => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.removeAttribute('style');
+      const computed = getComputedStyle(document.documentElement);
+      const accentPrimary = computed.getPropertyValue('--accent-primary').trim();
+      const accentPrimaryFg = computed.getPropertyValue('--accent-primary-fg').trim();
+      const bgSurface = computed.getPropertyValue('--bg-surface').trim();
+      expect(accentPrimary).not.toBe('');
+      expect(accentPrimaryFg).not.toBe('');
+      expect(bgSurface).not.toBe('');
+      expect(accentPrimary).not.toBe(bgSurface);
+      expect(accentPrimary).not.toBe(accentPrimaryFg);
+    };
+
+    const assertDialogCssVariablesDefined = (el: HTMLElement) => {
+      const html = el.outerHTML;
+      expect(html).not.toContain('--accent-blue');
+      expect(html).not.toContain('--accent-red');
+      const referencedVars = Array.from(
+        new Set(Array.from(html.matchAll(/var\((--[a-zA-Z0-9_-]+)\)/g), (m) => m[1]))
+      );
+      expect(referencedVars.length).toBeGreaterThan(0);
+      for (const varName of referencedVars) {
+        expect(rootCssVars[varName]).toBeTruthy();
+      }
+    };
+
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+    vi.spyOn(ipc, 'getBootstrapState').mockResolvedValue(baseBootstrap);
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+    vi.spyOn(ipc, 'cancelProviderCliLogin').mockResolvedValue(undefined);
+
+    type CliStatus = Awaited<ReturnType<typeof ipc.startProviderCliLogin>>;
+    let resolveStart!: (status: CliStatus) => void;
+    let activeSessionStatus: CliStatus | null = null;
+    const startSpy = vi.spyOn(ipc, 'startProviderCliLogin').mockImplementationOnce(
+      () =>
+        new Promise<CliStatus>((resolve) => {
+          resolveStart = (status) => {
+            activeSessionStatus = status;
+            resolve(status);
+          };
+        })
+    );
+    vi.spyOn(ipc, 'pollProviderCliLogin').mockImplementation(async (pid, sid) => {
+      return (
+        activeSessionStatus ?? {
+          provider_id: pid,
+          session_id: sid,
+          state: 'awaiting_code',
+          auth_url: 'https://accounts.google.com/o/oauth2/auth?state=confirm',
+          supports_code_input: true,
+          expires_at_ms: Date.now() + 55_000,
+          message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+          error: null,
+        }
+      );
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      assertThemeComputedTokens('dark');
+      assertThemeComputedTokens('light');
+      if (prevThemeAttr !== undefined) {
+        document.documentElement.dataset.theme = prevThemeAttr;
+      } else {
+        delete document.documentElement.dataset.theme;
+      }
+      if (prevInlineStyleAttr !== null) {
+        document.documentElement.setAttribute('style', prevInlineStyleAttr);
+      }
+
+      renderWithQuery(<App />);
+      await screen.findByText(/今日 API 等效费用/);
+
+      // 1. Open Antigravity modal while startProviderCliLogin is still pending (`starting`)
+      act(() => {
+        useWorkspaceStore.getState().openAuthModal('antigravity');
+      });
+      expect(startSpy).toHaveBeenCalledWith('antigravity');
+
+      const dialog = await screen.findByRole('dialog', { name: 'Antigravity 登录' });
+      const codeInput = within(dialog).getByLabelText('授权码') as HTMLInputElement;
+      const submitBtn = within(dialog).getByRole('button', { name: '提交授权码' }) as HTMLButtonElement;
+      expect(codeInput).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+      expect(submitBtn).toHaveClass('btn-primary');
+      expect(submitBtn.style.backgroundColor).toBe('var(--accent-primary)');
+      expect(submitBtn.style.color).toBe('var(--accent-primary-fg)');
+      assertDialogCssVariablesDefined(dialog);
+
+      // Typing code while `starting` keeps submit button disabled until session_id is ready
+      fireEvent.change(codeInput, { target: { value: '4/0A-pre-pasted' } });
+      expect(submitBtn).toBeDisabled();
+
+      // 2. Resolve start into `awaiting_code` -> confirm button enables, copy link & countdown appear
+      await act(async () => {
+        resolveStart({
+          provider_id: 'antigravity',
+          session_id: 'agy-confirm-1',
+          state: 'awaiting_code',
+          auth_url: 'https://accounts.google.com/o/oauth2/auth?state=confirm',
+          supports_code_input: true,
+          expires_at_ms: now + 58_000,
+          message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+          error: null,
+        });
+        await Promise.resolve();
+      });
+
+      expect(submitBtn).not.toBeDisabled();
+      expect(within(dialog).getByText(/剩余 \d+s/)).toHaveClass('tabular-nums');
+      assertDialogCssVariablesDefined(dialog);
+
+      // Copy URL success
+      fireEvent.click(within(dialog).getByRole('button', { name: '复制链接' }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          'https://accounts.google.com/o/oauth2/auth?state=confirm'
+        );
+      });
+      expect(await within(dialog).findByText('已复制')).toBeInTheDocument();
+
+      // Copy URL failure fallback shows manual selectable input and omits `已复制`
+      writeText.mockRejectedValueOnce(new Error('clipboard blocked'));
+      fireEvent.click(within(dialog).getByRole('button', { name: '已复制' }));
+      expect(await within(dialog).findByText('请手动复制授权链接')).toBeInTheDocument();
+      const manualUrlInput = within(dialog).getByLabelText('授权链接') as HTMLInputElement;
+      expect(manualUrlInput).toHaveValue('https://accounts.google.com/o/oauth2/auth?state=confirm');
+      expect(manualUrlInput).toHaveAttribute('readonly');
+      expect(within(dialog).queryByText('已复制')).not.toBeInTheDocument();
+      assertDialogCssVariablesDefined(dialog);
+
+      // Start an async copy in session 1 and let it resolve after retrying into session 2
+      let resolveDeferredCopy!: () => void;
+      writeText.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveDeferredCopy = resolve;
+          })
+      );
+      fireEvent.click(within(dialog).getByRole('button', { name: '复制链接' }));
+
+      // Clearing code disables submit button again
+      fireEvent.change(codeInput, { target: { value: '   ' } });
+      expect(submitBtn).toBeDisabled();
+
+      // 3. CLI failed state retaining stale auth_url must hide URL actions & show `重试登录`
+      fireEvent.change(codeInput, { target: { value: '4/0A-bad-code' } });
+      vi.spyOn(ipc, 'submitProviderCliLoginCode').mockResolvedValueOnce({
+        provider_id: 'antigravity',
+        session_id: 'agy-confirm-1',
+        state: 'failed',
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?state=confirm',
+        supports_code_input: true,
+        expires_at_ms: null,
+        message: null,
+        error: '授权码无效',
+      });
+      fireEvent.click(submitBtn);
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('授权码无效');
+      expect(
+        within(dialog).queryByRole('button', { name: '打开浏览器授权页' })
+      ).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: '复制链接' })).not.toBeInTheDocument();
+      const retryBtn = within(dialog).getByRole('button', { name: '重试登录' });
+      expect(retryBtn).toHaveClass('btn-primary');
+      expect(retryBtn.style.backgroundColor).toBe('var(--accent-primary)');
+      expect(retryBtn.style.color).toBe('var(--accent-primary-fg)');
+      assertDialogCssVariablesDefined(dialog);
+
+      // 4. Retry into session 2 (`awaiting_code`), resolve session 1's stale copy -> must NOT mark `已复制`
+      const session2Status: CliStatus = {
+        provider_id: 'antigravity',
+        session_id: 'agy-confirm-2',
+        state: 'awaiting_code',
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?state=retry2',
+        supports_code_input: true,
+        expires_at_ms: now + 59_000,
+        message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+        error: null,
+      };
+      startSpy.mockImplementationOnce(async () => {
+        activeSessionStatus = session2Status;
+        return session2Status;
+      });
+      fireEvent.click(retryBtn);
+      await waitFor(() => {
+        expect(within(dialog).getByRole('button', { name: '复制链接' })).toBeInTheDocument();
+      });
+      await act(async () => {
+        resolveDeferredCopy();
+        await Promise.resolve();
+      });
+      expect(within(dialog).queryByText('已复制')).not.toBeInTheDocument();
+
+      // Fail session 2 so we can test an expired `awaiting_code` session (`expires_at_ms <= now`)
+      fireEvent.change(within(dialog).getByLabelText('授权码'), {
+        target: { value: '4/0A-bad-2' },
+      });
+      vi.spyOn(ipc, 'submitProviderCliLoginCode').mockResolvedValueOnce({
+        provider_id: 'antigravity',
+        session_id: 'agy-confirm-2',
+        state: 'failed',
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?state=retry2',
+        supports_code_input: true,
+        expires_at_ms: null,
+        message: null,
+        error: '授权码无效 2',
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '提交授权码' }));
+      const retryBtn2 = await within(dialog).findByRole('button', { name: '重试登录' });
+
+      // 5. Expired `awaiting_code` session disables submit and hides stale URL actions
+      const expiredStatus: CliStatus = {
+        provider_id: 'antigravity',
+        session_id: 'agy-confirm-3',
+        state: 'awaiting_code',
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?state=expired',
+        supports_code_input: true,
+        expires_at_ms: Date.now() - 1_000,
+        message: '已在浏览器打开 Google 登录页，完成授权后请粘贴授权码',
+        error: null,
+      };
+      startSpy.mockImplementationOnce(async () => {
+        activeSessionStatus = expiredStatus;
+        return expiredStatus;
+      });
+      fireEvent.click(retryBtn2);
+      expect(await within(dialog).findByText('会话已到期')).toBeInTheDocument();
+      expect(
+        within(dialog).queryByRole('button', { name: '打开浏览器授权页' })
+      ).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: '复制链接' })).not.toBeInTheDocument();
+      fireEvent.change(within(dialog).getByLabelText('授权码'), {
+        target: { value: '4/0A-after-expiry' },
+      });
+      expect(within(dialog).getByRole('button', { name: '提交授权码' })).toBeDisabled();
+      assertDialogCssVariablesDefined(dialog);
+
+      // Simulate backend reaping expired session -> `failed` -> retry into `succeeded`
+      act(() => {
+        activeSessionStatus = {
+          provider_id: 'antigravity',
+          session_id: 'agy-confirm-3',
+          state: 'failed',
+          auth_url: 'https://accounts.google.com/o/oauth2/auth?state=expired',
+          supports_code_input: true,
+          expires_at_ms: null,
+          message: null,
+          error: '浏览器授权超时，请点击重新发起登录',
+        };
+      });
+      const retryBtn3 = await within(dialog).findByRole(
+        'button',
+        { name: '重试登录' },
+        { timeout: 3000 }
+      );
+
+      // 6. Retry into `succeeded` state -> `完成` button uses defined tokens
+      const succeededStatus: CliStatus = {
+        provider_id: 'antigravity',
+        session_id: 'agy-confirm-4',
+        state: 'succeeded',
+        auth_url: null,
+        supports_code_input: true,
+        expires_at_ms: null,
+        message: 'Antigravity 登录成功',
+        error: null,
+      };
+      startSpy.mockImplementationOnce(async () => {
+        activeSessionStatus = succeededStatus;
+        return succeededStatus;
+      });
+      fireEvent.click(retryBtn3);
+      const doneBtn = await within(dialog).findByRole('button', { name: '完成' });
+      expect(doneBtn).toHaveClass('btn-primary');
+      expect(doneBtn.style.backgroundColor).toBe('var(--accent-primary)');
+      expect(doneBtn.style.color).toBe('var(--accent-primary-fg)');
+      assertDialogCssVariablesDefined(dialog);
+      fireEvent.click(doneBtn);
+
+      // 7. API Key modal (`default`, `error`, `verified`) uses defined tokens everywhere
+      vi.spyOn(ipc, 'setProviderApiKey')
+        .mockRejectedValueOnce(new Error('HTTP 401: invalid key'))
+        .mockResolvedValueOnce(undefined);
+
+      act(() => {
+        useWorkspaceStore.getState().openAuthModal('kimi_code');
+      });
+      const apiDialog = await screen.findByRole('dialog', { name: 'Kimi Code 密钥更新' });
+      const saveKeyBtn = within(apiDialog).getByRole('button', { name: '验证并保存' });
+      expect(saveKeyBtn).toHaveClass('btn-primary');
+      expect(saveKeyBtn.style.backgroundColor).toBe('var(--accent-primary)');
+      expect(saveKeyBtn.style.color).toBe('var(--accent-primary-fg)');
+      assertDialogCssVariablesDefined(apiDialog);
+
+      fireEvent.change(within(apiDialog).getByLabelText('Kimi Code / Moonshot 官方 Key'), {
+        target: { value: 'sk-kimi-bad' },
+      });
+      fireEvent.click(saveKeyBtn);
+      expect(await within(apiDialog).findByRole('alert')).toHaveTextContent('HTTP 401: invalid key');
+      assertDialogCssVariablesDefined(apiDialog);
+
+      fireEvent.change(within(apiDialog).getByLabelText('Kimi Code / Moonshot 官方 Key'), {
+        target: { value: 'sk-kimi-good' },
+      });
+      fireEvent.click(within(apiDialog).getByRole('button', { name: '验证并保存' }));
+      const apiDoneBtn = await within(apiDialog).findByRole('button', { name: '完成' });
+      expect(apiDoneBtn).toHaveClass('btn-primary');
+      expect(apiDoneBtn.style.backgroundColor).toBe('var(--accent-primary)');
+      expect(apiDoneBtn.style.color).toBe('var(--accent-primary-fg)');
+      assertDialogCssVariablesDefined(apiDialog);
+    } finally {
+      styleEl.remove();
+      if (prevThemeAttr !== undefined) {
+        document.documentElement.dataset.theme = prevThemeAttr;
+      } else {
+        delete document.documentElement.dataset.theme;
+      }
+      if (prevInlineStyleAttr !== null) {
+        document.documentElement.setAttribute('style', prevInlineStyleAttr);
+      } else {
+        document.documentElement.removeAttribute('style');
+      }
+      if (prevClipboardDesc) {
+        Object.defineProperty(navigator, 'clipboard', prevClipboardDesc);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 });
