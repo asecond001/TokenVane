@@ -43,12 +43,29 @@ pub use sync_provision::{
 pub use watcher::{CollectorCoordinator, ScanReport};
 
 /// Construct a `reqwest::ClientBuilder` after ensuring the `rustls` ring `CryptoProvider`
-/// is installed as process default (required by `reqwest` 0.13 `rustls-no-provider`).
+/// is installed as process default (required by `reqwest` 0.13 `rustls-no-provider`), and
+/// propagate the OS system proxy with loopback bypass when no explicit proxy env var is set.
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if !cli_process::has_explicit_proxy_env_in(std::env::vars_os()) {
+        if let Some(sys_proxy) = cli_process::resolve_os_system_proxy() {
+            let no_proxy = reqwest::NoProxy::from_string(&sys_proxy.no_proxy);
+            if let Some(http_url) = sys_proxy.http_proxy {
+                if let Ok(proxy) = reqwest::Proxy::http(&http_url) {
+                    builder = builder.proxy(proxy.no_proxy(no_proxy.clone()));
+                }
+            }
+            if let Some(https_url) = sys_proxy.https_proxy {
+                if let Ok(proxy) = reqwest::Proxy::https(&https_url) {
+                    builder = builder.proxy(proxy.no_proxy(no_proxy));
+                }
+            }
+        }
+    }
+    builder
 }
 
 #[cfg(test)]
@@ -57,5 +74,39 @@ mod tests {
     fn http_client_builder_installs_rustls_provider_without_panic() {
         let client = super::http_client_builder().build();
         assert!(client.is_ok(), "reqwest client should build with ring provider");
+    }
+
+    #[tokio::test]
+    async fn loopback_requests_bypass_configured_system_proxy() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+
+        let no_proxy = reqwest::NoProxy::from_string(&super::cli_process::normalize_windows_proxy_override(None));
+        let unreachable_proxy = reqwest::Proxy::http("http://127.0.0.1:1")
+            .expect("valid dummy proxy")
+            .no_proxy(no_proxy);
+        let client = super::http_client_builder()
+            .proxy(unreachable_proxy)
+            .build()
+            .expect("build proxy-aware client");
+
+        let resp = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .expect("loopback request should bypass proxy");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.expect("body"), "ok");
+        let _ = srv.join();
     }
 }

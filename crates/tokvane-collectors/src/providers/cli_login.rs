@@ -504,6 +504,32 @@ mod platform {
             );
         }
 
+        if !map.contains_key("HTTP_PROXY")
+            && !map.contains_key("HTTPS_PROXY")
+            && !map.contains_key("ALL_PROXY")
+        {
+            if let Some(proxy) = crate::cli_process::resolve_os_system_proxy() {
+                if let Some(http_url) = proxy.http_proxy {
+                    map.insert(
+                        "HTTP_PROXY".to_string(),
+                        (OsString::from("HTTP_PROXY"), OsString::from(http_url)),
+                    );
+                }
+                if let Some(https_url) = proxy.https_proxy {
+                    map.insert(
+                        "HTTPS_PROXY".to_string(),
+                        (OsString::from("HTTPS_PROXY"), OsString::from(https_url)),
+                    );
+                }
+                if !map.contains_key("NO_PROXY") {
+                    map.insert(
+                        "NO_PROXY".to_string(),
+                        (OsString::from("NO_PROXY"), OsString::from(proxy.no_proxy)),
+                    );
+                }
+            }
+        }
+
         let mut block = Vec::with_capacity(4096);
         for (_, (k, v)) in map {
             block.extend(k.encode_wide());

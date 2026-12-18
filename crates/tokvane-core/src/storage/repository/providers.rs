@@ -419,6 +419,62 @@ impl Storage {
         })
     }
 
+    /// Returns `true` when this device has locally collected Antigravity usage
+    /// (`usage_events` or `ingestion_cursors`) that is absent of any standalone CLI
+    /// balance dependency, newer than the last `agy` CLI balance fetch, or updated
+    /// within the last 24 hours.
+    pub fn has_active_local_antigravity_usage(&self, now_ms: i64) -> CoreResult<bool> {
+        self.with_read_conn(|conn| {
+            let local_device_id = query_local_device(conn)?.device_id;
+            let latest_event_ms: Option<i64> = conn
+                .query_row(
+                    r#"
+                    SELECT MAX(timestamp_ms)
+                    FROM usage_events
+                    WHERE device_id = ?1 AND LOWER(provider_id) = 'antigravity'
+                    "#,
+                    params![local_device_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let latest_cursor_ms: Option<i64> = conn
+                .query_row(
+                    r#"
+                    SELECT MAX(updated_at_ms)
+                    FROM ingestion_cursors
+                    WHERE LOWER(provider_id) = 'antigravity'
+                    "#,
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let last_cli_balance_ms: Option<i64> = conn
+                .query_row(
+                    r#"
+                    SELECT fetched_at_ms
+                    FROM provider_balances
+                    WHERE LOWER(provider_id) = 'antigravity'
+                    "#,
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let latest_local_activity_ms = match (latest_event_ms, latest_cursor_ms) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            let Some(activity_ms) = latest_local_activity_ms else {
+                return Ok(false);
+            };
+            Ok(last_cli_balance_ms.is_none()
+                || last_cli_balance_ms.is_some_and(|fetched_ms| activity_ms > fetched_ms)
+                || now_ms.saturating_sub(activity_ms) <= DAY_MS)
+        })
+    }
+
     pub fn delete_custom_provider_rule(&self, rule_id: &str) -> CoreResult<()> {
         let trimmed = rule_id.trim();
         if trimmed.is_empty() {

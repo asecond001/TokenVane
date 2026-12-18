@@ -1577,4 +1577,48 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       }
     }
   });
+
+  it('hides Antigravity CLI auth alert when sanitized pause reason is null and strips Compliance prefix from displayed reasons', async () => {
+    const now = Date.now();
+    const baseBootstrap = makeBootstrap();
+
+    vi.spyOn(ipc, 'getBootstrapState').mockResolvedValue({
+      ...baseBootstrap,
+      providers: [
+        {
+          provider_id: 'antigravity',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 5_000,
+          last_error: null,
+          cli_auth_paused_reason: null,
+          updated_at_ms: now,
+        },
+        {
+          provider_id: 'claude_code',
+          enabled: true,
+          collection_mode: 'local_log',
+          custom_log_paths: [],
+          has_credential: false,
+          last_sync_at_ms: now - 60_000,
+          last_error: null,
+          cli_auth_paused_reason:
+            'Compliance or configuration error: Claude Code 待登录，请在应用内重新登录',
+          updated_at_ms: now,
+        },
+      ],
+    });
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(baseBootstrap.preferences);
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary());
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+
+    renderWithQuery(<App />);
+
+    expect(await screen.findByText('Claude Code CLI 登录已失效')).toBeInTheDocument();
+    expect(screen.queryByText('Antigravity CLI 登录已失效')).not.toBeInTheDocument();
+    expect(screen.getByText('Claude Code 待登录，请在应用内重新登录')).toBeInTheDocument();
+    expect(screen.queryByText(/Compliance or configuration error:/i)).not.toBeInTheDocument();
+  });
 });

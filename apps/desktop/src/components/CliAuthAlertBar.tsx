@@ -13,6 +13,11 @@ export interface CliAuthAlertBarProps {
   onRecoverAuth: (providerId: string) => void;
 }
 
+function formatAuthPauseReason(reason: string): string {
+  const stripped = reason.replace(/^Compliance or configuration error:\s*/i, '').trim();
+  return stripped || reason;
+}
+
 export function CliAuthAlertBar({ providers, onRecoverAuth }: CliAuthAlertBarProps) {
   const [dismissedReasons, setDismissedReasons] = useState<Record<string, string>>({});
 
@@ -32,6 +37,7 @@ export function CliAuthAlertBar({ providers, onRecoverAuth }: CliAuthAlertBarPro
     <div className="space-y-1.5 px-6 pt-3">
       {pausedProviders.map((cfg) => {
         const reason = cfg.cli_auth_paused_reason?.trim() ?? '';
+        const displayReason = formatAuthPauseReason(reason);
         const label = providerDisplayName(cfg.provider_id);
         const headline = authPauseHeadline(cfg.provider_id, label);
         const actionLabel = authRecoveryActionLabel(cfg.provider_id);
@@ -56,9 +62,9 @@ export function CliAuthAlertBar({ providers, onRecoverAuth }: CliAuthAlertBarPro
               <span
                 className="truncate text-[11.5px]"
                 style={{ color: 'var(--text-secondary)' }}
-                title={reason}
+                title={displayReason}
               >
-                {reason}
+                {displayReason}
               </span>
             </div>
 

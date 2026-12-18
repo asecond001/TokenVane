@@ -455,7 +455,13 @@ async fn poll_configured_provider_apis(
                 if tokvane_collectors::current_provider_auth_epoch(&cfg.provider_id) == start_epoch
                     && tokvane_collectors::is_cli_auth_pause_error(&cfg.provider_id, &msg)
                 {
-                    let _ = app.emit("usage-updated", "cli_auth_paused");
+                    let suppress_ui_pause = cfg.provider_id == provider_ids::ANTIGRAVITY
+                        && storage
+                            .has_active_local_antigravity_usage(chrono::Utc::now().timestamp_millis())
+                            .unwrap_or(false);
+                    if !suppress_ui_pause {
+                        let _ = app.emit("usage-updated", "cli_auth_paused");
+                    }
                 }
             }
         }
@@ -695,7 +701,15 @@ async fn run_activity_quota_refresher(
                         let msg = err.to_string();
                         tracing::debug!("Activity quota refresh warning for {provider_id}: {msg}");
                         if tokvane_collectors::is_cli_auth_pause_error(&provider_id, &msg) {
-                            let _ = app.emit("usage-updated", "cli_auth_paused");
+                            let suppress_ui_pause = provider_id == provider_ids::ANTIGRAVITY
+                                && storage
+                                    .has_active_local_antigravity_usage(
+                                        chrono::Utc::now().timestamp_millis(),
+                                    )
+                                    .unwrap_or(false);
+                            if !suppress_ui_pause {
+                                let _ = app.emit("usage-updated", "cli_auth_paused");
+                            }
                         }
                     }
                 }

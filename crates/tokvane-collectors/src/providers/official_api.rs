@@ -517,10 +517,28 @@ where
         }
         Err(err) => {
             let msg = err.to_string();
-            if is_cli_auth_pause_error(provider_id, &msg) {
+            let is_auth_pause = is_cli_auth_pause_error(provider_id, &msg);
+            if is_auth_pause {
                 let _ = storage.set_cli_auth_paused_reason(provider_id, Some(&msg));
             }
-            let _ = storage.set_provider_sync_status(provider_id, None, Some(&msg));
+            let suppress_last_error = provider_id == provider_ids::ANTIGRAVITY
+                && is_auth_pause
+                && storage
+                    .has_active_local_antigravity_usage(now_ms)
+                    .unwrap_or(false);
+            if suppress_last_error {
+                let has_auth_last_error = storage
+                    .list_provider_configs()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|c| c.provider_id == provider_id))
+                    .and_then(|c| c.last_error)
+                    .is_some_and(|e| is_cli_auth_pause_error(provider_id, &e));
+                if has_auth_last_error {
+                    let _ = storage.set_provider_sync_status(provider_id, None, None);
+                }
+            } else {
+                let _ = storage.set_provider_sync_status(provider_id, None, Some(&msg));
+            }
             Err(err)
         }
     }

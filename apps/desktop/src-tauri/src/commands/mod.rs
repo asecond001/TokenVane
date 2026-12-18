@@ -235,7 +235,19 @@ pub struct ExportReportResult {
 fn sanitize_provider_configs_auth_pause(
     storage: &Storage,
     configs: Vec<ProviderConfig>,
+    now_ms: i64,
 ) -> Vec<ProviderConfig> {
+    let antigravity_local_active = configs.iter().any(|cfg| {
+        cfg.provider_id == tokvane_core::domain::provider_ids::ANTIGRAVITY
+            && (cfg.cli_auth_paused_reason.is_some()
+                || cfg
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| is_cli_auth_pause_error(&cfg.provider_id, e)))
+    }) && storage
+        .has_active_local_antigravity_usage(now_ms)
+        .unwrap_or(false);
+
     configs
         .into_iter()
         .map(|mut cfg| {
@@ -243,6 +255,22 @@ fn sanitize_provider_configs_auth_pause(
                 if !is_cli_auth_pause_error(&cfg.provider_id, reason) {
                     let _ = storage.set_cli_auth_paused_reason(&cfg.provider_id, None);
                     cfg.cli_auth_paused_reason = None;
+                }
+            }
+            if cfg.provider_id == tokvane_core::domain::provider_ids::ANTIGRAVITY
+                && antigravity_local_active
+            {
+                // Keep SQLite `cli_auth_paused_reason` intact so background `agy` polling stays
+                // paused, while hiding the stale banner and clearing CLI-auth `last_error` when
+                // local Antigravity usage collection is actively succeeding.
+                cfg.cli_auth_paused_reason = None;
+                if cfg
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| is_cli_auth_pause_error(&cfg.provider_id, e))
+                {
+                    let _ = storage.set_provider_sync_status(&cfg.provider_id, None, None);
+                    cfg.last_error = None;
                 }
             }
             cfg
@@ -254,8 +282,9 @@ fn sanitize_provider_configs_auth_pause(
 pub async fn get_bootstrap_state(
     state: State<'_, AppState>,
 ) -> Result<BootstrapState, IpcError> {
-    let (device, preferences, providers) = run_storage(&state, |s| {
-        let configs = sanitize_provider_configs_auth_pause(s, s.list_provider_configs()?);
+    let now_ms = Utc::now().timestamp_millis();
+    let (device, preferences, providers) = run_storage(&state, move |s| {
+        let configs = sanitize_provider_configs_auth_pause(s, s.list_provider_configs()?, now_ms);
         Ok((s.local_device()?, s.get_preferences()?, configs))
     })
     .await?;
@@ -449,10 +478,12 @@ pub async fn get_tray_summary(
 pub async fn get_provider_configs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderConfig>, IpcError> {
-    run_storage(&state, |s| {
+    let now_ms = Utc::now().timestamp_millis();
+    run_storage(&state, move |s| {
         Ok(sanitize_provider_configs_auth_pause(
             s,
             s.list_provider_configs()?,
+            now_ms,
         ))
     })
     .await
@@ -1968,6 +1999,144 @@ mod tests {
         assert_eq!(
             format_macos_terminal_command("/Applications/O'Reilly/codex", &["login"]),
             "'/Applications/O'\\''Reilly/codex' 'login'"
+        );
+    }
+
+    #[test]
+    fn sanitize_provider_configs_hides_antigravity_cli_auth_pause_while_local_usage_is_active_and_keeps_db_gate() {
+        use tokvane_core::domain::{compute_event_id, provider_ids, NormalizedUsageEvent, ProviderBalanceSnapshot};
+        const DAY_MS: i64 = 86_400_000;
+
+        let now_ms = 1_797_600_000_000i64;
+        let auth_msg = "Compliance or configuration error: Antigravity CLI 登录已失效，请在应用内重新登录并完成授权";
+        let claude_auth_msg = "Claude Code 待登录";
+        let kimi_auth_msg = "kimi_code 官方接口返回 HTTP 401: invalid_authentication_error";
+
+        let make_event = |provider_id: &str, device_id: &str, ts_ms: i64| NormalizedUsageEvent {
+            event_id: compute_event_id(provider_id, "sess-1", &ts_ms.to_string(), ts_ms),
+            device_id: device_id.to_string(),
+            provider_id: provider_id.to_string(),
+            session_id: "sess-1".to_string(),
+            project_label: "proj".to_string(),
+            model_id: if provider_id == provider_ids::ANTIGRAVITY {
+                "gemini-4-carbon".to_string()
+            } else {
+                "claude-sonnet-4-5".to_string()
+            },
+            timestamp_ms: ts_ms,
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            observable_only: false,
+            duration_ms: Some(1_000),
+            ttft_ms: None,
+            output_tps: Some(200.0),
+            estimated_cost_micro_usd: 0,
+            cache_saved_micro_usd: 0,
+        };
+
+        // 1. Active local Antigravity usage hides UI pause & clears CLI-auth last_error while keeping DB gate.
+        let storage = Storage::open_in_memory().expect("in-memory db");
+        let dev = storage.local_device().expect("local device");
+        storage
+            .set_cli_auth_paused_reason(provider_ids::ANTIGRAVITY, Some(auth_msg))
+            .expect("seed agy pause");
+        storage
+            .set_provider_sync_status(provider_ids::ANTIGRAVITY, Some(now_ms - 60_000), Some(auth_msg))
+            .expect("seed agy cli-auth last_error");
+        storage
+            .set_cli_auth_paused_reason(provider_ids::CLAUDE_CODE, Some(claude_auth_msg))
+            .expect("seed claude pause");
+        storage
+            .set_cli_auth_paused_reason(provider_ids::KIMI_CODE, Some(kimi_auth_msg))
+            .expect("seed kimi pause");
+        storage
+            .ingest_events_with_cursor(
+                &[
+                    make_event(provider_ids::ANTIGRAVITY, &dev.device_id, now_ms - 30_000),
+                    make_event(provider_ids::CLAUDE_CODE, &dev.device_id, now_ms - 30_000),
+                ],
+                None,
+                &[],
+            )
+            .expect("ingest local events");
+
+        let sanitized =
+            sanitize_provider_configs_auth_pause(&storage, storage.list_provider_configs().expect("list"), now_ms);
+        let ag_cfg = sanitized
+            .iter()
+            .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+            .expect("ag cfg");
+        assert_eq!(ag_cfg.cli_auth_paused_reason, None);
+        assert_eq!(ag_cfg.last_error, None);
+        // SQLite pause flag remains intact so background polling stays paused.
+        assert_eq!(
+            storage
+                .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+                .expect("read db pause")
+                .as_deref(),
+            Some(auth_msg)
+        );
+        // Other providers remain unaffected even when local events exist.
+        assert_eq!(
+            sanitized
+                .iter()
+                .find(|c| c.provider_id == provider_ids::CLAUDE_CODE)
+                .and_then(|c| c.cli_auth_paused_reason.as_deref()),
+            Some(claude_auth_msg)
+        );
+        assert_eq!(
+            sanitized
+                .iter()
+                .find(|c| c.provider_id == provider_ids::KIMI_CODE)
+                .and_then(|c| c.cli_auth_paused_reason.as_deref()),
+            Some(kimi_auth_msg)
+        );
+
+        // 2. Non-CLI-auth last_error (e.g. local parse error) is NOT cleared.
+        let parse_err = "[antigravity] transcript.jsonl: invalid UTF-8";
+        storage
+            .set_provider_sync_status(provider_ids::ANTIGRAVITY, None, Some(parse_err))
+            .expect("seed non-auth error");
+        let sanitized_parse =
+            sanitize_provider_configs_auth_pause(&storage, storage.list_provider_configs().expect("list"), now_ms);
+        let ag_parse = sanitized_parse
+            .iter()
+            .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+            .expect("ag cfg");
+        assert_eq!(ag_parse.cli_auth_paused_reason, None);
+        assert_eq!(ag_parse.last_error.as_deref(), Some(parse_err));
+
+        // 3. When no active local Antigravity usage exists (only stale >24h balance), pause stays visible.
+        let stale_storage = Storage::open_in_memory().expect("stale db");
+        stale_storage
+            .upsert_provider_balance(&ProviderBalanceSnapshot {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                currency: "QUOTA".to_string(),
+                total_balance_micro: None,
+                granted_balance_micro: None,
+                topped_up_balance_micro: None,
+                daily_quota_used_micro: None,
+                daily_quota_limit_micro: None,
+                fetched_at_ms: now_ms - 3 * DAY_MS,
+            })
+            .expect("seed stale balance");
+        stale_storage
+            .set_cli_auth_paused_reason(provider_ids::ANTIGRAVITY, Some(auth_msg))
+            .expect("seed stale pause");
+        let sanitized_stale = sanitize_provider_configs_auth_pause(
+            &stale_storage,
+            stale_storage.list_provider_configs().expect("list stale"),
+            now_ms,
+        );
+        assert_eq!(
+            sanitized_stale
+                .iter()
+                .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+                .and_then(|c| c.cli_auth_paused_reason.as_deref()),
+            Some(auth_msg)
         );
     }
 }

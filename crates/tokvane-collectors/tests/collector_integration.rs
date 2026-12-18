@@ -2738,6 +2738,77 @@ async fn antigravity_cli_quota_refresh_persists_pools_and_honors_cooldown() {
     );
 }
 
+#[tokio::test]
+async fn antigravity_cli_auth_failure_suppresses_last_error_when_local_usage_is_active() {
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let dev = storage.local_device().expect("local device");
+    let now_ms = 1_797_600_000_000i64;
+
+    storage
+        .ingest_events_with_cursor(
+            &[tokvane_core::domain::NormalizedUsageEvent {
+                event_id: tokvane_core::domain::compute_event_id(
+                    provider_ids::ANTIGRAVITY,
+                    "sess-local",
+                    "step-1",
+                    now_ms - 10_000,
+                ),
+                device_id: dev.device_id,
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                session_id: "sess-local".to_string(),
+                project_label: "antigravity".to_string(),
+                model_id: "gemini-4-carbon".to_string(),
+                timestamp_ms: now_ms - 10_000,
+                input_tokens: 1_500,
+                output_tokens: 300,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                observable_only: false,
+                duration_ms: Some(1_000),
+                ttft_ms: None,
+                output_tps: Some(300.0),
+                estimated_cost_micro_usd: 0,
+                cache_saved_micro_usd: 0,
+            }],
+            None,
+            &[],
+        )
+        .expect("ingest local antigravity event");
+
+    // Seed a stale CLI-auth last_error to verify it is cleared when CLI refresh fails with auth error.
+    storage
+        .set_provider_sync_status(
+            provider_ids::ANTIGRAVITY,
+            Some(now_ms - 10_000),
+            Some("Antigravity CLI 登录已失效，请在应用内重新登录并完成授权"),
+        )
+        .expect("seed stale auth last_error");
+
+    let err = tokvane_collectors::providers::official_api::refresh_antigravity_cli_quota_with_runner(&storage, now_ms, true, || async {
+        Err(tokvane_collectors::CollectorError::Compliance(
+            "Antigravity CLI 登录已失效，请在应用内重新登录并完成授权".to_string(),
+        ))
+    })
+    .await
+    .expect_err("auth error returned");
+    assert!(err.to_string().contains("登录已失效"));
+
+    // Pause reason is still persisted in SQLite to gate background CLI probing...
+    assert!(storage
+        .get_cli_auth_paused_reason(provider_ids::ANTIGRAVITY)
+        .expect("read pause")
+        .is_some());
+    // ...while last_error is cleared because local Antigravity collection is active.
+    let ag_cfg = storage
+        .list_provider_configs()
+        .expect("list configs")
+        .into_iter()
+        .find(|c| c.provider_id == provider_ids::ANTIGRAVITY)
+        .expect("ag cfg");
+    assert_eq!(ag_cfg.last_error, None);
+}
+
 #[test]
 fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_paths() {
     use std::path::{Path, PathBuf};

@@ -3049,3 +3049,146 @@ fn split_sync_envelope_batches_chunks_deltas_and_tombstones_preserving_snapshots
         vec![(3, 0), (2, 1), (0, 1)]
     );
 }
+
+#[test]
+fn antigravity_active_local_usage_detection_distinguishes_live_local_collection_from_stale_cli_only() {
+    let now_ms = 1_797_600_000_000i64;
+    let make_ag_event = |device_id: &str, suffix: &str, timestamp_ms: i64| NormalizedUsageEvent {
+        event_id: compute_event_id("antigravity", "sess-ag", suffix, timestamp_ms),
+        device_id: device_id.to_string(),
+        provider_id: provider_ids::ANTIGRAVITY.to_string(),
+        session_id: "sess-ag".to_string(),
+        project_label: "antigravity".to_string(),
+        model_id: "gemini-4-carbon".to_string(),
+        timestamp_ms,
+        input_tokens: 1_200,
+        output_tokens: 300,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: Some(1_000),
+        ttft_ms: None,
+        output_tps: Some(300.0),
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+
+    // 1. Empty DB -> false
+    let empty_storage = Storage::open_in_memory().expect("empty db");
+    assert!(!empty_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("empty check"));
+
+    // 2. Only stale provider_balances (no local events/cursors) -> false
+    let stale_storage = Storage::open_in_memory().expect("stale db");
+    let local_dev = stale_storage.local_device().expect("local device");
+    stale_storage
+        .upsert_provider_balance(&ProviderBalanceSnapshot {
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            currency: "QUOTA".to_string(),
+            total_balance_micro: None,
+            granted_balance_micro: None,
+            topped_up_balance_micro: None,
+            daily_quota_used_micro: None,
+            daily_quota_limit_micro: None,
+            fetched_at_ms: now_ms - 3 * DAY_MS,
+        })
+        .expect("seed stale balance");
+    assert!(!stale_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("balance only check"));
+
+    // Stale local event older than both CLI balance and 24h -> still false
+    stale_storage
+        .ingest_events_with_cursor(
+            &[make_ag_event(&local_dev.device_id, "old-1", now_ms - 4 * DAY_MS)],
+            None,
+            &[],
+        )
+        .expect("ingest old event");
+    assert!(!stale_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("stale event older than balance check"));
+
+    // 3. Local usage_events newer than provider_balances (even >24h ago) -> true
+    stale_storage
+        .ingest_events_with_cursor(
+            &[make_ag_event(&local_dev.device_id, "newer-1", now_ms - 2 * DAY_MS)],
+            None,
+            &[],
+        )
+        .expect("ingest newer event");
+    assert!(stale_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("event newer than balance check"));
+
+    // 4. Local usage_events within last 24h even if balance timestamp is slightly newer -> true
+    let recent_storage = Storage::open_in_memory().expect("recent db");
+    let recent_dev = recent_storage.local_device().expect("local device");
+    recent_storage
+        .upsert_provider_balance(&ProviderBalanceSnapshot {
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            currency: "QUOTA".to_string(),
+            total_balance_micro: None,
+            granted_balance_micro: None,
+            topped_up_balance_micro: None,
+            daily_quota_used_micro: None,
+            daily_quota_limit_micro: None,
+            fetched_at_ms: now_ms - 295_000,
+        })
+        .expect("seed slightly newer balance");
+    recent_storage
+        .ingest_events_with_cursor(
+            &[make_ag_event(&recent_dev.device_id, "recent-1", now_ms - 300_000)],
+            None,
+            &[],
+        )
+        .expect("ingest recent event");
+    assert!(recent_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("recent 24h event check"));
+
+    // 5. Remote device usage_events with zero local events and zero local cursors -> false
+    let remote_storage = Storage::open_in_memory().expect("remote db");
+    let local_on_remote = remote_storage.local_device().expect("local device");
+    assert_ne!(local_on_remote.device_id, "remote-mac");
+    remote_storage
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-mac', 'Mac', 'remote', ?1)",
+                params![now_ms],
+            )?;
+            Ok(())
+        })
+        .expect("seed remote device");
+    remote_storage
+        .ingest_events_with_cursor(
+            &[make_ag_event("remote-mac", "remote-1", now_ms - 60_000)],
+            None,
+            &[],
+        )
+        .expect("ingest remote event");
+    assert!(!remote_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("remote-only event check"));
+
+    // 6. Local ingestion cursor newer than stale CLI balance -> true
+    remote_storage
+        .ingest_events_with_cursor(
+            &[],
+            Some(&IngestionCursor {
+                source_path: "C:/Users/tester/.gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript.jsonl".to_string(),
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                file_identity: "id-1".to_string(),
+                byte_offset: 512,
+                last_line_hash: "hash-1".to_string(),
+                updated_at_ms: now_ms - 10_000,
+            }),
+            &[],
+        )
+        .expect("ingest local cursor");
+    assert!(remote_storage
+        .has_active_local_antigravity_usage(now_ms)
+        .expect("local cursor check"));
+}
