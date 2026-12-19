@@ -15,6 +15,8 @@ pub use catalog_sync::{
     sync_catalog_and_rate, sync_catalog_and_rate_with_endpoints, sync_catalog_and_rate_with_fetcher,
     CatalogSyncEndpoints, ReqwestTextFetcher, TextHttpFetcher,
 };
+#[cfg(target_os = "macos")]
+pub use cli_process::hydrate_gui_path;
 pub use cli_process::is_fullscreen_busy;
 pub use credentials::{CredentialManager, MemoryCredentialStore, OsKeyringStore};
 pub use error::{CollectorError, CollectorResult};

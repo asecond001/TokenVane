@@ -34,6 +34,10 @@ pub fn run() {
         )
         .try_init();
 
+    // Before any other thread exists: CLI discovery and probes rely on the user's real PATH.
+    #[cfg(target_os = "macos")]
+    tokvane_collectors::hydrate_gui_path();
+
     let app_state = match AppState::initialize() {
         Ok(s) => s,
         Err(err) => {
@@ -170,10 +174,14 @@ pub fn run() {
                             .unwrap_or(true);
                         if minimize {
                             api.prevent_close();
-                            let _ = window.hide();
+                            tray::hide_main_window(window);
                             let _ = window
                                 .app_handle()
                                 .emit_to("main", tray::MAIN_VISIBILITY_EVENT, false);
+                        } else if cfg!(target_os = "macos") {
+                            // The pre-built floating window would otherwise keep a windowless app
+                            // in the Dock that can no longer reopen its workspace.
+                            window.app_handle().exit(0);
                         }
                     }
                     WindowEvent::Focused(true) => {
@@ -214,10 +222,14 @@ pub fn run() {
         }
     };
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
             state.shutdown_background_services();
         }
+        // Dock icon click or relaunch from Finder while the workspace is hidden.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => tray::show_main_window(app_handle),
+        _ => {}
     });
 }

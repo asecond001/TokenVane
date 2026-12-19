@@ -10,9 +10,9 @@ TokenVane 是一款面向开发者的桌面端与原生 iOS/iPadOS AI Token 用�
 
 ### 核心特性
 
-- **高密度桌面工作台（Windows）**
+- **高密度桌面工作台（Windows / macOS）**
   - 提供概览、趋势分析、统计（含 365 天热力图与账单小票分享）、模型对比（API 标价 / API 实付 / 订阅摊销三口径单价与生成速率拆解）以及用量与订阅配额视图。
-  - 常驻系统托盘，并提供可自定义展示模块与透明度的置顶桌面实时悬浮窗，随时掌握今日花费、活跃会话与订阅窗口余量。
+  - 常驻系统托盘（macOS 为菜单栏），并提供可自定义展示模块与透明度的置顶桌面实时悬浮窗，随时掌握今日花费、活跃会话与订阅窗口余量。
   - 支持跟随系统深浅色主题、自定义背景壁纸、`USD` / `CNY` 实时换算、多设备汇总与单机筛选，以及应用内版本更新提示。
 
 - **主流 AI 编程工具开箱即用**
@@ -31,7 +31,9 @@ TokenVane 是一款面向开发者的桌面端与原生 iOS/iPadOS AI Token 用�
 
 ### 获取与使用
 
-1. 前往 [GitHub Releases](https://github.com/asecond001/TokenVane/releases) 下载 Windows 安装包（`.msi` 或 `.exe`）。安装并启动后，TokenVane 会自动识别本机已安装的受支持 AI 编程工具并开始统计。
+1. 前往 [GitHub Releases](https://github.com/asecond001/TokenVane/releases) 下载安装包，安装并启动后，TokenVane 会自动识别本机已安装的受支持 AI 编程工具并开始统计。
+   - **Windows**：`.msi` 或 `.exe`。
+   - **macOS 13.3 及以上（Apple 芯片与 Intel 通用）**：打开 `.dmg`，将 TokenVane 拖入「应用程序」。当前版本未经 Apple 公证，首次打开会被系统拦截，请前往 **系统设置 -> 隐私与安全性**，点击「仍要打开」。应用更新后，系统可能再次询问是否允许访问钥匙串中的 TokenVane 凭据。
 2. 如需在多台电脑与手机间同步用量，可在桌面端打开 **偏好设置 -> 云端同步**，按引导一键部署个人 Cloudflare Worker，随后在 iOS 端扫码完成配对。
 
 ---
@@ -42,9 +44,9 @@ TokenVane is a desktop and native iOS/iPadOS AI token usage monitor for develope
 
 ### Key Features
 
-- **High-Density Desktop Workspace (Windows)**
+- **High-Density Desktop Workspace (Windows / macOS)**
   - Includes Overview, Trends, Statistics (with a 365-day heatmap and shareable usage receipts), Model Comparison (API list price / effective API cost / amortized subscription unit cost and generation speed breakdown), and Quota & Usage views.
-  - Lives in the system tray alongside an always-on-top translucent floating monitor with customizable modules and opacity for instant visibility into daily spend, active sessions, and quota windows.
+  - Lives in the system tray (menu bar on macOS) alongside an always-on-top translucent floating monitor with customizable modules and opacity for instant visibility into daily spend, active sessions, and quota windows.
   - Supports system light/dark theme sync, custom workspace wallpapers, real-time `USD` / `CNY` conversion, multi-device aggregation and per-device filtering, plus in-app update notifications.
 
 - **Built-in Support for Popular AI Coding Tools**
@@ -63,5 +65,7 @@ TokenVane is a desktop and native iOS/iPadOS AI token usage monitor for develope
 
 ### Download & Get Started
 
-1. Download the Windows installer (`.msi` or `.exe`) from [GitHub Releases](https://github.com/asecond001/TokenVane/releases). Launch TokenVane to automatically detect supported local AI coding tools and start tracking.
+1. Download the installer from [GitHub Releases](https://github.com/asecond001/TokenVane/releases). Launch TokenVane to automatically detect supported local AI coding tools and start tracking.
+   - **Windows**: `.msi` or `.exe`.
+   - **macOS 13.3 or later (universal: Apple Silicon and Intel)**: open the `.dmg` and drag TokenVane into Applications. The app is not notarized by Apple yet, so the first launch is blocked; go to **System Settings -> Privacy & Security** and click "Open Anyway". After an app update, macOS may ask again for access to TokenVane's Keychain items.
 2. To sync usage across your desktops and phone, open **Preferences -> Cloud Sync** in the desktop app to set up your own Cloudflare Worker, then scan the QR code from the iOS app to pair.

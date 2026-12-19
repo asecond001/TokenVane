@@ -16,7 +16,8 @@ use tokvane_core::domain::{provider_ids, CatalogSyncResult, ProviderConfig};
 use tokvane_core::{CoreResult, Storage};
 
 /// Resolve `%LOCALAPPDATA%\TokenVane\tokenvane.db`, copying the legacy
-/// `%LOCALAPPDATA%\TokenTracker\tokentracker.db` (and its backgrounds) on first run.
+/// `%LOCALAPPDATA%\TokenTracker\tokentracker.db` (and its backgrounds) on first run. Other
+/// platforms never shipped the legacy app and use `tokenvane_data_dir()` directly.
 pub fn default_db_path() -> PathBuf {
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
         let base = PathBuf::from(local_app_data);
@@ -45,12 +46,9 @@ pub fn default_db_path() -> PathBuf {
         }
         return target_db;
     }
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        return PathBuf::from(home)
-            .join(".tokenvane")
-            .join("tokenvane.db");
-    }
-    PathBuf::from("tokenvane.db")
+    tokvane_collectors::providers::tokenvane_data_dir()
+        .unwrap_or_default()
+        .join("tokenvane.db")
 }
 
 /// Shared Tauri managed application state.

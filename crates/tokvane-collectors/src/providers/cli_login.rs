@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -9,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use tokvane_core::domain::provider_ids;
 
 use crate::error::{CollectorError, CollectorResult};
-use crate::providers::antigravity::{agy_probe_dir, parse_antigravity_cli_usage_output, resolve_agy_cli_binary};
+use crate::providers::antigravity::{
+    agy_probe_dir, parse_antigravity_cli_usage_output, resolve_agy_cli_binary,
+    AGY_CLI_MISSING_MESSAGE,
+};
 use crate::providers::claude_cli::{claude_probe_dir, resolve_claude_cli_binary};
 use crate::providers::codex::{codex_probe_dir, resolve_codex_cli_binary};
 use crate::providers::now_ms;
@@ -19,6 +23,9 @@ const BROWSER_CALLBACK_TIMEOUT_SECS: u64 = 300;
 const AGY_STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 const BROWSER_STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 const SUBMIT_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pseudo-terminal width: wide enough that CLIs never wrap OAuth URLs.
+#[cfg(unix)]
+const PTY_COLUMNS: u16 = 2048;
 static LOGIN_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_session_id(provider_id: &str) -> String {
@@ -845,59 +852,284 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 mod platform {
     use super::*;
 
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Child, Command, Stdio};
+
+    use crate::cli_process::{
+        has_explicit_proxy_env_in, resolve_os_system_proxy, ChildProcessGuard,
+    };
+
+    /// Unix counterpart of the Windows ConPTY session: the official CLI runs as the leader of its
+    /// own session with a pseudo-terminal as controlling terminal.
     pub struct ConPtySession {
         pub provider_id: String,
         pub session_id: String,
         pub supports_code_input: bool,
         pub auth_url: Option<String>,
         pub expires_at_ms: Option<i64>,
+        child: Mutex<Child>,
+        job_guard: ChildProcessGuard,
+        master: Option<File>,
+        output_buf: Arc<Mutex<String>>,
+        exited: Arc<AtomicBool>,
+        stop_reader: Arc<AtomicBool>,
+        reader_thread: Option<std::thread::JoinHandle<()>>,
+        completed_cleanly: bool,
+    }
+
+    fn pty_error(step: &str) -> CollectorError {
+        CollectorError::Compliance(format!(
+            "创建登录终端失败（{step}）: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+
+    /// Open a PTY pair wide enough that CLIs never wrap OAuth URLs.
+    fn open_pty() -> CollectorResult<(OwnedFd, OwnedFd)> {
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: 40,
+            ws_col: PTY_COLUMNS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: All out-pointers are valid stack locations; name and termios may be null.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if rc != 0 {
+            return Err(pty_error("openpty"));
+        }
+        // SAFETY: `openpty` succeeded, so both descriptors are open and exclusively owned here.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        for fd in [&master, &slave] {
+            // SAFETY: `fd` is open; FD_CLOEXEC keeps it out of unrelated child processes.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+                return Err(pty_error("fcntl"));
+            }
+        }
+        Ok((master, slave))
+    }
+
+    /// Copy PTY output into `buf` until the terminal closes or `stop` is set. Polling with a
+    /// timeout keeps shutdown bounded even if a detached helper still holds the terminal open.
+    fn read_pty(mut master: File, buf: &Mutex<String>, stop: &AtomicBool) {
+        let mut pending: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !stop.load(Ordering::Acquire) {
+            let mut pfd = libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` is one valid `pollfd` and `master` stays open for the call.
+            let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
+            if ready == 0 {
+                continue;
+            }
+            let read = if ready < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                master.read(&mut chunk)
+            };
+            match read {
+                Ok(0) => break,
+                Ok(n) => pending.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                // Linux reports EIO once the last slave descriptor closes.
+                Err(_) => break,
+            }
+            // Keep a multi-byte character split across reads until its remaining bytes arrive.
+            let keep = match std::str::from_utf8(&pending) {
+                Err(e) if e.error_len().is_none() => pending.len() - e.valid_up_to(),
+                _ => 0,
+            };
+            let complete: Vec<u8> = pending.drain(..pending.len() - keep).collect();
+            if let Ok(mut guard) = buf.lock() {
+                guard.push_str(&String::from_utf8_lossy(&complete));
+            }
+        }
     }
 
     impl ConPtySession {
         pub fn spawn(
             provider_id: &str,
-            _supports_code_input: bool,
-            _bin_path: &Path,
-            _cwd: &Path,
-            _args: &[&str],
-            _env_overrides: &[(&str, &str)],
-            _remove_env_keys: &[&str],
+            supports_code_input: bool,
+            bin_path: &Path,
+            cwd: &Path,
+            args: &[&str],
+            env_overrides: &[(&str, &str)],
+            remove_env_keys: &[&str],
         ) -> CollectorResult<Self> {
-            let cmd_hint = match provider_id {
-                provider_ids::CLAUDE_CODE => "claude auth login",
-                provider_ids::CODEX => "codex login",
-                _ => "agy login",
+            let (master, slave) = open_pty()?;
+            let dup_fd = |fd: &OwnedFd| {
+                fd.try_clone()
+                    .map_err(|e| CollectorError::Compliance(format!("创建登录终端失败: {e}")))
             };
-            Err(CollectorError::Compliance(format!(
-                "当前平台请直接在系统终端运行 {cmd_hint} 完成登录"
-            )))
+
+            let mut cmd = Command::new(bin_path);
+            cmd.args(args)
+                .current_dir(cwd)
+                .stdin(Stdio::from(dup_fd(&slave)?))
+                .stdout(Stdio::from(dup_fd(&slave)?))
+                .stderr(Stdio::from(slave))
+                // GUI launches have no TERM; CLIs expect one when attached to a terminal.
+                .env("TERM", "xterm-256color");
+            for key in remove_env_keys {
+                cmd.env_remove(key);
+            }
+            for (key, value) in env_overrides {
+                cmd.env(key, value);
+            }
+            if !has_explicit_proxy_env_in(std::env::vars_os()) {
+                if let Some(proxy) = resolve_os_system_proxy() {
+                    if let Some(http_url) = proxy.http_proxy {
+                        cmd.env("HTTP_PROXY", http_url);
+                    }
+                    if let Some(https_url) = proxy.https_proxy {
+                        cmd.env("HTTPS_PROXY", https_url);
+                    }
+                    if std::env::var_os("NO_PROXY").is_none()
+                        && std::env::var_os("no_proxy").is_none()
+                    {
+                        cmd.env("NO_PROXY", proxy.no_proxy);
+                    }
+                }
+            }
+            // SAFETY: Only async-signal-safe calls run between fork and exec. `setsid` makes the
+            // child a session and process-group leader; stdin is already the PTY slave.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1
+                        || libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+
+            let child = cmd.spawn().map_err(|e| {
+                CollectorError::Compliance(format!("启动 {provider_id} 登录进程失败: {e}"))
+            })?;
+            let job_guard = ChildProcessGuard::attach(&child);
+            // `cmd` still owns the parent's slave descriptors; close them so EOF is observable.
+            drop(cmd);
+
+            let output_buf = Arc::new(Mutex::new(String::new()));
+            let exited = Arc::new(AtomicBool::new(false));
+            let stop_reader = Arc::new(AtomicBool::new(false));
+            let mut session = Self {
+                provider_id: provider_id.to_string(),
+                session_id: next_session_id(provider_id),
+                supports_code_input,
+                auth_url: None,
+                expires_at_ms: None,
+                child: Mutex::new(child),
+                job_guard,
+                master: None,
+                output_buf: Arc::clone(&output_buf),
+                exited: Arc::clone(&exited),
+                stop_reader: Arc::clone(&stop_reader),
+                reader_thread: None,
+                completed_cleanly: false,
+            };
+            let reader = File::from(dup_fd(&master)?);
+            session.master = Some(File::from(master));
+            session.reader_thread = Some(std::thread::spawn(move || {
+                read_pty(reader, &output_buf, &stop_reader);
+                exited.store(true, Ordering::Release);
+            }));
+            Ok(session)
         }
 
         pub fn output_snapshot(&self) -> String {
-            String::new()
+            self.output_buf
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
         }
 
         pub fn poll_exit_code(&self) -> Option<u32> {
-            Some(1)
+            let Ok(mut child) = self.child.lock() else {
+                return Some(1);
+            };
+            match child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(
+                    status
+                        .code()
+                        .or_else(|| status.signal().map(|sig| 128 + sig))
+                        .unwrap_or(1) as u32,
+                ),
+                Err(_) => Some(1),
+            }
         }
 
         pub fn is_finished(&self) -> bool {
-            true
+            self.poll_exit_code().is_some() || self.exited.load(Ordering::Acquire)
         }
 
-        pub fn write_code_line(&mut self, _code: &str) -> CollectorResult<()> {
-            Err(CollectorError::Compliance(
-                "当前平台请直接在系统终端完成登录".to_string(),
-            ))
+        pub fn write_code_line(&mut self, code: &str) -> CollectorResult<()> {
+            let Some(ref mut writer) = self.master else {
+                return Err(CollectorError::Compliance(
+                    "登录输入通道已关闭，请重新开始登录".to_string(),
+                ));
+            };
+            // CR is what the Enter key sends: line mode maps it to NL, raw-mode prompts expect it.
+            writer
+                .write_all(format!("{code}\r").as_bytes())
+                .and_then(|()| writer.flush())
+                .map_err(|e| CollectorError::Compliance(format!("发送授权码失败: {e}")))
         }
 
-        pub fn mark_completed_cleanly(&mut self) {}
+        /// The CLI finished successfully: leave helpers it launched (the browser) running.
+        pub fn mark_completed_cleanly(&mut self) {
+            self.completed_cleanly = true;
+            self.job_guard.disarm();
+            self.close_pty();
+        }
 
-        pub fn terminate_and_close_pty(&mut self) {}
+        fn close_pty(&mut self) {
+            self.stop_reader.store(true, Ordering::Release);
+            self.master.take();
+        }
+
+        pub fn terminate_and_close_pty(&mut self) {
+            self.job_guard.terminate_tree();
+            if let Ok(mut child) = self.child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            self.job_guard.disarm();
+            self.close_pty();
+        }
+    }
+
+    impl Drop for ConPtySession {
+        fn drop(&mut self) {
+            if self.completed_cleanly {
+                self.close_pty();
+            } else {
+                self.terminate_and_close_pty();
+            }
+            if let Some(handle) = self.reader_thread.take() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -1033,7 +1265,7 @@ impl CliLoginSessionManager {
     ) -> CollectorResult<CliLoginSessionStatus> {
         let bin_path = resolve_agy_cli_binary().ok_or_else(|| {
             CollectorError::Compliance(
-                "请先安装官方 agy CLI（默认路径 %LOCALAPPDATA%\\agy\\bin\\agy.exe）".to_string(),
+                AGY_CLI_MISSING_MESSAGE.to_string(),
             )
         })?;
         let cwd = agy_probe_dir()?;
@@ -2020,5 +2252,79 @@ mod tests {
             &["login"]
         )
         .is_ok());
+    }
+
+    #[cfg(unix)]
+    fn spawn_sh(script: &str, env: &[(&str, &str)]) -> ConPtySession {
+        ConPtySession::spawn(
+            provider_ids::CLAUDE_CODE,
+            true,
+            Path::new("/bin/sh"),
+            Path::new("/"),
+            &["-c", script],
+            env,
+            &["CI"],
+        )
+        .expect("spawn pty session")
+    }
+
+    #[cfg(unix)]
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pty_session_is_a_tty_accepts_code_and_reports_exit() {
+        let mut session = spawn_sh(
+            "test -t 0 && test -t 1 && echo \"tty $(stty size) $MARK [$CI]\"; : </dev/tty && echo ctty; \
+             read code; echo \"got <$code>\"; exit 7",
+            &[("MARK", "授权")],
+        );
+        wait_until("prompt", || session.output_snapshot().contains("ctty"));
+        assert!(session.output_snapshot().contains("tty 40 2048 授权 []"));
+        assert_eq!(session.poll_exit_code(), None);
+        session.write_code_line("abc#123").expect("write code");
+        wait_until("exit", || session.poll_exit_code().is_some());
+        assert_eq!(session.poll_exit_code(), Some(7));
+        wait_until("output", || session.output_snapshot().contains("got <abc#123>"));
+        assert!(session.is_finished());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pty_session_drop_kills_tree_but_clean_completion_spares_helpers() {
+        // SAFETY: Signal 0 only probes whether the PID exists.
+        let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+        let helper_pid = |session: &ConPtySession| {
+            wait_until("helper pid", || session.output_snapshot().contains("end"));
+            session
+                .output_snapshot()
+                .split_whitespace()
+                .next()
+                .and_then(|p| p.parse::<i32>().ok())
+                .expect("helper pid")
+        };
+
+        let session = spawn_sh("sleep 30 & echo $! end; wait", &[]);
+        let pid = helper_pid(&session);
+        drop(session);
+        wait_until("helper death", || !alive(pid));
+
+        // A helper that ignores SIGHUP still holds the terminal open: drop must not block on it.
+        let mut session = spawn_sh("trap '' HUP; sleep 30 & echo $! end; exit 0", &[]);
+        let pid = helper_pid(&session);
+        wait_until("exit", || session.poll_exit_code() == Some(0));
+        session.mark_completed_cleanly();
+        let started = Instant::now();
+        drop(session);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(alive(pid));
+        // SAFETY: `pid` is the `sleep` helper started by this test.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
 }

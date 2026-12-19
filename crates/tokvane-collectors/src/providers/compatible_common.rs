@@ -21,6 +21,15 @@ pub fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
+        .or_else(macos_application_support_dir)
+}
+
+/// `~/Library/Application Support`, the macOS counterpart of `%APPDATA%`.
+fn macos_application_support_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    user_home_dir().map(|h| h.join("Library").join("Application Support"))
 }
 
 pub fn local_appdata_dir() -> Option<PathBuf> {

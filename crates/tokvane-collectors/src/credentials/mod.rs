@@ -136,6 +136,18 @@ impl CredentialManager for MemoryCredentialStore {
 mod tests {
     use super::*;
 
+    /// Without the platform's keyring feature the crate silently falls back to an in-memory mock
+    /// that loses every API key. Inspects the backend only; never touches the real store.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn os_keyring_backend_is_persistent() {
+        use keyring::credential::CredentialPersistence;
+        assert!(matches!(
+            keyring::default::default_credential_builder().persistence(),
+            CredentialPersistence::UntilDelete
+        ));
+    }
+
     #[test]
     fn memory_credential_store_lifecycle() {
         let store = MemoryCredentialStore::new();

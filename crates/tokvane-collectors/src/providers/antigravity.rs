@@ -239,6 +239,12 @@ fn resolve_antigravity_plan_hint(transcript_path: &Path) -> Option<String> {
     detect_explicit_tier_from_local_settings()
 }
 
+#[cfg(windows)]
+pub const AGY_CLI_MISSING_MESSAGE: &str =
+    "请先安装官方 agy CLI（默认路径 %LOCALAPPDATA%\\agy\\bin\\agy.exe）";
+#[cfg(not(windows))]
+pub const AGY_CLI_MISSING_MESSAGE: &str = "请先安装官方 agy CLI（默认路径 ~/.local/bin/agy）";
+
 fn resolve_lody_managed_agy_binary(home: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let bin_names: &[&str] = &["agy.exe", "agy.cmd"];
@@ -737,7 +743,7 @@ pub async fn collect_antigravity_cli_usage(
 ) -> CollectorResult<(ProviderBalanceSnapshot, Vec<ObservedRateLimitWindow>)> {
     let bin_path = resolve_agy_cli_binary().ok_or_else(|| {
         CollectorError::Compliance(
-            "请先安装官方 agy CLI（默认路径 %LOCALAPPDATA%\\agy\\bin\\agy.exe）".to_string(),
+            AGY_CLI_MISSING_MESSAGE.to_string(),
         )
     })?;
 

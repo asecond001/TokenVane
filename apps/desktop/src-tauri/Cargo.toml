@@ -3,7 +3,7 @@ name = "tokvane-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "TokenVane Windows desktop application shell built on Tauri v2."
+description = "TokenVane Windows and macOS desktop application shell built on Tauri v2."
 
 [lib]
 name = "tokvane_desktop_lib"

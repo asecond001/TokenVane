@@ -332,10 +332,21 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Per-user TokenVane data directory: `%LOCALAPPDATA%\TokenVane` on Windows,
+/// `~/Library/Application Support/TokenVane` on macOS, `~/.tokenvane` elsewhere.
+pub fn tokenvane_data_dir() -> Option<PathBuf> {
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        return Some(PathBuf::from(local_app_data).join("TokenVane"));
+    }
+    let home = user_home_dir()?;
+    if cfg!(target_os = "macos") {
+        return Some(home.join("Library").join("Application Support").join("TokenVane"));
+    }
+    Some(home.join(".tokenvane"))
+}
+
 pub(crate) fn provider_probe_dir(subdir: &str) -> crate::error::CollectorResult<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(|p| PathBuf::from(p).join("TokenVane"))
-        .or_else(|| user_home_dir().map(|h| h.join(".tokenvane")))
+    let base = tokenvane_data_dir()
         .ok_or_else(|| {
             crate::error::CollectorError::Compliance("无法定位 TokenVane 本地数据目录".to_string())
         })?;

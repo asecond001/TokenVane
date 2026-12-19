@@ -26,6 +26,7 @@ import {
 } from '../lib/floatingConfig';
 import { formatRelativeTime } from '../lib/format';
 import { APP_VERSION } from '../lib/appVersion';
+import { isMacOS } from '../lib/platform';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { ipc, isTauriRuntime, onCloudSyncProvisionProgress } from '../lib/ipc';
 import { QrCodeSvg } from '../lib/qrcode';
@@ -590,7 +591,7 @@ export function PreferencesPage({
     setMinimizeToTray(enabled);
     void persistPreferences({ minimize_to_tray: enabled }).catch((err: unknown) => {
       setNotice({
-        text: err instanceof Error ? err.message : '切换最小化至托盘设置失败',
+        text: err instanceof Error ? err.message : isMacOS() ? '切换菜单栏驻留设置失败' : '切换最小化至托盘设置失败',
         kind: 'error',
       });
     });
@@ -1028,7 +1029,7 @@ export function PreferencesPage({
                 checked={minimizeToTray}
                 onChange={(e) => handleMinimizeToTrayToggle(e.target.checked)}
               />
-              <span>关闭窗口时最小化至托盘</span>
+              <span>{isMacOS() ? '关闭窗口时保留在菜单栏' : '关闭窗口时最小化至托盘'}</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -1036,7 +1037,7 @@ export function PreferencesPage({
                 checked={launchAtStartup}
                 onChange={(e) => handleLaunchAtStartupToggle(e.target.checked)}
               />
-              <span>Windows 登录后自动启动</span>
+              <span>{isMacOS() ? '登录 macOS 后自动启动' : 'Windows 登录后自动启动'}</span>
             </label>
           </div>
         </div>

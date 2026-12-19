@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.13"
+version = "0.5.14"
 edition = "2021"
 license = "MIT"
 
@@ -28,7 +28,8 @@ hmac = "0.12"
 base64 = "0.23"
 getrandom = "0.2"
 notify = "7"
-keyring = { version = "3", features = ["windows-native"] }
+libc = "0.2"
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
@@ -37,7 +38,7 @@ walkdir = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"

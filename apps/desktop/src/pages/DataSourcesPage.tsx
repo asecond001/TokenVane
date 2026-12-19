@@ -41,6 +41,7 @@ import type {
   ProviderBalanceSnapshot,
   ProviderConfig,
 } from '../types/ipc';
+import { isMacOS } from '../lib/platform';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
 const DEFAULT_PATH_HINTS: Record<string, string> = {
@@ -48,7 +49,9 @@ const DEFAULT_PATH_HINTS: Record<string, string> = {
   codex: '~/.codex/sessions/**/rollout-*.jsonl',
   antigravity: '~/.gemini/antigravity/brain/ 与 ~/.gemini/antigravity-cli/brain/',
   kimi_code: '~/.kimi/',
-  workbuddy: '~/.workbuddy/ 或 %APPDATA%/Workbuddy/',
+  workbuddy: isMacOS()
+    ? '~/.workbuddy/ 或 ~/Library/Application Support/Workbuddy/'
+    : '~/.workbuddy/ 或 %APPDATA%/Workbuddy/',
   deepseek_harness: '~/.dsh/ 或 ~/.deepseek-harness/',
   qcode: '~/.qcode/',
   minimax_code: '~/.minimax/',

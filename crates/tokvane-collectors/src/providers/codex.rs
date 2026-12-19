@@ -232,6 +232,7 @@ fn scan_initial_codex_metadata(path: &Path) -> InitialCodexMetadata {
 const CODEX_AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_windows_codex_candidates(
     home: Option<&Path>,
     path_dirs: &[PathBuf],

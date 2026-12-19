@@ -1169,7 +1169,7 @@ fn launch_provider_cli_login_blocking(
                 .ok_or_else(|| {
                     IpcError::new(
                         "CLI_LOGIN_UNAVAILABLE",
-                        "请先安装官方 agy CLI（%LOCALAPPDATA%\\agy\\bin\\agy.exe）",
+                        tokvane_collectors::providers::antigravity::AGY_CLI_MISSING_MESSAGE,
                     )
                 })?;
             tokvane_collectors::providers::antigravity::reset_agy_probe_backoff();

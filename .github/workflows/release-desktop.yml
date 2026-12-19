@@ -74,6 +74,51 @@ jobs:
           args: --config src-tauri/tauri.ci.conf.json
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
-          releaseBody: 'TokenVane desktop release with signed Windows installers and latest.json updater manifest.'
+          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest. The macOS app is not notarized by Apple; see the README for the first launch.'
+          releaseDraft: false
+          prerelease: false
+
+  # Runs after Windows on purpose: both jobs write the same release and latest.json, and
+  # tauri-action merges its platforms into the manifest that is already published.
+  release-macos:
+    needs: release-windows
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-release-macos-v1
+      - run: pnpm install --frozen-lockfile
+      - name: Verify tag matches manifest version
+        run: |
+          expected="v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          if [ "${RELEASE_TAG}" != "$expected" ]; then
+            echo "Tag ${RELEASE_TAG} does not match manifest version $expected" >&2
+            exit 1
+          fi
+      - name: Build universal macOS app and updater bundle
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          args: --target universal-apple-darwin --config src-tauri/tauri.ci.conf.json
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
+          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest. The macOS app is not notarized by Apple; see the README for the first launch.'
           releaseDraft: false
           prerelease: false

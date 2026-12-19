@@ -25,6 +25,8 @@ static MAIN_REVEALED: AtomicBool = AtomicBool::new(false);
 const TRAY_ID: &str = "tokenvane-tray";
 pub const TRAY_POPUP_LABEL: &str = "tray-popup";
 pub const FLOATING_MONITOR_LABEL: &str = "floating-monitor";
+const TRAY_POPUP_WIDTH: f64 = 360.0;
+const TRAY_POPUP_HEIGHT: f64 = 480.0;
 /// Event telling the main window whether it is visible & not minimized so hidden
 /// windows pause clock polling, animations, and live-pulse updates.
 pub const MAIN_VISIBILITY_EVENT: &str = "main-visibility-changed";
@@ -42,10 +44,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出 TokenVane", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &scan_item, &float_item, &quit_item])?;
 
+    // The macOS menu bar tints a monochrome template image to match its appearance.
+    #[cfg(target_os = "macos")]
+    let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+    #[cfg(not(target_os = "macos"))]
     let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("TokenVane — AI Token & 配额监测")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -82,16 +89,50 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 position,
+                rect,
                 ..
             } = event
             {
                 let app = tray.app_handle();
-                toggle_tray_popup(app, Some(position));
+                toggle_tray_popup(app, Some(tray_popup_anchor(position, rect)));
             }
         })
         .build(app)?;
 
     Ok(())
+}
+
+/// Point the popup hangs from: the click itself on Windows, the bottom center of the status item
+/// on macOS so the popup never slides underneath the menu bar.
+fn tray_popup_anchor(click: PhysicalPosition<f64>, icon: tauri::Rect) -> PhysicalPosition<f64> {
+    if !cfg!(target_os = "macos") {
+        return click;
+    }
+    // Tray rects are already physical, so the scale factor passed here is irrelevant.
+    let pos = icon.position.to_physical::<f64>(1.0);
+    let size = icon.size.to_physical::<f64>(1.0);
+    PhysicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height)
+}
+
+/// Hide the workspace. A macOS window hidden while in native fullscreen leaves an empty black
+/// Space behind, so leave fullscreen first.
+pub fn hide_main_window(window: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    if window.is_fullscreen().unwrap_or(false) {
+        let window = window.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = window.set_fullscreen(false);
+            for _ in 0..60 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if !window.is_fullscreen().unwrap_or(false) {
+                    break;
+                }
+            }
+            let _ = window.hide();
+        });
+        return;
+    }
+    let _ = window.hide();
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -126,10 +167,11 @@ fn ensure_tray_popup(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         WebviewUrl::App("index.html?view=tray".into()),
     )
     .title("TokenVane Quick View")
-    .inner_size(360.0, 480.0)
+    .inner_size(TRAY_POPUP_WIDTH, TRAY_POPUP_HEIGHT)
     .decorations(false)
     .resizable(false)
     .always_on_top(true)
+    .visible_on_all_workspaces(cfg!(target_os = "macos"))
     .skip_taskbar(true)
     .visible(false);
 
@@ -177,6 +219,12 @@ fn position_tray_popup(
     popup: &tauri::WebviewWindow,
     click_pos: Option<PhysicalPosition<f64>>,
 ) {
+    #[cfg(target_os = "macos")]
+    if let Some(anchor) = click_pos {
+        position_tray_popup_macos(popup, anchor);
+        return;
+    }
+
     let size = popup
         .outer_size()
         .unwrap_or(tauri::PhysicalSize::new(360, 480));
@@ -209,7 +257,45 @@ fn position_tray_popup(
     }
 }
 
-/// A monitor's bounds in physical pixels.
+/// macOS lays displays out in points and each display scales those by its own factor, so physical
+/// coordinates of different displays overlap. Find the clicked display through the cursor and do
+/// the placement in points.
+#[cfg(target_os = "macos")]
+fn position_tray_popup_macos(popup: &tauri::WebviewWindow, anchor: PhysicalPosition<f64>) {
+    let primary_scale = popup
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map_or(1.0, |m| m.scale_factor());
+    let monitor = popup
+        .cursor_position()
+        .ok()
+        .map(|c| c.to_logical::<f64>(primary_scale))
+        .and_then(|c| popup.monitor_from_point(c.x, c.y).ok().flatten())
+        .or_else(|| popup.primary_monitor().ok().flatten());
+    let scale = monitor.as_ref().map_or(primary_scale, |m| m.scale_factor());
+    let bounds = monitor.map(|m| {
+        let pos = m.position().to_logical::<i32>(scale);
+        let size = m.size().to_logical::<i32>(scale);
+        ScreenRect {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        }
+    });
+    let anchor = anchor.to_logical::<i32>(scale);
+    let (x, y) = tray_popup_origin(
+        anchor.x,
+        anchor.y,
+        TRAY_POPUP_WIDTH as i32,
+        TRAY_POPUP_HEIGHT as i32,
+        bounds,
+    );
+    let _ = popup.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+/// A monitor's bounds (physical pixels, or points on macOS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScreenRect {
     x: i32,
@@ -321,6 +407,8 @@ fn ensure_floating_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .maximizable(false)
     .minimizable(false)
     .always_on_top(true)
+    .visible_on_all_workspaces(cfg!(target_os = "macos"))
+    .accept_first_mouse(true)
     .skip_taskbar(true)
     .visible(false)
     .on_page_load(|webview, payload| {

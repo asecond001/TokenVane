@@ -13,6 +13,7 @@ import {
   Download,
 } from 'lucide-react';
 import { ipc, isTauriRuntime } from '../lib/ipc';
+import { isMacOS } from '../lib/platform';
 import { downloadAndInstallUpdate, useUpdaterStore } from '../lib/updater';
 import { useWorkspaceStore, type NavPage } from '../stores/workspaceStore';
 import type { CurrencyCode, ThemeMode } from '../types/ipc';
@@ -207,6 +208,7 @@ export function TitleBar({
     }
   };
 
+  const nativeWindowControls = isMacOS();
   const borderToken = hasBackdrop ? 'var(--border-hairline)' : 'var(--border-subtle)';
   const controlBgToken = hasBackdrop ? 'var(--bg-input)' : 'var(--bg-canvas)';
 
@@ -228,6 +230,8 @@ export function TitleBar({
       className={`${hasBackdrop ? 'liquid-chrome' : 'chrome-surface'} relative z-20 flex items-center justify-between px-3 shrink-0 select-none`}
       style={{
         height: '40px',
+        // Leave room for the native traffic-light buttons overlaid on the title bar.
+        paddingLeft: nativeWindowControls ? '84px' : undefined,
         backgroundColor: hasBackdrop ? 'var(--bg-translucent-chrome)' : 'var(--surface-glass-chrome)',
         borderBottom: `1px solid ${borderToken}`,
       }}
@@ -405,40 +409,44 @@ export function TitleBar({
           </button>
         </div>
 
-        {/* Hairline Divider & Window Controls */}
-        <div
-          className="h-4 w-px mx-0.5"
-          style={{ backgroundColor: borderToken }}
-        />
+        {/* Hairline Divider & Window Controls (macOS uses the native buttons) */}
+        {!nativeWindowControls && (
+          <>
+            <div
+              className="h-4 w-px mx-0.5"
+              style={{ backgroundColor: borderToken }}
+            />
 
-        <div className="flex items-center">
-          <button
-            type="button"
-            aria-label="最小化"
-            onClick={handleMinimize}
-            className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="最大化或还原"
-            onClick={handleToggleMaximize}
-            className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <Square className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            aria-label="关闭窗口"
-            onClick={handleClose}
-            className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--text-secondary)] hover:bg-rose-500/85 hover:text-white transition-colors cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            <div className="flex items-center">
+              <button
+                type="button"
+                aria-label="最小化"
+                onClick={handleMinimize}
+                className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="最大化或还原"
+                onClick={handleToggleMaximize}
+                className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Square className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                aria-label="关闭窗口"
+                onClick={handleClose}
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--text-secondary)] hover:bg-rose-500/85 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </header>
   );
