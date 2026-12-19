@@ -9,6 +9,10 @@
     "desktop:dev": "pnpm --filter desktop tauri dev",
     "desktop:build": "pnpm --filter desktop tauri build",
     "ios:check:local": "node scripts/ios/local-check.mjs",
+    "mac:check": "bash scripts/macos/release.sh check",
+    "mac:test-build": "bash scripts/macos/release.sh test-build",
+    "mac:release": "bash scripts/macos/release.sh publish",
+    "mac:cleanup": "bash scripts/macos/cleanup-test-artifacts.sh",
     "version:check": "node scripts/bump-version.mjs --check",
     "version:bump": "node scripts/bump-version.mjs"
   }
