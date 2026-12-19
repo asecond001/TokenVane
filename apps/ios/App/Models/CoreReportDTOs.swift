@@ -1464,6 +1464,9 @@ public struct DesktopPairingPayload: Codable, Equatable, Sendable {
         components.scheme = "tokenvane"
         components.host = "pair"
         components.queryItems = items
+        // `URLComponents` leaves `+` as is, which form decoders read as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         return components.string
     }
 }

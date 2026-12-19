@@ -3587,3 +3587,124 @@ async fn stale_in_flight_refresh_does_not_overwrite_newer_auth_epoch() {
         "superseded /me must not leak stale tier_hint into SQLite"
     );
 }
+
+#[tokio::test]
+async fn pairing_link_connects_a_device_that_previously_used_another_worker() {
+    use tokvane_collectors::{
+        apply_sync_pairing, build_sync_pairing_uri, parse_sync_pairing_link, set_sync_credentials,
+        CredentialManager, SyncClientHandle, SyncHttpTransport, SYNC_BEARER_TOKEN_KEY,
+        SYNC_E2EE_PASSPHRASE_KEY,
+    };
+
+    let hub = |token: &str, first_seq: usize| {
+        Arc::new(MockWorkerTransportState {
+            expected_token: token.to_string(),
+            next_seq: AtomicUsize::new(first_seq),
+            ..Default::default()
+        })
+    };
+    let transport = |state: &Arc<MockWorkerTransportState>| -> Arc<dyn SyncHttpTransport> {
+        Arc::new(MockWorkerTransport {
+            state: Arc::clone(state),
+        })
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (url, token, pass) = ("https://hub.example.workers.dev", "hub+token/1=", "two words");
+
+    // Device A set the Worker up and has already uploaded its history.
+    let new_hub = hub(token, 0);
+    let storage_a = Storage::open_in_memory().expect("db a");
+    seed_device_usage_event(&storage_a, "ev-pair-a", 7_000, now_ms - 60_000);
+    let creds_a = MemoryCredentialStore::new();
+    set_sync_credentials(&creds_a, Some(token), Some(pass)).expect("creds a");
+    storage_a
+        .update_sync_config_state(true, Some(url), true, None)
+        .expect("cfg a");
+    tokvane_collectors::run_sync_cycle_with_transport(
+        &storage_a,
+        &creds_a,
+        transport(&new_hub).as_ref(),
+        true,
+    )
+    .await
+    .expect("a push");
+
+    // Device B used a different Worker whose watermarks are far ahead of the new one.
+    let old_hub = hub("old-token", 1_000_000);
+    let storage_b = Storage::open_in_memory().expect("db b");
+    seed_device_usage_event(&storage_b, "ev-pair-b", 3_000, now_ms - 60_000);
+    let creds_b = Arc::new(MemoryCredentialStore::new());
+    set_sync_credentials(creds_b.as_ref(), Some("old-token"), Some("old-pass")).expect("creds b");
+    storage_b
+        .update_sync_config_state(true, Some("https://old.example.workers.dev"), true, None)
+        .expect("cfg b");
+    tokvane_collectors::run_sync_cycle_with_transport(
+        &storage_b,
+        creds_b.as_ref(),
+        transport(&old_hub).as_ref(),
+        true,
+    )
+    .await
+    .expect("b old push");
+    storage_b
+        .record_sync_pull_success(1_000_000_000, now_ms)
+        .expect("old watermark");
+    let old_cfg = storage_b.get_sync_config_state().expect("old cfg");
+    assert!(old_cfg.last_pull_watermark_ms >= 1_000_000_000);
+
+    // A link without the passphrase must leave the working configuration untouched.
+    let incomplete = build_sync_pairing_uri(url, token, true, None).expect("uri");
+    let incomplete = parse_sync_pairing_link(&incomplete).expect("parse incomplete");
+    assert!(apply_sync_pairing(&storage_b, creds_b.as_ref(), &incomplete).is_err());
+    let untouched = storage_b.get_sync_config_state().expect("cfg");
+    assert_eq!(
+        untouched.worker_url.as_deref(),
+        Some("https://old.example.workers.dev")
+    );
+    assert_eq!(
+        untouched.last_pull_watermark_ms,
+        old_cfg.last_pull_watermark_ms
+    );
+    assert_eq!(
+        creds_b.get_api_key(SYNC_BEARER_TOKEN_KEY).expect("tok").as_deref(),
+        Some("old-token")
+    );
+
+    // One complete link is all device B needs.
+    let uri = build_sync_pairing_uri(url, token, true, Some(pass)).expect("uri");
+    let credentials: Arc<dyn CredentialManager> = creds_b.clone();
+    let client = SyncClientHandle::with_transport(storage_b.clone(), credentials, transport(&new_hub));
+    client
+        .connect_pairing(parse_sync_pairing_link(&uri).expect("parse"))
+        .await
+        .expect("connect");
+    let report = client.trigger_now().await.expect("first sync");
+    assert!(report.applied_hourly_buckets >= 1, "B must receive A's history");
+    assert!(report.pushed_hourly_deltas >= 1, "B must upload its own history");
+    assert_eq!(
+        creds_b.get_api_key(SYNC_E2EE_PASSPHRASE_KEY).expect("pass").as_deref(),
+        Some(pass)
+    );
+
+    // ...and device A sees B on its next cycle.
+    let back = tokvane_collectors::run_sync_cycle_with_transport(
+        &storage_a,
+        &creds_a,
+        transport(&new_hub).as_ref(),
+        false,
+    )
+    .await
+    .expect("a pull");
+    assert!(back.applied_hourly_buckets >= 1);
+
+    // Re-applying the same link keeps the pull position: no Worker change, no re-download.
+    let before = storage_b.get_sync_config_state().expect("cfg").last_pull_watermark_ms;
+    client
+        .connect_pairing(parse_sync_pairing_link(&uri).expect("parse"))
+        .await
+        .expect("reconnect");
+    assert_eq!(
+        storage_b.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
+        before
+    );
+}

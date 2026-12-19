@@ -134,6 +134,8 @@ impl Storage {
         })
     }
 
+    /// Save the cloud sync configuration. Watermarks belong to one Worker, so connecting to a
+    /// different Worker URL restarts pulling from the beginning and re-uploads all local rollups.
     pub fn update_sync_config_state(
         &self,
         enabled: bool,
@@ -156,8 +158,25 @@ impl Storage {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        self.with_conn(|conn| {
-            conn.execute(
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(url) = cleaned_url.as_deref() {
+                let switched = tx.execute(
+                    r#"
+                    UPDATE sync_state
+                    SET last_push_watermark_ms = 0,
+                        last_pull_watermark_ms = 0,
+                        full_rollup_push_state = 1,
+                        full_rollup_push_epoch = full_rollup_push_epoch + 1
+                    WHERE id = 1 AND worker_url IS NOT ?1
+                    "#,
+                    params![url],
+                )?;
+                if switched > 0 {
+                    tx.execute("DELETE FROM local_rollup_tombstones", [])?;
+                }
+            }
+            tx.execute(
                 r#"
                 UPDATE sync_state
                 SET enabled = ?1,
@@ -176,6 +195,7 @@ impl Storage {
                     now_ms,
                 ],
             )?;
+            tx.commit()?;
             Ok(())
         })?;
         self.get_sync_config_state()

@@ -713,6 +713,18 @@ export interface SyncPairingBundle {
   includes_passphrase: boolean;
 }
 
+/** A validated pairing link from another device, before anything is changed. */
+export interface SyncPairingPreview {
+  link: string;
+  worker_host: string;
+  replaces_worker_host: string | null;
+}
+
+export interface SyncPairingConnectResult {
+  status: SyncStatusView;
+  initial_sync_error: string | null;
+}
+
 export interface SyncRunReport {
   pushed_hourly_deltas: number;
   pushed_deleted_buckets?: number;

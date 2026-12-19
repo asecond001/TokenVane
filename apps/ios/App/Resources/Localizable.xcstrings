@@ -700,8 +700,8 @@
     },
     "settings.pair.paste": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Paste Link" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剪贴板导入" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Paste Pairing Link" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴配对链接" } }
       }
     },
     "settings.pair.clipboard_empty": {

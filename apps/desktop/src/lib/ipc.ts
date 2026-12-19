@@ -34,6 +34,8 @@ import type {
   SubscriptionPlanTemplate,
   SyncEnvelopeV1,
   SyncPairingBundle,
+  SyncPairingConnectResult,
+  SyncPairingPreview,
   SyncRunReport,
   SyncStatusView,
   TraySummary,
@@ -746,6 +748,36 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
       };
       return bundle as T;
     }
+    case 'inspect_sync_pairing_link': {
+      const preview: SyncPairingPreview = {
+        link:
+          (args?.link as string | null) ??
+          'tokenvane://pair?v=1&url=https%3A%2F%2Fsync.example.workers.dev&token=preview&e2ee=0',
+        worker_host: 'sync.example.workers.dev',
+        replaces_worker_host: null,
+      };
+      return preview as T;
+    }
+    case 'connect_sync_pairing_link': {
+      const result: SyncPairingConnectResult = {
+        status: {
+          enabled: true,
+          worker_url: 'https://sync.example.workers.dev',
+          e2ee_enabled: false,
+          e2ee_kdf_salt_hex: null,
+          has_bearer_token: true,
+          has_e2ee_passphrase: false,
+          sse_connected: true,
+          last_push_watermark_ms: now,
+          last_pull_watermark_ms: now,
+          last_sync_at_ms: now,
+          last_sync_error: null,
+          updated_at_ms: now,
+        },
+        initial_sync_error: null,
+      };
+      return result as T;
+    }
     case 'provision_cloud_sync_worker': {
       const input = args?.input as CloudSyncProvisionInput | undefined;
       const workerName = input?.worker_name?.trim() || 'tokenvane-sync-worker';
@@ -1139,6 +1171,13 @@ export const ipc = {
 
   getSyncPairingBundle: (includePassphrase: boolean): Promise<SyncPairingBundle> =>
     callIpc('get_sync_pairing_bundle', { includePassphrase }),
+
+  /** Validate a pairing link; `null` reads it from the system clipboard. */
+  inspectSyncPairingLink: (link: string | null): Promise<SyncPairingPreview> =>
+    callIpc('inspect_sync_pairing_link', { link }),
+
+  connectSyncPairingLink: (link: string): Promise<SyncPairingConnectResult> =>
+    callIpc('connect_sync_pairing_link', { link }),
 
   triggerCloudSyncNow: (): Promise<SyncRunReport> => callIpc('trigger_cloud_sync_now'),
 

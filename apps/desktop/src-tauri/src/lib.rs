@@ -117,6 +117,8 @@ pub fn run() {
             commands::provision_cloud_sync_worker,
             commands::save_share_image,
             commands::get_sync_pairing_bundle,
+            commands::inspect_sync_pairing_link,
+            commands::connect_sync_pairing_link,
             commands::set_sync_credentials,
             commands::clear_sync_credentials,
             commands::trigger_cloud_sync_now,

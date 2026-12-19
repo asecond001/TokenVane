@@ -1151,6 +1151,22 @@ public final class AppStore {
         }
     }
 
+    /// Connects from a link the user scanned or pasted inside the app. Only replacing a different
+    /// Worker needs another confirmation; links opened from outside the app always ask.
+    public func importPairing(raw: String) async {
+        guard stagePairing(raw: raw), let payload = pendingPairing else { return }
+        if replacedWorkerHost(for: payload) == nil {
+            await confirmPairing(payload)
+        }
+    }
+
+    /// Host of the configured Worker this pairing would replace, if it is a different one.
+    public func replacedWorkerHost(for payload: DesktopPairingPayload) -> String? {
+        guard syncConfigConfigured, let current = bootstrap?.syncConfig.workerUrl else { return nil }
+        let currentHost = URL(string: current)?.host
+        return currentHost == URL(string: payload.url)?.host ? nil : currentHost ?? current
+    }
+
     public func cancelPendingPairing() {
         pendingPairing = nil
     }

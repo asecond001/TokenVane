@@ -389,14 +389,14 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
       );
     });
     await waitFor(() => {
-      expect(pairingBundleSpy).toHaveBeenCalledWith(false);
+      expect(pairingBundleSpy).toHaveBeenCalledWith(true);
     });
     expect(tokenInput.value).toBe('');
     expect(passInput.value).toBe('');
     expect(await screen.findByText('SSE 实时已连接')).toBeInTheDocument();
     expect(await screen.findByTestId('sync-pairing-qr')).toBeInTheDocument();
-    expect(screen.getByLabelText('移动端配对链接')).toHaveValue(
-      'tokenvane://pair?v=1&url=https%3A%2F%2Fsync.example.workers.dev&token=tok-secret-123&e2ee=1'
+    expect(screen.getByLabelText('配对链接')).toHaveValue(
+      'tokenvane://pair?v=1&url=https%3A%2F%2Fsync.example.workers.dev&token=tok-secret-123&e2ee=1&key=e2ee-pass-999'
     );
 
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
@@ -540,7 +540,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(screen.getByLabelText('Sync Bearer Token')).toHaveValue('auto-wrangler-token-48');
     expect(await screen.findByTestId('mobile-pairing-panel')).toBeInTheDocument();
     expect(screen.getByTestId('sync-pairing-qr')).toBeInTheDocument();
-    expect(screen.getByLabelText('移动端配对链接')).toHaveValue(
+    expect(screen.getByLabelText('配对链接')).toHaveValue(
       'tokenvane://pair?v=1&url=https%3A%2F%2Ftokenvane-sync-worker.demo.workers.dev&token=auto-wrangler-token-48&e2ee=0'
     );
 
@@ -573,9 +573,121 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(screen.getByLabelText('Sync Bearer Token')).toHaveValue('auto-api-token-48');
     expect(screen.getByLabelText('E2EE 同步口令')).toHaveValue('auto-e2ee-pass-32');
     expect((screen.getByLabelText('配对码包含口令') as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByLabelText('移动端配对链接')).toHaveValue(
+    expect(screen.getByLabelText('配对链接')).toHaveValue(
       'tokenvane://pair?v=1&url=https%3A%2F%2Fcustom-sync-hub.api-edge.workers.dev&token=auto-api-token-48&e2ee=1&key=auto-e2ee-pass-32'
     );
+  });
+});
+
+describe('Pairing link import', () => {
+  const link =
+    'tokenvane://pair?v=1&url=https%3A%2F%2Fhub.example.workers.dev&token=tok&e2ee=1&key=pass';
+  const status = (patch: Partial<SyncStatusView> = {}): SyncStatusView => ({
+    enabled: false,
+    worker_url: null,
+    e2ee_enabled: false,
+    e2ee_kdf_salt_hex: null,
+    has_bearer_token: false,
+    has_e2ee_passphrase: false,
+    sse_connected: false,
+    last_push_watermark_ms: 0,
+    last_pull_watermark_ms: 0,
+    last_sync_at_ms: null,
+    last_sync_error: null,
+    updated_at_ms: 0,
+    ...patch,
+  });
+  const connected = status({
+    enabled: true,
+    worker_url: 'https://hub.example.workers.dev',
+    e2ee_enabled: true,
+    has_bearer_token: true,
+    has_e2ee_passphrase: true,
+  });
+  let current: SyncStatusView;
+
+  beforeEach(() => {
+    resetWorkspaceState();
+    current = status();
+    vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
+    vi.spyOn(ipc, 'getBootstrapState').mockResolvedValue(makeBootstrap());
+    vi.spyOn(ipc, 'getSyncStatus').mockImplementation(async () => current);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const mockConnect = (initialSyncError: string | null = null) =>
+    vi.spyOn(ipc, 'connectSyncPairingLink').mockImplementation(async () => {
+      current = connected;
+      return { status: connected, initial_sync_error: initialSyncError };
+    });
+
+  it('connects a new device from the clipboard with a single click', async () => {
+    const inspect = vi.spyOn(ipc, 'inspectSyncPairingLink').mockResolvedValue({
+      link,
+      worker_host: 'hub.example.workers.dev',
+      replaces_worker_host: null,
+    });
+    const connect = mockConnect();
+    renderWithQuery(<PreferencesPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '粘贴配对链接' }));
+
+    expect(await screen.findByText('已连接并完成首次同步')).toBeInTheDocument();
+    expect(inspect).toHaveBeenCalledWith(null);
+    expect(connect).toHaveBeenCalledExactlyOnceWith(link);
+    expect((screen.getByLabelText('启用云端同步') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/端到端加密/) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('asks before replacing another Worker and changes nothing on cancel', async () => {
+    current = status({ enabled: true, worker_url: 'https://old.example.workers.dev' });
+    vi.spyOn(ipc, 'inspectSyncPairingLink').mockResolvedValue({
+      link,
+      worker_host: 'hub.example.workers.dev',
+      replaces_worker_host: 'old.example.workers.dev',
+    });
+    const connect = mockConnect('Worker sync pull failed (HTTP 401): Unauthorized');
+    renderWithQuery(<PreferencesPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '粘贴配对链接' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '替换同步服务' });
+    expect(dialog).toHaveTextContent('将 old.example.workers.dev 替换为 hub.example.workers.dev');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(connect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '粘贴配对链接' }));
+    fireEvent.click(await screen.findByRole('button', { name: '替换并连接' }));
+    expect(await screen.findByText(/已保存连接，但首次同步失败：.*401/)).toBeInTheDocument();
+    expect(connect).toHaveBeenCalledExactlyOnceWith(link);
+  });
+
+  it('accepts a pairing link pasted into the Worker address and reports invalid clipboards', async () => {
+    const inspect = vi
+      .spyOn(ipc, 'inspectSyncPairingLink')
+      .mockRejectedValueOnce(new Error('未识别到有效的 TokenVane 配对链接'))
+      .mockResolvedValue({
+        link,
+        worker_host: 'hub.example.workers.dev',
+        replaces_worker_host: null,
+      });
+    const connect = mockConnect();
+    renderWithQuery(<PreferencesPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '粘贴配对链接' }));
+    expect(await screen.findByText('未识别到有效的 TokenVane 配对链接')).toBeInTheDocument();
+    expect(connect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '连接已有 Worker' }));
+    fireEvent.paste(screen.getByLabelText('Worker 服务地址'), {
+      clipboardData: { getData: () => `${link}\n` },
+    });
+    await waitFor(() => expect(connect).toHaveBeenCalledExactlyOnceWith(link));
+    expect(inspect).toHaveBeenLastCalledWith(link);
   });
 });
 

@@ -149,7 +149,7 @@ public struct SettingsView: View {
                         statusBanner = L10n.tr("settings.pair.clipboard_empty", default: "剪贴板为空")
                     }
                 } label: {
-                    Label(L10n.tr("settings.pair.paste", default: "剪贴板导入"), systemImage: "doc.on.clipboard")
+                    Label(L10n.tr("settings.pair.paste", default: "粘贴配对链接"), systemImage: "doc.on.clipboard")
                         .font(.caption.weight(.semibold))
                         .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.primary)
@@ -837,10 +837,8 @@ public struct SettingsView: View {
     }
 
     private func handlePairingRaw(_ raw: String) {
-        if !store.stagePairing(raw: raw), let message = store.pairingStatusMessage {
-            statusBanner = message
-            store.pairingStatusMessage = nil
-        }
+        // Results and errors arrive through `pairingStatusMessage`.
+        Task { await store.importPairing(raw: raw) }
     }
 
     private static func generateQRImage(from text: String) -> UIImage? {

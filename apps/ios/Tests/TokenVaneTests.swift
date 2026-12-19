@@ -664,6 +664,16 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(store.loadSecretMasked(account: .syncBearerToken), "pair-tok")
         XCTAssertGreaterThan(store.syncConfigRevision, 0)
 
+        // A link scanned or pasted in the app connects at once unless it replaces another Worker.
+        await store.importPairing(raw: "tokenvane://pair?v=1&url=https%3A%2F%2Fnew-worker.tokenvane.local&token=rotated-tok&e2ee=0")
+        XCTAssertNil(store.pendingPairing)
+        XCTAssertEqual(store.loadSecretMasked(account: .syncBearerToken), "rotated-tok")
+        await store.importPairing(raw: "tokenvane://pair?v=1&url=https%3A%2F%2Fother-worker.tokenvane.local&token=other-tok&e2ee=0")
+        let replacing = try XCTUnwrap(store.pendingPairing)
+        XCTAssertEqual(store.replacedWorkerHost(for: replacing), "new-worker.tokenvane.local")
+        XCTAssertEqual(store.loadSecretMasked(account: .syncBearerToken), "rotated-tok")
+        store.cancelPendingPairing()
+
         // Targeted trends reload updates trends without invalidating overview
         let beforeOverview = store.overview
         await store.selectTrendDimension(.model)
@@ -870,6 +880,19 @@ final class TokenVaneTests: XCTestCase {
         let levels = ReceiptModelBuilder.computeHeatmapIntensityLevels(report.heatmap365d)
         XCTAssertEqual(levels["2026-11-15"], 0)
         XCTAssertEqual(levels["2026-11-18"], 4)
+    }
+
+    func testPairingURIEscapesPlusForFormDecoders() throws {
+        let uri = try XCTUnwrap(DesktopPairingPayload.makePairingURI(
+            url: "https://hub.example.workers.dev",
+            token: "a+b/c=",
+            e2ee: true,
+            key: "two words+"
+        ))
+        XCTAssertFalse(uri.contains("+"))
+        let parsed = try DesktopPairingPayload.parse(uri)
+        XCTAssertEqual(parsed.token, "a+b/c=")
+        XCTAssertEqual(parsed.key, "two words+")
     }
 
     func testPairingURIGeneratorAndExtendedKeychainAccounts() throws {

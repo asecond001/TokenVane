@@ -314,7 +314,158 @@ pub fn build_sync_pairing_uri(
             }
         }
     }
+    // Encode spaces as `%20` rather than `+`: iOS `URLComponents` keeps `+` literal.
+    let query = uri.query().unwrap_or_default().replace('+', "%20");
+    uri.set_query(Some(&query));
     Ok(uri.to_string())
+}
+
+/// Validated contents of a pairing link copied from another device. Holds secrets, so it
+/// deliberately does not implement `Debug`.
+#[derive(Clone)]
+pub struct SyncPairingPayload {
+    pub worker_url: String,
+    pub bearer_token: String,
+    pub e2ee_enabled: bool,
+    pub e2ee_passphrase: Option<String>,
+}
+
+impl SyncPairingPayload {
+    /// Worker host (with a non-default port) for display.
+    pub fn worker_host(&self) -> String {
+        worker_url_host(&self.worker_url)
+    }
+}
+
+/// Host part of a Worker URL for display, falling back to the raw value.
+pub fn worker_url_host(worker_url: &str) -> String {
+    reqwest::Url::parse(worker_url)
+        .ok()
+        .and_then(|url| {
+            let host = url.host_str()?.to_string();
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host,
+            })
+        })
+        .unwrap_or_else(|| worker_url.to_string())
+}
+
+/// Parse a `tokenvane://pair?...` link or its JSON form, mirroring iOS `DesktopPairingPayload.parse`.
+pub fn parse_sync_pairing_link(raw: &str) -> CollectorResult<SyncPairingPayload> {
+    #[derive(Deserialize)]
+    struct PairingJson {
+        v: i64,
+        url: String,
+        token: String,
+        e2ee: bool,
+        key: Option<String>,
+    }
+
+    let invalid =
+        || CollectorError::Compliance("未识别到有效的 TokenVane 配对链接".to_string());
+    let trimmed = raw.trim();
+    let payload = if trimmed.starts_with('{') {
+        serde_json::from_str::<PairingJson>(trimmed).map_err(|_| invalid())?
+    } else {
+        let mut uri = reqwest::Url::parse(trimmed).map_err(|_| invalid())?;
+        if !matches!(uri.scheme(), "tokenvane" | "tokentracker")
+            || !uri.host_str().is_some_and(|h| h.eq_ignore_ascii_case("pair"))
+        {
+            return Err(invalid());
+        }
+        // Links made by iOS may contain a literal `+`, which form decoding would turn into a space.
+        let query = uri.query().ok_or_else(invalid)?.replace('+', "%2B");
+        uri.set_query(Some(&query));
+        let map: std::collections::HashMap<String, String> = uri
+            .query_pairs()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.into_owned()))
+            .collect();
+        let pick = |long: &str, short: &str| map.get(long).or_else(|| map.get(short)).cloned();
+        PairingJson {
+            v: map.get("v").map_or(Some(1), |v| v.parse().ok()).unwrap_or(0),
+            url: pick("url", "u").unwrap_or_default(),
+            token: pick("token", "t").unwrap_or_default(),
+            e2ee: matches!(
+                pick("e2ee", "e").unwrap_or_default().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            ),
+            key: pick("key", "k"),
+        }
+    };
+
+    if payload.v != 1 {
+        return Err(CollectorError::Compliance(format!(
+            "需更新 TokenVane 以支持 v{} 配对链接",
+            payload.v
+        )));
+    }
+    let worker_url = normalize_worker_url(Some(&payload.url)).map_err(|_| invalid())?;
+    let parsed_url = reqwest::Url::parse(&worker_url).map_err(|_| invalid())?;
+    let is_loopback = matches!(parsed_url.host_str(), Some("127.0.0.1" | "localhost"));
+    if parsed_url.scheme() != "https" && !is_loopback {
+        return Err(CollectorError::Compliance(
+            "配对链接中的 Worker 地址需为 https://".to_string(),
+        ));
+    }
+    let bearer_token = payload.token.trim().to_string();
+    if bearer_token.is_empty() {
+        return Err(CollectorError::Compliance(
+            "配对链接缺少访问令牌，请重新复制".to_string(),
+        ));
+    }
+    let e2ee_passphrase = payload
+        .key
+        .map(|k| k.trim().to_string())
+        .filter(|k| payload.e2ee && !k.is_empty());
+    Ok(SyncPairingPayload {
+        worker_url,
+        bearer_token,
+        e2ee_enabled: payload.e2ee,
+        e2ee_passphrase,
+    })
+}
+
+/// Store the secrets and configuration from a pairing link and enable cloud sync.
+/// Nothing is changed when the link cannot produce a working configuration.
+pub fn apply_sync_pairing(
+    storage: &Storage,
+    credentials: &dyn CredentialManager,
+    pairing: &SyncPairingPayload,
+) -> CollectorResult<()> {
+    let cfg = storage.get_sync_config_state()?;
+    if pairing.e2ee_enabled && pairing.e2ee_passphrase.is_none() {
+        // A passphrase saved for another Worker would upload data the other devices cannot read.
+        let can_reuse_stored = cfg.worker_url.as_deref() == Some(pairing.worker_url.as_str())
+            && credentials.has_api_key(SYNC_E2EE_PASSPHRASE_KEY)?;
+        if !can_reuse_stored {
+            return Err(CollectorError::Compliance(
+                "配对链接不含加密口令，请在原设备勾选「配对码包含口令」后重新复制".to_string(),
+            ));
+        }
+    }
+    set_sync_credentials(
+        credentials,
+        Some(&pairing.bearer_token),
+        pairing.e2ee_passphrase.as_deref(),
+    )?;
+    let missing_salt = cfg
+        .e2ee_kdf_salt_hex
+        .as_deref()
+        .is_none_or(|salt| salt.trim().is_empty());
+    let salt = if pairing.e2ee_enabled && missing_salt {
+        Some(generate_kdf_salt_hex()?)
+    } else {
+        None
+    };
+    storage.update_sync_config_state(
+        true,
+        Some(&pairing.worker_url),
+        pairing.e2ee_enabled,
+        salt.as_deref(),
+    )?;
+    storage.request_full_rollup_push(Utc::now().timestamp_millis())?;
+    Ok(())
 }
 
 fn extract_http_error_message(body_text: &str) -> String {
@@ -712,6 +863,22 @@ impl SyncClientHandle {
         .await
     }
 
+    /// Apply a pairing link while no sync cycle is running, so a cycle that started against the
+    /// previous Worker cannot write its watermarks over the new configuration.
+    pub async fn connect_pairing(&self, pairing: SyncPairingPayload) -> CollectorResult<()> {
+        let guard = Arc::clone(&self.sync_lock).lock_owned().await;
+        let storage = self.storage.clone();
+        let credentials = Arc::clone(&self.credentials);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            apply_sync_pairing(&storage, credentials.as_ref(), &pairing)
+        })
+        .await
+        .map_err(|e| CollectorError::Compliance(format!("应用配对链接失败: {e}")))??;
+        self.reconfigure();
+        Ok(())
+    }
+
     pub fn notify_local_change(&self) {
         self.debounce_notify.notify_one();
     }
@@ -1089,5 +1256,53 @@ mod tests {
             parsed_plain.query_pairs().into_owned().collect();
         assert_eq!(plain_pairs.get("e2ee").map(String::as_str), Some("0"));
         assert!(!plain_pairs.contains_key("key"));
+    }
+
+    #[test]
+    fn parses_pairing_links_from_desktop_ios_and_json() {
+        let uri = build_sync_pairing_uri(
+            "https://sync.example.workers.dev/",
+            "tok+abc/123=",
+            true,
+            Some("pass word&1"),
+        )
+        .expect("pairing uri");
+        assert!(!uri.contains('+'));
+        let parsed = parse_sync_pairing_link(&format!("  {uri}\n")).expect("round trip");
+        assert_eq!(parsed.worker_url, "https://sync.example.workers.dev");
+        assert_eq!(parsed.worker_host(), "sync.example.workers.dev");
+        assert_eq!(parsed.bearer_token, "tok+abc/123=");
+        assert!(parsed.e2ee_enabled);
+        assert_eq!(parsed.e2ee_passphrase.as_deref(), Some("pass word&1"));
+
+        // iOS leaves `+` and `/` unescaped inside query values.
+        let ios = parse_sync_pairing_link(
+            "tokenvane://pair?v=1&url=https://s.example.dev&token=a+b/c%3D&e2ee=0&key=unused",
+        )
+        .expect("ios link");
+        assert_eq!(ios.bearer_token, "a+b/c=");
+        assert!(!ios.e2ee_enabled);
+        assert!(ios.e2ee_passphrase.is_none());
+
+        let json = parse_sync_pairing_link(
+            r#"{"v":1,"url":"http://127.0.0.1:8787","token":"t","e2ee":true,"key":"k"}"#,
+        )
+        .expect("json payload");
+        assert_eq!(json.worker_host(), "127.0.0.1:8787");
+        assert_eq!(json.e2ee_passphrase.as_deref(), Some("k"));
+
+        for bad in [
+            "",
+            "hello",
+            "https://sync.example.workers.dev",
+            "tokenvane://open?v=1&url=https://s.dev&token=t",
+            "tokenvane://pair",
+            "tokenvane://pair?v=2&url=https://s.dev&token=t",
+            "tokenvane://pair?v=1&url=http://s.dev&token=t",
+            "tokenvane://pair?v=1&url=ftp://s.dev&token=t",
+            "tokenvane://pair?v=1&url=https://s.dev&token=",
+        ] {
+            assert!(parse_sync_pairing_link(bad).is_err(), "accepted {bad:?}");
+        }
     }
 }
