@@ -397,10 +397,17 @@ pub fn open_validated_oauth_url_for_provider(provider_id: &str, url: &str) -> Co
 
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        // `open` hands the URL to LaunchServices and exits right away, so waiting reaps it and
+        // surfaces a missing default browser.
+        let status = std::process::Command::new("/usr/bin/open")
             .arg(url)
-            .spawn()
+            .status()
             .map_err(|e| CollectorError::Compliance(format!("打开系统浏览器失败: {e}")))?;
+        if !status.success() {
+            return Err(CollectorError::Compliance(format!(
+                "无法自动打开系统浏览器（{status}）"
+            )));
+        }
         Ok(())
     }
 

@@ -391,12 +391,12 @@ pub(crate) fn resolve_os_system_proxy() -> Option<ResolvedSystemProxy> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 const LOGIN_SHELL_ENV_MARKER: &str = "__TOKENVANE_ENV__";
 
 /// Extract `PATH` from `env` output printed after the marker, ignoring anything shell startup
 /// files printed before it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn parse_login_shell_path(output: &str) -> Option<String> {
     let (_, env_dump) = output.rsplit_once(LOGIN_SHELL_ENV_MARKER)?;
     env_dump
@@ -408,7 +408,7 @@ fn parse_login_shell_path(output: &str) -> Option<String> {
 }
 
 /// Merge PATH sources in priority order, dropping relative entries and duplicates.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn merge_path_entries<I>(entries: I) -> Vec<std::path::PathBuf>
 where
     I: IntoIterator<Item = std::path::PathBuf>,
@@ -852,6 +852,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn login_shell_path_ignores_startup_noise_and_merges_without_duplicates() {
         let out = format!("welcome\nPATH=/noise\n{LOGIN_SHELL_ENV_MARKER}\nHOME=/Users/a\nPATH=/n/bin:/usr/bin\n");
