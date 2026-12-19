@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{watch, Mutex, Notify};
-use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncEnvelopeV1};
+use tokio::sync::{watch, Mutex, Notify, OwnedMutexGuard};
+use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncConfigState, SyncEnvelopeV1};
 use tokvane_core::storage::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 use tokvane_core::sync_crypto::{
     decrypt_sync_envelope_v1, encrypt_sync_envelope_v1, generate_kdf_salt_hex,
@@ -24,6 +24,8 @@ pub const SYNC_CF_API_TOKEN_KEY: &str = "__cloud_sync_cf_api_token__";
 const PUSH_DEBOUNCE_SECS: u64 = 3;
 const SSE_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 60];
 const MAX_PULL_PAGES: usize = 10;
+/// Largest integer the JavaScript Worker represents exactly; pulling after it returns nothing.
+const MAX_SAFE_SEQ: i64 = 9_007_199_254_740_991;
 const SSE_IDLE_TIMEOUT_SECS: u64 = 65;
 
 pub type SyncBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -444,6 +446,39 @@ pub fn apply_sync_pairing(
             ));
         }
     }
+    let previous = [
+        (
+            SYNC_BEARER_TOKEN_KEY,
+            credentials.get_api_key(SYNC_BEARER_TOKEN_KEY)?,
+        ),
+        (
+            SYNC_E2EE_PASSPHRASE_KEY,
+            credentials.get_api_key(SYNC_E2EE_PASSPHRASE_KEY)?,
+        ),
+    ];
+
+    let result = write_sync_pairing(storage, credentials, pairing, &cfg);
+    if result.is_err() {
+        // Keep the old Worker usable: never leave its address paired with the new secrets.
+        for (key, value) in &previous {
+            let restored = match value {
+                Some(value) => credentials.set_api_key(key, value),
+                None => credentials.delete_api_key(key),
+            };
+            if let Err(err) = restored {
+                tracing::warn!("failed to restore cloud sync credential after pairing error: {err}");
+            }
+        }
+    }
+    result
+}
+
+fn write_sync_pairing(
+    storage: &Storage,
+    credentials: &dyn CredentialManager,
+    pairing: &SyncPairingPayload,
+    cfg: &SyncConfigState,
+) -> CollectorResult<()> {
     set_sync_credentials(
         credentials,
         Some(&pairing.bearer_token),
@@ -458,13 +493,13 @@ pub fn apply_sync_pairing(
     } else {
         None
     };
+    storage.request_full_rollup_push(Utc::now().timestamp_millis())?;
     storage.update_sync_config_state(
         true,
         Some(&pairing.worker_url),
         pairing.e2ee_enabled,
         salt.as_deref(),
     )?;
-    storage.request_full_rollup_push(Utc::now().timestamp_millis())?;
     Ok(())
 }
 
@@ -863,10 +898,30 @@ impl SyncClientHandle {
         .await
     }
 
-    /// Apply a pairing link while no sync cycle is running, so a cycle that started against the
-    /// previous Worker cannot write its watermarks over the new configuration.
+    /// Wait for the running sync cycle and block new ones while the configuration changes.
+    /// Otherwise a cycle that started against the previous Worker could write its watermarks
+    /// over the new configuration.
+    pub async fn lock_configuration(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.sync_lock).lock_owned().await
+    }
+
+    /// Apply a pairing link. Nothing changes when the Worker rejects its access token; an
+    /// unreachable Worker is accepted so pairing also works offline.
     pub async fn connect_pairing(&self, pairing: SyncPairingPayload) -> CollectorResult<()> {
-        let guard = Arc::clone(&self.sync_lock).lock_owned().await;
+        let probe_url = format!(
+            "{}/v1/sync/pull?since={MAX_SAFE_SEQ}&limit=1",
+            pairing.worker_url
+        );
+        if let Ok((401 | 403, _)) = self
+            .transport
+            .get_with_bearer(&probe_url, &pairing.bearer_token)
+            .await
+        {
+            return Err(CollectorError::Compliance(
+                "配对链接中的访问令牌已失效，请在原设备重新复制".to_string(),
+            ));
+        }
+        let guard = self.lock_configuration().await;
         let storage = self.storage.clone();
         let credentials = Arc::clone(&self.credentials);
         tokio::task::spawn_blocking(move || {

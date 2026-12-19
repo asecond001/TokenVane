@@ -673,6 +673,13 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(store.replacedWorkerHost(for: replacing), "new-worker.tokenvane.local")
         XCTAssertEqual(store.loadSecretMasked(account: .syncBearerToken), "rotated-tok")
         store.cancelPendingPairing()
+        await store.importPairing(raw: "tokenvane://pair?v=1&url=https%3A%2F%2Fnew-worker.tokenvane.local&token=rotated-tok&e2ee=1&key=pass")
+        XCTAssertNil(store.pendingPairing)
+        XCTAssertEqual(store.bootstrap?.syncConfig.e2eeEnabled, true)
+        await store.importPairing(raw: "tokenvane://pair?v=1&url=https%3A%2F%2Fnew-worker.tokenvane.local&token=rotated-tok&e2ee=0")
+        XCTAssertNotNil(store.pendingPairing)
+        XCTAssertEqual(store.bootstrap?.syncConfig.e2eeEnabled, true)
+        store.cancelPendingPairing()
 
         // Targeted trends reload updates trends without invalidating overview
         let beforeOverview = store.overview

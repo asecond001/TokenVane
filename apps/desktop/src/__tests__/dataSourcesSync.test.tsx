@@ -630,6 +630,7 @@ describe('Pairing link import', () => {
       link,
       worker_host: 'hub.example.workers.dev',
       replaces_worker_host: null,
+      disables_e2ee: false,
     });
     const connect = mockConnect();
     renderWithQuery(<PreferencesPage />);
@@ -649,12 +650,13 @@ describe('Pairing link import', () => {
       link,
       worker_host: 'hub.example.workers.dev',
       replaces_worker_host: 'old.example.workers.dev',
+      disables_e2ee: false,
     });
     const connect = mockConnect('Worker sync pull failed (HTTP 401): Unauthorized');
     renderWithQuery(<PreferencesPage />);
 
     fireEvent.click(await screen.findByRole('button', { name: '粘贴配对链接' }));
-    const dialog = await screen.findByRole('alertdialog', { name: '替换同步服务' });
+    const dialog = await screen.findByRole('alertdialog', { name: '确认更改同步连接' });
     expect(dialog).toHaveTextContent('将 old.example.workers.dev 替换为 hub.example.workers.dev');
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -666,6 +668,26 @@ describe('Pairing link import', () => {
     expect(connect).toHaveBeenCalledExactlyOnceWith(link);
   });
 
+  it('asks before a link for the same Worker turns off end-to-end encryption', async () => {
+    current = connected;
+    vi.spyOn(ipc, 'inspectSyncPairingLink').mockResolvedValue({
+      link,
+      worker_host: 'hub.example.workers.dev',
+      replaces_worker_host: null,
+      disables_e2ee: true,
+    });
+    const connect = mockConnect();
+    renderWithQuery(<PreferencesPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '粘贴配对链接' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '确认更改同步连接' });
+    expect(dialog).toHaveTextContent('此链接未加密，连接后将关闭端到端加密');
+    expect(dialog).not.toHaveTextContent('替换为');
+    expect(connect).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '仍要连接' }));
+    await waitFor(() => expect(connect).toHaveBeenCalledExactlyOnceWith(link));
+  });
+
   it('accepts a pairing link pasted into the Worker address and reports invalid clipboards', async () => {
     const inspect = vi
       .spyOn(ipc, 'inspectSyncPairingLink')
@@ -674,6 +696,7 @@ describe('Pairing link import', () => {
         link,
         worker_host: 'hub.example.workers.dev',
         replaces_worker_host: null,
+      disables_e2ee: false,
       });
     const connect = mockConnect();
     renderWithQuery(<PreferencesPage />);

@@ -755,6 +755,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
           'tokenvane://pair?v=1&url=https%3A%2F%2Fsync.example.workers.dev&token=preview&e2ee=0',
         worker_host: 'sync.example.workers.dev',
         replaces_worker_host: null,
+        disables_e2ee: false,
       };
       return preview as T;
     }

@@ -1480,7 +1480,9 @@ pub async fn update_sync_config(
 ) -> Result<SyncStatusView, IpcError> {
     let storage = state.storage.clone();
     let sync_client = state.sync_client.clone();
+    let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
+        let _guard = guard;
         let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;
         storage
             .update_sync_config_state(
@@ -1550,7 +1552,9 @@ pub async fn save_cloud_sync_setup(
     let storage = state.storage.clone();
     let credentials = Arc::clone(&state.credentials);
     let sync_client = state.sync_client.clone();
+    let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
+    let _guard = guard;
     let normalized_url = match worker_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(normalize_worker_url(Some(raw)).map_err(IpcError::from)?),
         None => {
@@ -1676,6 +1680,8 @@ pub struct SyncPairingPreview {
     pub worker_host: String,
     /// Set when connecting would move this device away from a different configured Worker.
     pub replaces_worker_host: Option<String>,
+    /// Set when this device syncs encrypted now but the link would switch it to plain uploads.
+    pub disables_e2ee: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1705,15 +1711,20 @@ pub async fn inspect_sync_pairing_link(
             Some(link) => link,
             None => arboard::Clipboard::new()
                 .and_then(|mut clipboard| clipboard.get_text())
-                .map_err(|_| {
-                    IpcError::new(
+                .map_err(|err| match err {
+                    arboard::Error::ContentNotAvailable => IpcError::new(
                         "CLIPBOARD_EMPTY",
                         "剪贴板中没有配对链接，请先在已同步的设备上复制",
-                    )
+                    ),
+                    _ => IpcError::new(
+                        "CLIPBOARD_UNAVAILABLE",
+                        "无法读取剪贴板，请重试，或将链接粘贴到「连接已有 Worker」的服务地址栏",
+                    ),
                 })?,
         };
         let pairing = parse_sync_pairing_link(&link).map_err(pairing_error)?;
         let cfg = storage.get_sync_config_state().map_err(IpcError::from)?;
+        let disables_e2ee = cfg.enabled && cfg.e2ee_enabled && !pairing.e2ee_enabled;
         let replaces_worker_host = cfg
             .worker_url
             .filter(|current| cfg.enabled && *current != pairing.worker_url)
@@ -1721,6 +1732,7 @@ pub async fn inspect_sync_pairing_link(
         Ok(SyncPairingPreview {
             worker_host: pairing.worker_host(),
             replaces_worker_host,
+            disables_e2ee,
             link,
         })
     })
@@ -1787,7 +1799,9 @@ pub async fn provision_cloud_sync_worker(
         let passphrase = artifacts.e2ee_passphrase.clone();
         let worker_url = artifacts.worker_url.clone();
         let e2ee_enabled = req.e2ee_enabled;
+        let guard = sync_client.lock_configuration().await;
         run_blocking(move || {
+            let _guard = guard;
             set_sync_creds(credentials.as_ref(), Some(&bearer_token), passphrase.as_deref())
                 .map_err(IpcError::from)?;
             let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;

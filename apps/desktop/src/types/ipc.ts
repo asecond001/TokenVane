@@ -718,6 +718,7 @@ export interface SyncPairingPreview {
   link: string;
   worker_host: string;
   replaces_worker_host: string | null;
+  disables_e2ee: boolean;
 }
 
 export interface SyncPairingConnectResult {

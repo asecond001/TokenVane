@@ -3588,6 +3588,32 @@ async fn stale_in_flight_refresh_does_not_overwrite_newer_auth_epoch() {
     );
 }
 
+/// Credential store that refuses one value, like a keychain prompt the user denied.
+struct FailingPassphraseStore {
+    inner: Arc<MemoryCredentialStore>,
+    rejected: String,
+}
+
+impl tokvane_collectors::CredentialManager for FailingPassphraseStore {
+    fn set_api_key(&self, id: &str, value: &str) -> tokvane_collectors::CollectorResult<()> {
+        if value == self.rejected {
+            return Err(tokvane_collectors::CollectorError::Credential(
+                "denied".to_string(),
+            ));
+        }
+        self.inner.set_api_key(id, value)
+    }
+    fn get_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<Option<String>> {
+        self.inner.get_api_key(id)
+    }
+    fn delete_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<()> {
+        self.inner.delete_api_key(id)
+    }
+    fn has_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<bool> {
+        self.inner.has_api_key(id)
+    }
+}
+
 #[tokio::test]
 async fn pairing_link_connects_a_device_that_previously_used_another_worker() {
     use tokvane_collectors::{
@@ -3670,10 +3696,41 @@ async fn pairing_link_connects_a_device_that_previously_used_another_worker() {
         Some("old-token")
     );
 
-    // One complete link is all device B needs.
-    let uri = build_sync_pairing_uri(url, token, true, Some(pass)).expect("uri");
+    // So must a link whose token the Worker rejects, and a credential store that fails halfway.
     let credentials: Arc<dyn CredentialManager> = creds_b.clone();
     let client = SyncClientHandle::with_transport(storage_b.clone(), credentials, transport(&new_hub));
+    let revoked = build_sync_pairing_uri(url, "revoked", true, Some(pass)).expect("uri");
+    assert!(client
+        .connect_pairing(parse_sync_pairing_link(&revoked).expect("parse revoked"))
+        .await
+        .is_err());
+    let complete = build_sync_pairing_uri(url, token, true, Some(pass)).expect("uri");
+    let failing = FailingPassphraseStore {
+        inner: creds_b.clone(),
+        rejected: pass.to_string(),
+    };
+    assert!(apply_sync_pairing(
+        &storage_b,
+        &failing,
+        &parse_sync_pairing_link(&complete).expect("parse complete")
+    )
+    .is_err());
+    let untouched = storage_b.get_sync_config_state().expect("cfg");
+    assert_eq!(
+        untouched.worker_url.as_deref(),
+        Some("https://old.example.workers.dev")
+    );
+    assert_eq!(
+        creds_b.get_api_key(SYNC_BEARER_TOKEN_KEY).expect("tok").as_deref(),
+        Some("old-token")
+    );
+    assert_eq!(
+        creds_b.get_api_key(SYNC_E2EE_PASSPHRASE_KEY).expect("pass").as_deref(),
+        Some("old-pass")
+    );
+
+    // One complete link is all device B needs.
+    let uri = complete;
     client
         .connect_pairing(parse_sync_pairing_link(&uri).expect("parse"))
         .await

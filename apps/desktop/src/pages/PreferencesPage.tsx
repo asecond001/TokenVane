@@ -830,7 +830,7 @@ export function PreferencesPage({
     // `null` reads the system clipboard natively.
     mutationFn: (link: string | null) => ipc.inspectSyncPairingLink(link),
     onSuccess: (preview: SyncPairingPreview) => {
-      if (preview.replaces_worker_host) {
+      if (preview.replaces_worker_host || preview.disables_e2ee) {
         setPairingToConfirm(preview);
       } else {
         connectPairingMutation.mutate(preview.link);
@@ -1617,15 +1617,24 @@ export function PreferencesPage({
             {pairingToConfirm && (
               <div
                 role="alertdialog"
-                aria-label="替换同步服务"
+                aria-label="确认更改同步连接"
                 className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg text-[11.5px]"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   border: '1px solid var(--border-strong)',
                 }}
               >
-                <span className="break-all">
-                  将 {pairingToConfirm.replaces_worker_host} 替换为 {pairingToConfirm.worker_host}
+                <span className="space-y-0.5">
+                  {pairingToConfirm.replaces_worker_host && (
+                    <span className="block break-all">
+                      将 {pairingToConfirm.replaces_worker_host} 替换为 {pairingToConfirm.worker_host}
+                    </span>
+                  )}
+                  {pairingToConfirm.disables_e2ee && (
+                    <span className="block" style={{ color: 'var(--accent-rose)' }}>
+                      此链接未加密，连接后将关闭端到端加密
+                    </span>
+                  )}
                 </span>
                 <span className="flex items-center gap-2 shrink-0">
                   <button
@@ -1650,7 +1659,7 @@ export function PreferencesPage({
                       color: 'var(--accent-primary-fg)',
                     }}
                   >
-                    替换并连接
+                    {pairingToConfirm.replaces_worker_host ? '替换并连接' : '仍要连接'}
                   </button>
                 </span>
               </div>
@@ -2118,6 +2127,11 @@ export function PreferencesPage({
                       <span>配对码包含口令</span>
                     </label>
                   )}
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {pairingBundle.includes_passphrase
+                    ? '含访问令牌和加密口令，请勿分享给他人'
+                    : '含访问令牌，请勿分享给他人'}
                 </div>
               </div>
             </div>

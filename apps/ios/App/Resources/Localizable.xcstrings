@@ -194,6 +194,12 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "将替换 · %@" } }
       }
     },
+    "pairing.summary.disables_e2ee": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Turns off end-to-end encryption" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将关闭端到端加密" } }
+      }
+    },
     "pairing.error.invalid": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Invalid pairing payload" } },
