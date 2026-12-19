@@ -1423,9 +1423,12 @@ public struct DesktopPairingPayload: Codable, Equatable, Sendable {
             throw PairingError.emptyToken
         }
         let cleanedKey = decoded.key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Every trailing slash goes, as the core does before storing the address.
+        var storedURL = cleanedURL
+        while storedURL.hasSuffix("/") { storedURL.removeLast() }
         return DesktopPairingPayload(
             v: decoded.v,
-            url: cleanedURL.hasSuffix("/") ? String(cleanedURL.dropLast()) : cleanedURL,
+            url: storedURL,
             token: cleanedToken,
             e2ee: decoded.e2ee,
             key: cleanedKey?.isEmpty == true ? nil : cleanedKey

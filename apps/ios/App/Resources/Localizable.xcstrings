@@ -298,6 +298,12 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "保存失败" } }
       }
     },
+    "pairing.status.token_rejected": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The access token in this pairing link is no longer valid. Copy a new link on the original device." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对链接中的访问令牌已失效，请在原设备重新复制" } }
+      }
+    },
     "pairing.status.needs_passphrase": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Imported; enter E2EE passphrase and save" } },

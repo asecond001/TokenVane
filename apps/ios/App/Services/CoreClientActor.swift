@@ -190,9 +190,9 @@ public actor CoreClientActor {
         )
     }
 
-    /// Switches configuration and credentials in a single step. A blank token keeps the saved one, but only for
-    /// the same Worker. The old token is out of the way before the address changes, so no failure can leave a
-    /// token with a foreign Worker.
+    /// Switches configuration and credentials in a single step. A blank token or passphrase keeps the saved one,
+    /// but only for the same Worker (and the passphrase only while encryption stays on). Old secrets are out of the
+    /// way before the address changes, so no failure can leave them with a foreign Worker.
     func saveSyncConnection(
         enabled: Bool,
         workerURL: String?,
@@ -209,22 +209,45 @@ public actor CoreClientActor {
         while newURL.hasSuffix("/") { newURL.removeLast() }
         let switchesWorker = !newURL.isEmpty && newURL != previousURL
         let replacesToken = token.isEmpty ? switchesWorker : token != previousToken
-        if replacesToken {
-            try secrets.deleteSecret(account: .syncBearerToken)
+        // With encryption off the passphrase field is hidden, so whatever it still holds is ignored. A passphrase
+        // kept from another Worker would upload data the devices there cannot read, so switching always removes it
+        // first and only a passphrase given now is written once the new address is stored.
+        let dropsPassphrase = !e2eeEnabled || switchesWorker
+        let newPassphrase = e2eeEnabled && !passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? passphrase : nil
+
+        // Everything removed so far, to put back while the old address is still the stored one.
+        var removed: [(account: KeychainSecretAccount, value: String)] = []
+        func restoreRemoved() {
+            for item in removed {
+                try? secrets.saveSecret(item.value, account: item.account)
+            }
+        }
+        do {
+            if replacesToken {
+                try secrets.deleteSecret(account: .syncBearerToken)
+                if let previousToken { removed.append((.syncBearerToken, previousToken)) }
+            }
+            if dropsPassphrase, let previousPassphrase = try secrets.loadSecret(account: .e2eePassphrase) {
+                try secrets.deleteSecret(account: .e2eePassphrase)
+                removed.append((.e2eePassphrase, previousPassphrase))
+            }
+        } catch {
+            restoreRemoved()
+            throw error
         }
         do {
             try updateSyncConfig(enabled: enabled, workerURL: workerURL, e2eeEnabled: e2eeEnabled)
         } catch {
-            // The core may have stored the new address and failed afterwards.
-            if replacesToken, let previousToken, try getBootstrap().syncConfig.workerUrl == previousURL {
-                try? secrets.saveSecret(previousToken, account: .syncBearerToken)
+            // The core may have stored the new address and failed afterwards; restore only when the
+            // stored address is confirmed to be the old one.
+            if let state = try? getBootstrap(), state.syncConfig.workerUrl == previousURL {
+                restoreRemoved()
             }
             throw error
         }
-        if !passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try secrets.saveSecret(passphrase, account: .e2eePassphrase)
-        } else if !e2eeEnabled {
-            try secrets.deleteSecret(account: .e2eePassphrase)
+        if let newPassphrase {
+            try secrets.saveSecret(newPassphrase, account: .e2eePassphrase)
         }
         if replacesToken {
             // Stores nothing when blank.

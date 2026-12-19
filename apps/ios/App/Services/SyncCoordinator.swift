@@ -383,13 +383,7 @@ public final class SyncCoordinator {
             while hasMore && iterations < 50 {
                 try Task.checkCancellation()
                 iterations += 1
-                var components = URLComponents(url: baseURL.appendingPathComponent("v1/sync/pull"), resolvingAgainstBaseURL: false)
-                components?.queryItems = [
-                    URLQueryItem(name: "since", value: String(sinceMs)),
-                    URLQueryItem(name: "exclude_device", value: viewerId),
-                    URLQueryItem(name: "limit", value: "200")
-                ]
-                guard let url = components?.url else {
+                guard let url = Self.pullURL(base: baseURL, since: sinceMs, excludeDevice: viewerId, limit: 200) else {
                     throw URLError(.badURL)
                 }
 
@@ -432,6 +426,34 @@ public final class SyncCoordinator {
             emitState(Task.isCancelled || error is CancellationError ? .offline : .error(error.localizedDescription))
             return false
         }
+    }
+
+    /// The pull endpoint, built the same way for real pulls and for the token check so both reach the same route.
+    static func pullURL(base: URL, since: Int64, excludeDevice: String?, limit: Int) -> URL? {
+        var components = URLComponents(url: base.appendingPathComponent("v1/sync/pull"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "since", value: String(since))]
+            + (excludeDevice.map { [URLQueryItem(name: "exclude_device", value: $0)] } ?? [])
+            + [URLQueryItem(name: "limit", value: String(limit))]
+        return components?.url
+    }
+
+    /// Whether the Worker turns this token away, asked with a pull past the newest record so no data comes back.
+    /// Only an explicit 401/403 counts: being offline or any other answer must not block connecting.
+    public func workerRejectsToken(workerURL: String, bearerToken: String) async -> Bool {
+        // Stored addresses lose every trailing slash; check the same one the pulls will use.
+        var address = workerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while address.hasSuffix("/") { address.removeLast() }
+        guard let base = URL(string: address),
+              let url = Self.pullURL(base: base, since: 9_007_199_254_740_991, excludeDevice: nil, limit: 1) else {
+            return false
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue("Bearer \(bearerToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        guard let (_, response) = try? await session.data(for: req), let http = response as? HTTPURLResponse else {
+            return false
+        }
+        return http.statusCode == 401 || http.statusCode == 403
     }
 
     public func probeHealth(workerURL: String, bearerToken: String?) async -> Result<String, Error> {

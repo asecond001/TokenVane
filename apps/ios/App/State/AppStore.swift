@@ -263,6 +263,9 @@ public final class AppStore {
     /// Pairing payload parsed from a deep link / QR / clipboard, awaiting user confirmation.
     public var pendingPairing: DesktopPairingPayload?
     public var pairingStatusMessage: String?
+    /// Bumped by every change of the sync connection, so a pairing whose token check is still running
+    /// cannot overwrite a connection made after it started.
+    private var syncSetupGeneration = 0
     /// Bumped after every successful sync-config save so editors can re-hydrate their fields.
     public private(set) var syncConfigRevision = 0
     /// Feedback surfaced when Live Activities cannot be started (e.g., disabled in Settings).
@@ -1147,6 +1150,7 @@ public final class AppStore {
         e2eePassphrase: String
     ) async -> Bool {
         guard let core else { return false }
+        syncSetupGeneration &+= 1
         do {
             try await core.saveSyncConnection(
                 enabled: enabled,
@@ -1217,12 +1221,27 @@ public final class AppStore {
 
     public func confirmPairing(_ payload: DesktopPairingPayload) async {
         pendingPairing = nil
+        syncSetupGeneration &+= 1
+        let generation = syncSetupGeneration
+        // A stale link must not overwrite a token that still works.
+        if !isDemoMode, !stageDemoPairing, let syncCoordinator {
+            let rejected = await syncCoordinator.workerRejectsToken(workerURL: payload.url, bearerToken: payload.token)
+            // Another pairing, save or deployment started meanwhile and owns the connection now.
+            guard generation == syncSetupGeneration else { return }
+            if rejected {
+                pairingStatusMessage = L10n.tr(
+                    "pairing.status.token_rejected",
+                    default: "配对链接中的访问令牌已失效，请在原设备重新复制"
+                )
+                return
+            }
+        }
         let ok = await saveSyncSettings(
             enabled: true,
             workerURL: payload.url,
             bearerToken: payload.token,
             e2eeEnabled: payload.e2ee,
-            // Empty keeps any passphrase already stored in Keychain.
+            // Empty keeps the stored passphrase only for the same Worker with encryption on.
             e2eePassphrase: payload.key ?? ""
         )
         guard ok else {
@@ -1518,6 +1537,7 @@ public final class AppStore {
         e2eePassphrase: String?
     ) async -> CloudSyncProvisionOutcome? {
         guard let syncCoordinator else { return nil }
+        syncSetupGeneration &+= 1
         isProvisioning = true
         provisionStep = .preparing
         lastErrorMessage = nil

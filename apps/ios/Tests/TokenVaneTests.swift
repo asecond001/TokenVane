@@ -382,6 +382,181 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "new-tok")
         try await connect("https://third.tokenvane.local", "")
         XCTAssertNil(try secrets.loadSecret(account: .syncBearerToken))
+
+        // So does a blank passphrase: one kept from another Worker would encrypt for the wrong devices.
+        func connectEncrypted(_ url: String, _ token: String, _ passphrase: String) async throws {
+            try await core.saveSyncConnection(
+                enabled: true, workerURL: url, bearerToken: token, e2eeEnabled: true, passphrase: passphrase, secrets: secrets
+            )
+        }
+        try await connectEncrypted("https://third.tokenvane.local", "third-tok", "third-pass")
+        try await connectEncrypted("https://third.tokenvane.local/", "", "")
+        XCTAssertEqual(try secrets.loadSecret(account: .e2eePassphrase), "third-pass")
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "third-tok")
+        try await connectEncrypted("https://fourth.tokenvane.local", "fourth-tok", "")
+        XCTAssertNil(try secrets.loadSecret(account: .e2eePassphrase))
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "fourth-tok")
+        try await connectEncrypted("https://fourth.tokenvane.local", "", "fourth-pass")
+        try await connectEncrypted("https://fifth.tokenvane.local", "fifth-tok", "fifth-pass")
+        XCTAssertEqual(try secrets.loadSecret(account: .e2eePassphrase), "fifth-pass")
+
+        // With encryption off the hidden passphrase field is ignored and the stored one removed.
+        try await core.saveSyncConnection(
+            enabled: true, workerURL: "https://sixth.tokenvane.local", bearerToken: "sixth-tok",
+            e2eeEnabled: false, passphrase: "fifth-pass", secrets: secrets
+        )
+        XCTAssertNil(try secrets.loadSecret(account: .e2eePassphrase))
+        try await connectEncrypted("https://sixth.tokenvane.local", "", "")
+        XCTAssertNil(try secrets.loadSecret(account: .e2eePassphrase))
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "sixth-tok")
+    }
+
+    func testFailedSecretRemovalKeepsWorkingConnection() async throws {
+        final class FailingRemovalStore: SecretStoring, @unchecked Sendable {
+            let inner = InMemorySecretStore()
+            var failingAccount: KeychainSecretAccount?
+            func saveSecret(_ value: String, account: KeychainSecretAccount) throws {
+                try inner.saveSecret(value, account: account)
+            }
+            func loadSecret(account: KeychainSecretAccount) throws -> String? {
+                try inner.loadSecret(account: account)
+            }
+            func deleteSecret(account: KeychainSecretAccount) throws {
+                if account == failingAccount { throw URLError(.cannotRemoveFile) }
+                try inner.deleteSecret(account: account)
+            }
+        }
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("removal.sqlite").path,
+            localDeviceName: "iPhone-Removal",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = FailingRemovalStore()
+        try await core.saveSyncConnection(
+            enabled: true, workerURL: "https://a.tokenvane.local", bearerToken: "a-tok",
+            e2eeEnabled: true, passphrase: "a-pass", secrets: secrets
+        )
+        secrets.failingAccount = .e2eePassphrase
+        do {
+            try await core.saveSyncConnection(
+                enabled: true, workerURL: "https://b.tokenvane.local", bearerToken: "b-tok",
+                e2eeEnabled: true, passphrase: "", secrets: secrets
+            )
+            XCTFail("removing the old passphrase failed")
+        } catch {}
+        let state = try await core.getBootstrap()
+        XCTAssertEqual(state.syncConfig.workerUrl, "https://a.tokenvane.local")
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "a-tok")
+        XCTAssertEqual(try secrets.loadSecret(account: .e2eePassphrase), "a-pass")
+    }
+
+    @MainActor
+    func testStalePairingTokenKeepsWorkingConnection() async throws {
+        final class RequestLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entries: [String] = []
+            var all: [String] { lock.withLock { entries } }
+            func add(_ entry: String) { lock.withLock { entries.append(entry) } }
+        }
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "tokenvane.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("probe.sqlite").path,
+            localDeviceName: "iPhone-Probe",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        try await core.saveSyncConnection(
+            enabled: true, workerURL: "https://live.tokenvane.local", bearerToken: "live-tok",
+            e2eeEnabled: true, passphrase: "live-pass", secrets: secrets
+        )
+
+        let mockId = "probe-\(UUID().uuidString)"
+        let log = RequestLog()
+        let gate = DispatchSemaphore(value: 0)
+        MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            log.add("\(request.httpMethod ?? "") \(request.url?.absoluteString ?? "") \(auth)")
+            if request.url?.host == "slow.tokenvane.local" { _ = gate.wait(timeout: .now() + 5) }
+            let status: Int
+            switch auth {
+            case "Bearer dead-tok": status = 401
+            case "Bearer gone-tok": status = 403
+            case "Bearer err-tok": status = 500
+            case "Bearer down-tok": throw URLError(.notConnectedToInternet)
+            default: status = 200
+            }
+            let body = #"{"ok":true,"server_seq_ms":0,"next_since_ms":0,"has_more":false,"items":[]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+        let coordinator = SyncCoordinator(core: core, secrets: secrets, session: makeMockSession(id: mockId))
+
+        // Only an explicit refusal counts; offline or a server error must not block connecting.
+        let rejectsDead = await coordinator.workerRejectsToken(workerURL: " https://live.tokenvane.local/ ", bearerToken: "dead-tok")
+        XCTAssertTrue(rejectsDead)
+        XCTAssertEqual(log.all, ["GET https://live.tokenvane.local/v1/sync/pull?since=9007199254740991&limit=1 Bearer dead-tok"])
+        let rejectsGone = await coordinator.workerRejectsToken(workerURL: "https://live.tokenvane.local", bearerToken: "gone-tok")
+        XCTAssertTrue(rejectsGone)
+        for token in ["ok-tok", "err-tok", "down-tok"] {
+            let rejected = await coordinator.workerRejectsToken(workerURL: "https://live.tokenvane.local", bearerToken: token)
+            XCTAssertFalse(rejected, token)
+        }
+        // The check reaches the same route as a real pull, even when the address carries a query or fragment.
+        for address in ["https://live.tokenvane.local?source=link", "https://live.tokenvane.local/#fragment", "https://live.tokenvane.local///"] {
+            let rejected = await coordinator.workerRejectsToken(workerURL: address, bearerToken: "dead-tok")
+            XCTAssertTrue(rejected, address)
+            XCTAssertTrue(
+                log.all.last?.hasPrefix("GET https://live.tokenvane.local/v1/sync/pull?since=9007199254740991&limit=1") == true,
+                log.all.last ?? address
+            )
+        }
+
+        // A stale link leaves the working connection untouched.
+        let notifier = QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false)
+        let store = AppStore(
+            core: core,
+            secrets: secrets,
+            syncCoordinator: coordinator,
+            resetNotifier: notifier,
+            userDefaults: defaults,
+            demoMode: false,
+            stageDemoPairing: false
+        )
+        let stale = try DesktopPairingPayload.parse(
+            "tokenvane://pair?v=1&url=https%3A%2F%2Fother.tokenvane.local&token=dead-tok&e2ee=1&key=other-pass"
+        )
+        await store.confirmPairing(stale)
+        XCTAssertEqual(
+            store.pairingStatusMessage,
+            L10n.tr("pairing.status.token_rejected", default: "配对链接中的访问令牌已失效，请在原设备重新复制")
+        )
+        XCTAssertNil(store.pendingPairing)
+        var state = try await core.getBootstrap()
+        XCTAssertEqual(state.syncConfig.workerUrl, "https://live.tokenvane.local")
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "live-tok")
+        XCTAssertEqual(try secrets.loadSecret(account: .e2eePassphrase), "live-pass")
+
+        // A pairing whose check answers late must not replace one confirmed after it.
+        let slow = try DesktopPairingPayload.parse("tokenvane://pair?v=1&url=https%3A%2F%2Fslow.tokenvane.local&token=slow-tok&e2ee=0")
+        let fresh = try DesktopPairingPayload.parse("tokenvane://pair?v=1&url=https%3A%2F%2Ffresh.tokenvane.local&token=fresh-tok&e2ee=0")
+        let late = Task { await store.confirmPairing(slow) }
+        for _ in 0..<300 where !log.all.contains(where: { $0.contains("slow.tokenvane.local") }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await store.confirmPairing(fresh)
+        gate.signal()
+        await late.value
+        coordinator.stopForegroundPolling()
+        state = try await core.getBootstrap()
+        XCTAssertEqual(state.syncConfig.workerUrl, "https://fresh.tokenvane.local")
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "fresh-tok")
+        XCTAssertEqual(store.pairingStatusMessage, L10n.tr("pairing.status.completed", default: "配对已完成"))
     }
 
     @MainActor
@@ -543,34 +718,39 @@ final class TokenVaneTests: XCTestCase {
             )
         }
 
+        // Real-world spacing: the steps are hours apart, well outside the tolerance around a reset time.
+        let t0: Int64 = 1_800_000_000_000
+        let hour: Int64 = 3_600_000
+        func at(_ hours: Double) -> Int64 { t0 + Int64(hours * Double(hour)) }
+
         // Cold start establishes baseline only
         let r1 = QuotaResetDetector.detectResets(
             previous: [:],
-            current: [makeSub(used: 78.0, resetsAt: 10_000, updatedAt: 1_000)],
-            nowMs: 1_000
+            current: [makeSub(used: 78.0, resetsAt: at(5), updatedAt: at(0))],
+            nowMs: at(0)
         )
         XCTAssertTrue(r1.events.isEmpty)
 
         // Normal jitter / climb should not alert
         let r2 = QuotaResetDetector.detectResets(
             previous: r1.baselines,
-            current: [makeSub(used: 76.0, resetsAt: 10_000, updatedAt: 2_000)],
-            nowMs: 2_000
+            current: [makeSub(used: 76.0, resetsAt: at(5), updatedAt: at(0.5))],
+            nowMs: at(0.5)
         )
         XCTAssertTrue(r2.events.isEmpty)
 
         let r3 = QuotaResetDetector.detectResets(
             previous: r2.baselines,
-            current: [makeSub(used: 84.0, resetsAt: 10_000, updatedAt: 3_000)],
-            nowMs: 3_000
+            current: [makeSub(used: 84.0, resetsAt: at(5), updatedAt: at(1))],
+            nowMs: at(1)
         )
         XCTAssertTrue(r3.events.isEmpty)
 
-        // Bonus grant: 84% -> 35%
+        // Bonus grant well before the reset: 84% -> 35%
         let r4 = QuotaResetDetector.detectResets(
             previous: r3.baselines,
-            current: [makeSub(used: 35.0, resetsAt: 10_000, updatedAt: 4_000)],
-            nowMs: 4_000
+            current: [makeSub(used: 35.0, resetsAt: at(5), updatedAt: at(2))],
+            nowMs: at(2)
         )
         XCTAssertEqual(r4.events.count, 1)
         XCTAssertEqual(r4.events.first?.previousPercent, 84.0)
@@ -579,16 +759,16 @@ final class TokenVaneTests: XCTestCase {
         // Re-evaluating the same 35% snapshot does not duplicate
         let r5 = QuotaResetDetector.detectResets(
             previous: r4.baselines,
-            current: [makeSub(used: 35.0, resetsAt: 10_000, updatedAt: 4_500)],
-            nowMs: 4_500
+            current: [makeSub(used: 35.0, resetsAt: at(5), updatedAt: at(2.5))],
+            nowMs: at(2.5)
         )
         XCTAssertTrue(r5.events.isEmpty)
 
-        // Scheduled reset: 35% -> 0%
+        // Scheduled reset at the predicted time: 35% -> 0%
         let r6 = QuotaResetDetector.detectResets(
             previous: r5.baselines,
-            current: [makeSub(used: 0.0, resetsAt: 28_000, updatedAt: 5_000)],
-            nowMs: 5_000
+            current: [makeSub(used: 0.0, resetsAt: at(10), updatedAt: at(5))],
+            nowMs: at(5)
         )
         XCTAssertEqual(r6.events.count, 1)
         XCTAssertEqual(r6.events.first?.previousPercent, 35.0)
@@ -597,23 +777,23 @@ final class TokenVaneTests: XCTestCase {
         // Repeated 0% is ignored
         let r7 = QuotaResetDetector.detectResets(
             previous: r6.baselines,
-            current: [makeSub(used: 0.0, resetsAt: 28_000, updatedAt: 6_000)],
-            nowMs: 6_000
+            current: [makeSub(used: 0.0, resetsAt: at(10), updatedAt: at(5.5))],
+            nowMs: at(5.5)
         )
         XCTAssertTrue(r7.events.isEmpty)
 
         // Small usage (8%) followed by full zeroing also triggers
         let r8 = QuotaResetDetector.detectResets(
             previous: r7.baselines,
-            current: [makeSub(used: 8.0, resetsAt: 28_000, updatedAt: 7_000)],
-            nowMs: 7_000
+            current: [makeSub(used: 8.0, resetsAt: at(10), updatedAt: at(6))],
+            nowMs: at(6)
         )
         XCTAssertTrue(r8.events.isEmpty)
 
         let r9 = QuotaResetDetector.detectResets(
             previous: r8.baselines,
-            current: [makeSub(used: 0.0, resetsAt: 46_000, updatedAt: 8_000)],
-            nowMs: 8_000
+            current: [makeSub(used: 0.0, resetsAt: at(15), updatedAt: at(10))],
+            nowMs: at(10)
         )
         XCTAssertEqual(r9.events.count, 1)
     }
