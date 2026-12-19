@@ -13,12 +13,12 @@ use tokvane_collectors::quota_refresh::{activity_refresh_kind, QuotaRefreshKind}
 use tokvane_collectors::{
     build_sync_pairing_uri, bump_provider_auth_epoch, clear_sync_credentials as clear_sync_creds,
     current_provider_auth_epoch, has_sync_credentials, is_cli_auth_pause_error,
-    normalize_worker_url, provision_worker, refresh_provider_balance as collect_provider_balance,
+    normalize_worker_url, parse_sync_pairing_link, provision_worker, refresh_provider_balance as collect_provider_balance,
     refresh_provider_balance_force as collect_provider_balance_force,
     set_sync_credentials as set_sync_creds, BalanceRefreshOutcome, CliLoginSessionState,
     CliLoginSessionStatus, CloudSyncProvisionRequest, CollectorError, CredentialManager,
     ProvisionStep, ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
-    SYNC_E2EE_PASSPHRASE_KEY,
+    SYNC_E2EE_PASSPHRASE_KEY, worker_url_host,
 };
 use tokvane_core::analytics::{
     export_monthly_csv, export_monthly_json, AnalyticsFilter, ModelStatsReport, MonthlyQuery,
@@ -1480,7 +1480,9 @@ pub async fn update_sync_config(
 ) -> Result<SyncStatusView, IpcError> {
     let storage = state.storage.clone();
     let sync_client = state.sync_client.clone();
+    let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
+        let _guard = guard;
         let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;
         storage
             .update_sync_config_state(
@@ -1550,7 +1552,9 @@ pub async fn save_cloud_sync_setup(
     let storage = state.storage.clone();
     let credentials = Arc::clone(&state.credentials);
     let sync_client = state.sync_client.clone();
+    let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
+    let _guard = guard;
     let normalized_url = match worker_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(normalize_worker_url(Some(raw)).map_err(IpcError::from)?),
         None => {
@@ -1670,6 +1674,100 @@ pub async fn get_sync_pairing_bundle(
     .await
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncPairingPreview {
+    pub link: String,
+    pub worker_host: String,
+    /// Set when connecting would move this device away from a different configured Worker.
+    pub replaces_worker_host: Option<String>,
+    /// Set when this device syncs encrypted now but the link would switch it to plain uploads.
+    pub disables_e2ee: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncPairingConnectResult {
+    pub status: SyncStatusView,
+    pub initial_sync_error: Option<String>,
+}
+
+/// Show pairing problems as plain text, without the collector error category prefix.
+fn pairing_error(err: CollectorError) -> IpcError {
+    match err {
+        CollectorError::Compliance(message) => IpcError::new("VALIDATION_ERROR", message),
+        other => IpcError::from(other),
+    }
+}
+
+/// Validate a pairing link copied from another device without changing anything.
+/// Reads the system clipboard when `link` is omitted.
+#[tauri::command]
+pub async fn inspect_sync_pairing_link(
+    state: State<'_, AppState>,
+    link: Option<String>,
+) -> Result<SyncPairingPreview, IpcError> {
+    let storage = state.storage.clone();
+    run_blocking(move || {
+        let link = match link {
+            Some(link) => link,
+            None => arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.get_text())
+                .map_err(|err| match err {
+                    arboard::Error::ContentNotAvailable => IpcError::new(
+                        "CLIPBOARD_EMPTY",
+                        "剪贴板中没有配对链接，请先在已同步的设备上复制",
+                    ),
+                    _ => IpcError::new(
+                        "CLIPBOARD_UNAVAILABLE",
+                        "无法读取剪贴板，请重试，或将链接粘贴到「连接已有 Worker」的服务地址栏",
+                    ),
+                })?,
+        };
+        let pairing = parse_sync_pairing_link(&link).map_err(pairing_error)?;
+        let cfg = storage.get_sync_config_state().map_err(IpcError::from)?;
+        let disables_e2ee = cfg.enabled && cfg.e2ee_enabled && !pairing.e2ee_enabled;
+        let replaces_worker_host = cfg
+            .worker_url
+            .filter(|current| cfg.enabled && *current != pairing.worker_url)
+            .map(|current| worker_url_host(&current));
+        Ok(SyncPairingPreview {
+            worker_host: pairing.worker_host(),
+            replaces_worker_host,
+            disables_e2ee,
+            link,
+        })
+    })
+    .await
+}
+
+/// Connect this device to an existing Worker from a pairing link and run the first sync.
+#[tauri::command]
+pub async fn connect_sync_pairing_link(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    link: String,
+) -> Result<SyncPairingConnectResult, IpcError> {
+    let pairing = parse_sync_pairing_link(&link).map_err(pairing_error)?;
+    state
+        .sync_client
+        .connect_pairing(pairing)
+        .await
+        .map_err(pairing_error)?;
+    let initial_sync_error = match state.sync_client.trigger_now().await {
+        Ok(report) => {
+            let _ = app.emit("usage-updated", &report);
+            None
+        }
+        Err(err) => Some(pairing_error(err).message),
+    };
+    let sync_client = state.sync_client.clone();
+    let status =
+        run_blocking(move || sync_client.status_view().map_err(IpcError::from)).await?;
+    Ok(SyncPairingConnectResult {
+        status,
+        initial_sync_error,
+    })
+}
+
 #[tauri::command]
 pub async fn provision_cloud_sync_worker(
     app: AppHandle,
@@ -1701,7 +1799,9 @@ pub async fn provision_cloud_sync_worker(
         let passphrase = artifacts.e2ee_passphrase.clone();
         let worker_url = artifacts.worker_url.clone();
         let e2ee_enabled = req.e2ee_enabled;
+        let guard = sync_client.lock_configuration().await;
         run_blocking(move || {
+            let _guard = guard;
             set_sync_creds(credentials.as_ref(), Some(&bearer_token), passphrase.as_deref())
                 .map_err(IpcError::from)?;
             let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;

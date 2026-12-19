@@ -5,6 +5,7 @@ import { disable as disableAutostart, enable as enableAutostart } from '@tauri-a
 import {
   Check,
   Cloud,
+  ClipboardPaste,
   Copy,
   Download,
   KeyRound,
@@ -50,6 +51,7 @@ import type {
   CurrencyCode,
   SyncEnvelopeV1,
   SyncPairingBundle,
+  SyncPairingPreview,
   SyncStatusView,
   ThemeMode,
 } from '../types/ipc';
@@ -168,7 +170,9 @@ export function PreferencesPage({
   const [cfAccountIdInput, setCfAccountIdInput] = useState('');
   const [pairingBundle, setPairingBundle] = useState<SyncPairingBundle | null>(null);
   const [pairingExpanded, setPairingExpanded] = useState(false);
-  const [includePassphraseInPairing, setIncludePassphraseInPairing] = useState(false);
+  // On by default so one scan or paste is enough to connect another device.
+  const [includePassphraseInPairing, setIncludePassphraseInPairing] = useState(true);
+  const [pairingToConfirm, setPairingToConfirm] = useState<SyncPairingPreview | null>(null);
   const [pairingCopied, setPairingCopied] = useState(false);
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
@@ -768,12 +772,14 @@ export function PreferencesPage({
       await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
       await queryClient.invalidateQueries({ queryKey: ['devices'] });
       await queryClient.invalidateQueries({ queryKey: ['remote-subscriptions'] });
-      setIncludePassphraseInPairing(res.pairing.includes_passphrase);
+      if (res.status.e2ee_enabled) {
+        setIncludePassphraseInPairing(res.pairing.includes_passphrase);
+      }
       setPairingBundle(res.pairing);
       setPairingExpanded(true);
       setNotice({
         text: res.initial_sync_ok
-          ? 'Worker 已部署并完成首次同步，可用移动端扫码配对'
+          ? 'Worker 已部署并完成首次同步，其他设备扫码或粘贴链接即可连接'
           : 'Worker 已部署，首次同步将在边缘路由生效后自动重试',
         kind: 'success',
       });
@@ -786,6 +792,59 @@ export function PreferencesPage({
       });
     },
   });
+
+  const connectPairingMutation = useMutation({
+    mutationFn: (link: string) => ipc.connectSyncPairingLink(link),
+    onSuccess: async ({ status, initial_sync_error }) => {
+      setPairingToConfirm(null);
+      lastSyncCfgSnapshotRef.current = {
+        enabled: status.enabled,
+        worker_url: status.worker_url ?? '',
+        e2ee_enabled: status.e2ee_enabled,
+      };
+      setSyncEnabledDraft(status.enabled);
+      setSyncWorkerUrlDraft(status.worker_url ?? '');
+      setSyncE2eeDraft(status.e2ee_enabled);
+      setSyncBearerTokenInput('');
+      setSyncPassphraseInput('');
+      setPairingBundle(null);
+      setPairingExpanded(false);
+      queryClient.setQueryData<SyncStatusView>(['sync-status'], status);
+      setNotice(
+        initial_sync_error
+          ? { text: `已保存连接，但首次同步失败：${initial_sync_error}`, kind: 'error' }
+          : { text: '已连接并完成首次同步', kind: 'success' }
+      );
+      await queryClient.invalidateQueries();
+    },
+    onError: (err: unknown) => {
+      setPairingToConfirm(null);
+      setNotice({
+        text: err instanceof Error ? err.message : '连接失败',
+        kind: 'error',
+      });
+    },
+  });
+
+  const inspectPairingMutation = useMutation({
+    // `null` reads the system clipboard natively.
+    mutationFn: (link: string | null) => ipc.inspectSyncPairingLink(link),
+    onSuccess: (preview: SyncPairingPreview) => {
+      if (preview.replaces_worker_host || preview.disables_e2ee) {
+        setPairingToConfirm(preview);
+      } else {
+        connectPairingMutation.mutate(preview.link);
+      }
+    },
+    onError: (err: unknown) => {
+      setPairingToConfirm(null);
+      setNotice({
+        text: err instanceof Error ? err.message : '读取配对链接失败',
+        kind: 'error',
+      });
+    },
+  });
+  const pairingImportBusy = inspectPairingMutation.isPending || connectPairingMutation.isPending;
 
   const clearSyncCredsMutation = useMutation({
     mutationFn: () => ipc.clearSyncCredentials(),
@@ -1531,6 +1590,81 @@ export function PreferencesPage({
               </label>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => inspectPairingMutation.mutate(null)}
+                disabled={
+                  pairingImportBusy ||
+                  saveCloudSyncSetupMutation.isPending ||
+                  provisionWorkerMutation.isPending
+                }
+                className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-strong)',
+                }}
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>{pairingImportBusy ? '连接中…' : '粘贴配对链接'}</span>
+              </button>
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                已在其他设备开启同步时使用
+              </span>
+            </div>
+
+            {pairingToConfirm && (
+              <div
+                role="alertdialog"
+                aria-label="确认更改同步连接"
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-strong)',
+                }}
+              >
+                <span className="space-y-0.5">
+                  {pairingToConfirm.replaces_worker_host && (
+                    <span className="block break-all">
+                      将 {pairingToConfirm.replaces_worker_host} 替换为 {pairingToConfirm.worker_host}
+                    </span>
+                  )}
+                  {pairingToConfirm.disables_e2ee && (
+                    <span className="block" style={{ color: 'var(--accent-rose)' }}>
+                      此链接未加密，连接后将关闭端到端加密
+                    </span>
+                  )}
+                </span>
+                <span className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPairingToConfirm(null)}
+                    disabled={connectPairingMutation.isPending}
+                    className="btn-interactive px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                    style={{
+                      border: '1px solid var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => connectPairingMutation.mutate(pairingToConfirm.link)}
+                    disabled={connectPairingMutation.isPending}
+                    className="btn-primary px-2.5 py-1 rounded-lg font-medium cursor-pointer disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--accent-primary)',
+                      color: 'var(--accent-primary-fg)',
+                    }}
+                  >
+                    {pairingToConfirm.replaces_worker_host ? '替换并连接' : '仍要连接'}
+                  </button>
+                </span>
+              </div>
+            )}
+
             <div className="seg-group" role="group" aria-label="连接方式">
               {(
                 [
@@ -1733,6 +1867,15 @@ export function PreferencesPage({
                     placeholder="https://tokenvane-sync.your-subdomain.workers.dev"
                     value={syncWorkerUrlDraft}
                     onChange={(e) => setSyncWorkerUrlDraft(e.target.value)}
+                    onPaste={(e) => {
+                      // A whole pairing link pasted here connects directly, which also covers
+                      // systems that deny programmatic clipboard access.
+                      const text = e.clipboardData.getData('text').trim();
+                      if (/^tokenvane:\/\//i.test(text)) {
+                        e.preventDefault();
+                        if (!pairingImportBusy) inspectPairingMutation.mutate(text);
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 text-[12px] font-mono rounded-lg outline-none"
                     style={SYNC_FIELD_STYLE}
                   />
@@ -1859,7 +2002,7 @@ export function PreferencesPage({
                   }}
                 >
                   <QrCode className="w-3.5 h-3.5" />
-                  <span>{pairingExpanded && pairingBundle ? '收起配对码' : '移动端配对'}</span>
+                  <span>{pairingExpanded && pairingBundle ? '收起配对码' : '配对其他设备'}</span>
                 </button>
               )}
 
@@ -1907,7 +2050,7 @@ export function PreferencesPage({
           </div>
         </div>
 
-        {/* Mobile QR & Pairing Link */}
+        {/* Pairing QR & link for other devices */}
         {pairingExpanded && pairingBundle && (
           <div
             data-testid="mobile-pairing-panel"
@@ -1917,7 +2060,7 @@ export function PreferencesPage({
             <div className="col-span-4 space-y-1">
               <div className="flex items-center gap-1.5 text-[13px] font-medium">
                 <QrCode className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
-                <span>移动端扫码配对</span>
+                <span>扫码或粘贴链接配对</span>
               </div>
             </div>
 
@@ -1936,7 +2079,7 @@ export function PreferencesPage({
                 <input
                   type="text"
                   readOnly
-                  aria-label="移动端配对链接"
+                  aria-label="配对链接"
                   value={pairingBundle.pairing_uri}
                   onFocus={(e) => e.currentTarget.select()}
                   className="w-full px-2.5 py-1.5 text-[11px] font-mono rounded-lg outline-none select-all"
@@ -1984,6 +2127,11 @@ export function PreferencesPage({
                       <span>配对码包含口令</span>
                     </label>
                   )}
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {pairingBundle.includes_passphrase
+                    ? '含访问令牌和加密口令，请勿分享给他人'
+                    : '含访问令牌，请勿分享给他人'}
                 </div>
               </div>
             </div>

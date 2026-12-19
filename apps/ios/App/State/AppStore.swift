@@ -1189,6 +1189,28 @@ public final class AppStore {
         }
     }
 
+    /// Connects from a link the user scanned or pasted inside the app. Only replacing a different
+    /// Worker or turning off encryption needs another confirmation; links opened from outside the
+    /// app always ask.
+    public func importPairing(raw: String) async {
+        guard stagePairing(raw: raw), let payload = pendingPairing else { return }
+        if replacedWorkerHost(for: payload) == nil, !disablesEncryption(payload) {
+            await confirmPairing(payload)
+        }
+    }
+
+    /// Whether this device syncs encrypted now but the pairing would switch it to plain transfer.
+    public func disablesEncryption(_ payload: DesktopPairingPayload) -> Bool {
+        syncConfigConfigured && bootstrap?.syncConfig.e2eeEnabled == true && !payload.e2ee
+    }
+
+    /// Host of the configured Worker this pairing would replace, if it is a different one.
+    public func replacedWorkerHost(for payload: DesktopPairingPayload) -> String? {
+        guard syncConfigConfigured, let current = bootstrap?.syncConfig.workerUrl else { return nil }
+        let currentHost = URL(string: current)?.host
+        return currentHost == URL(string: payload.url)?.host ? nil : currentHost ?? current
+    }
+
     public func cancelPendingPairing() {
         pendingPairing = nil
     }

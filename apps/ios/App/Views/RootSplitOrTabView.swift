@@ -80,12 +80,11 @@ public struct RootSplitOrTabView: View {
             L10n.trFormat("pairing.summary.worker", default: "Worker · %@", host),
             L10n.trFormat("pairing.summary.mode", default: "传输 · %@", mode)
         ]
-        if store.syncConfigConfigured,
-           let current = store.bootstrap?.syncConfig.workerUrl,
-           URL(string: current)?.host != URL(string: payload.url)?.host {
-            lines.append(
-                L10n.trFormat("pairing.summary.replace", default: "将替换 · %@", URL(string: current)?.host ?? current)
-            )
+        if let replaced = store.replacedWorkerHost(for: payload) {
+            lines.append(L10n.trFormat("pairing.summary.replace", default: "将替换 · %@", replaced))
+        }
+        if store.disablesEncryption(payload) {
+            lines.append(L10n.tr("pairing.summary.disables_e2ee", default: "将关闭端到端加密"))
         }
         return lines.joined(separator: "\n")
     }

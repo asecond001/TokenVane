@@ -27,4 +27,5 @@
    ```bash
    curl https://<你的-worker-子域名>.workers.dev/healthz
    ```
-6. 打开 TokenVane 桌面端 **偏好设置 -> 云端多端同步**，填入 Worker 地址和 `SYNC_TOKEN`。如需端到端加密，勾选 **E2EE** 并在各设备间使用相同的加密口令。
+6. 打开 TokenVane 桌面端 **偏好设置 -> 云端多端同步**，填入 Worker 地址和 `SYNC_TOKEN`。如需端到端加密，勾选 **E2EE** 并设置加密口令。
+7. 在其他设备上扫描配对二维码，或复制配对链接后点击 **粘贴配对链接** 即可连接，无需再次部署。

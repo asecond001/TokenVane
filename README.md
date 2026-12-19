@@ -34,7 +34,7 @@ TokenVane 是一款面向开发者的桌面端与原生 iOS/iPadOS AI Token 用�
 1. 前往 [GitHub Releases](https://github.com/asecond001/TokenVane/releases) 下载安装包，安装并启动后，TokenVane 会自动识别本机已安装的受支持 AI 编程工具并开始统计。
    - **Windows**：`.msi` 或 `.exe`。
    - **macOS 13.3 及以上（Apple 芯片与 Intel 通用）**：打开 `.dmg`，将 TokenVane 拖入「应用程序」。当前版本未经 Apple 公证，首次打开会被系统拦截，请前往 **系统设置 -> 隐私与安全性**，点击「仍要打开」。应用更新后，系统可能再次询问是否允许访问钥匙串中的 TokenVane 凭据。
-2. 如需在多台电脑与手机间同步用量，可在桌面端打开 **偏好设置 -> 云端同步**，按引导一键部署个人 Cloudflare Worker，随后在 iOS 端扫码完成配对。
+2. 如需在多台电脑与手机间同步用量，可在桌面端打开 **偏好设置 -> 云端同步**，按引导一键部署个人 Cloudflare Worker。其他设备只需连接一次：iOS 端扫码，或在任意 Windows、macOS、iOS 设备上复制「配对链接」后点击 **粘贴配对链接**。链接内含访问令牌与加密口令，请勿公开分享。
 
 ---
 
@@ -68,4 +68,4 @@ TokenVane is a desktop and native iOS/iPadOS AI token usage monitor for develope
 1. Download the installer from [GitHub Releases](https://github.com/asecond001/TokenVane/releases). Launch TokenVane to automatically detect supported local AI coding tools and start tracking.
    - **Windows**: `.msi` or `.exe`.
    - **macOS 13.3 or later (universal: Apple Silicon and Intel)**: open the `.dmg` and drag TokenVane into Applications. The app is not notarized by Apple yet, so the first launch is blocked; go to **System Settings -> Privacy & Security** and click "Open Anyway". After an app update, macOS may ask again for access to TokenVane's Keychain items.
-2. To sync usage across your desktops and phone, open **Preferences -> Cloud Sync** in the desktop app to set up your own Cloudflare Worker, then scan the QR code from the iOS app to pair.
+2. To sync usage across your desktops and phone, open **Preferences -> Cloud Sync** in the desktop app to set up your own Cloudflare Worker, then connect every other device once: scan the QR code on iOS, or copy the pairing link and choose **粘贴配对链接 (Paste Pairing Link)** on Windows, macOS, or iOS. The link contains your access token and passphrase, so keep it private.
