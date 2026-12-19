@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import signal
+import os
 import datetime as dt
 import hashlib
 import importlib.util
@@ -32,7 +34,7 @@ def load_script_module(name: str, filename: str):
 
 bootstrap_mod = load_script_module("bootstrap_apple_csr", "bootstrap-apple-csr.py")
 wheelhouse_mod = load_script_module("apple_wheelhouse", "apple-wheelhouse.py")
-archive_mod = load_script_module("azure_archive", "azure-archive.py")
+archive_mod = load_script_module("signing_keychain", "signing-keychain.py")
 verify_mod = load_script_module("verify_device_build", "verify-device-build.py")
 
 
@@ -156,55 +158,96 @@ class BootstrapAndArchiveCryptoTests(unittest.TestCase):
                     now_utc=now,
                 )
 
-    def test_ephemeral_keychain_cleans_up_temp_files_on_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            key_path = root / "k.pem"
-            csr_path = root / "k.csr"
-            cer_path = root / "k.cer"
-            p12_path = root / "k.p12"
-            pw_path = root / "k.pass"
-            bootstrap_mod.generate_csr(key_path, csr_path)
-            cer_der = build_self_signed_cert_from_csr(csr_path.read_bytes(), key_path.read_bytes())
-            cer_path.write_bytes(cer_der)
-            bootstrap_mod.pack_p12(key_path, cer_path, p12_path, pw_path)
-            cert_sha = hashlib.sha256(cer_der).hexdigest().lower()
+    def _run_keychain(self, root: Path, *, list_readable: bool = True, during_child=None, on_call=None,
+                      signals: bool = False):
+        """Runs the wrapper against a fake `security` that keeps a real search list."""
+        key_path, csr_path, cer_path = root / "k.pem", root / "k.csr", root / "k.cer"
+        p12_path, pw_path = root / "k.p12", root / "k.pass"
+        bootstrap_mod.generate_csr(key_path, csr_path)
+        cer_der = build_self_signed_cert_from_csr(csr_path.read_bytes(), key_path.read_bytes())
+        cer_path.write_bytes(cer_der)
+        bootstrap_mod.pack_p12(key_path, cer_path, p12_path, pw_path)
 
-            calls: list[list[str]] = []
+        state = SimpleNamespace(search=["/Users/me/Library/Keychains/login.keychain-db"], calls=[], during=None)
 
-            def fake_runner(cmd: list[str], *, check: bool = True, capture_output: bool = False, env=None):
-                calls.append(cmd)
-                if cmd == ["failing-child-cmd"]:
-                    raise subprocess.CalledProcessError(returncode=2, cmd=cmd)
-                if cmd[:3] == ["security", "default-keychain", "-d"] and len(cmd) == 4:
-                    return SimpleNamespace(returncode=0, stdout='"/Users/runner/Library/Keychains/login.keychain-db"\n', stderr="")
-                if cmd[:3] == ["security", "list-keychains", "-d"] and len(cmd) == 4:
-                    return SimpleNamespace(returncode=0, stdout='"/Users/runner/Library/Keychains/login.keychain-db"\n', stderr="")
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
+        def fake_runner(cmd: list[str], *, check: bool = True, capture_output: bool = False, env=None):
+            state.calls.append(cmd)
+            if on_call:
+                on_call(state, cmd)
+            if cmd == ["failing-child-cmd"]:
+                state.during = list(state.search)
+                if during_child:
+                    during_child(state)
+                raise subprocess.CalledProcessError(returncode=2, cmd=cmd)
+            if cmd[:4] == ["security", "list-keychains", "-d", "user"]:
+                if len(cmd) == 4:
+                    if not list_readable:
+                        return SimpleNamespace(returncode=1, stdout="", stderr="")
+                    out = "".join(f'    "{kc}"\n' for kc in state.search)
+                    return SimpleNamespace(returncode=0, stdout=out, stderr="")
+                state.search = cmd[5:]
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-            kc_root = root / "agent-tmp"
-            kc_root.mkdir()
-            with self.assertRaises(subprocess.CalledProcessError):
-                archive_mod.run_with_ephemeral_keychain(
-                    p12_path=p12_path,
-                    passphrase=pw_path.read_text(encoding="utf-8"),
-                    expected_cert_sha256=cert_sha,
-                    child_command=["failing-child-cmd"],
-                    temp_root=kc_root,
-                    runner=fake_runner,
-                    install_signal_handlers=False,
-                )
-
-            self.assertEqual(list(kc_root.iterdir()), [])
-            self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in calls))
-            self.assertTrue(
-                any(
-                    c[:4] == ["security", "default-keychain", "-d", "user"]
-                    and len(c) == 6
-                    and "login.keychain-db" in c[5]
-                    for c in calls
-                )
+        kc_root = root / "agent-tmp"
+        kc_root.mkdir()
+        with self.assertRaises(SystemExit if signals else (subprocess.CalledProcessError, RuntimeError)):
+            archive_mod.run_with_ephemeral_keychain(
+                p12_path=p12_path,
+                passphrase=pw_path.read_text(encoding="utf-8"),
+                expected_cert_sha256=hashlib.sha256(cer_der).hexdigest().lower(),
+                child_command=["failing-child-cmd"],
+                temp_root=kc_root,
+                runner=fake_runner,
+                install_signal_handlers=signals,
             )
+        self.assertEqual(list(kc_root.iterdir()), [])
+        # The user's default keychain must never point at the ephemeral one.
+        self.assertFalse(any("default-keychain" in c for c in state.calls))
+        return state
+
+    def test_ephemeral_keychain_is_removed_after_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state = self._run_keychain(Path(td))
+            self.assertEqual(len(state.during), 2)
+            self.assertEqual(state.search, ["/Users/me/Library/Keychains/login.keychain-db"])
+            self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in state.calls))
+
+    def test_cleanup_keeps_keychains_added_by_other_apps_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state = self._run_keychain(Path(td), during_child=lambda s: s.search.append("/Users/me/other.keychain-db"))
+            self.assertEqual(
+                state.search, ["/Users/me/Library/Keychains/login.keychain-db", "/Users/me/other.keychain-db"]
+            )
+
+    def test_interrupt_during_cleanup_still_restores_everything(self) -> None:
+        def interrupt(state, cmd) -> None:
+            if state.during is not None and cmd[1:2] == ["list-keychains"] and len(cmd) == 4:
+                os.kill(os.getpid(), signal.SIGINT)
+
+        before = signal.getsignal(signal.SIGINT)
+        with tempfile.TemporaryDirectory() as td:
+            state = self._run_keychain(Path(td), on_call=interrupt, signals=True)
+        self.assertEqual(state.search, ["/Users/me/Library/Keychains/login.keychain-db"])
+        self.assertTrue(any(c[1:2] == ["delete-keychain"] for c in state.calls))
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+
+    def test_keychain_added_during_setup_is_kept(self) -> None:
+        def add_other(state, cmd) -> None:
+            if cmd[1:2] == ["set-key-partition-list"]:
+                state.search.append("/Users/me/other.keychain-db")
+
+        with tempfile.TemporaryDirectory() as td:
+            state = self._run_keychain(Path(td), on_call=add_other)
+        self.assertIn("/Users/me/other.keychain-db", state.during)
+        self.assertEqual(
+            state.search, ["/Users/me/Library/Keychains/login.keychain-db", "/Users/me/other.keychain-db"]
+        )
+
+    def test_unreadable_search_list_aborts_before_changing_anything(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state = self._run_keychain(Path(td), list_readable=False)
+            self.assertIsNone(state.during)
+            self.assertFalse(any(c[1] in ("create-keychain", "delete-keychain") or "-s" in c for c in state.calls))
 
     def test_verify_device_build_verifies_app_and_widget_bundles_and_sha256(self) -> None:
         cert_der = b"simulated-signing-cert-der"

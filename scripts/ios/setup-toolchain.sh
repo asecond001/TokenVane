@@ -48,24 +48,27 @@ print(f"RUST_TARGET_SIM_ARM64={shlex.quote(data['rust']['targets']['simArm64'])}
 PY
 )"
 
-if [[ -d "$EXPECTED_DEV_DIR" ]]; then
-  if command -v sudo >/dev/null 2>&1; then
-    sudo xcode-select -s "$EXPECTED_DEV_DIR"
-  else
-    export DEVELOPER_DIR="$EXPECTED_DEV_DIR"
-  fi
-  export DEVELOPER_DIR="$EXPECTED_DEV_DIR"
-else
+if [[ ! -d "$EXPECTED_DEV_DIR" ]]; then
   echo "Expected Xcode developer directory not found: $EXPECTED_DEV_DIR" >&2
   exit 1
 fi
+# Scoped to this process: never changes the machine-wide xcode-select choice.
+export DEVELOPER_DIR="$EXPECTED_DEV_DIR"
 
-echo "[azure-setup] Xcode version:"
-xcodebuild -version
+if ! xcodebuild -checkFirstLaunchStatus; then
+  echo "Xcode is not ready. Run: sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch" >&2
+  exit 1
+fi
+XCODE_VER="$(xcodebuild -version | awk 'NR==1 {print $2}')"
+echo "[setup-toolchain] Xcode version: $XCODE_VER (expected $EXPECTED_XCODE_VER)"
 SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
-echo "[azure-setup] iOS SDK version: $SDK_VER (expected $EXPECTED_SDK)"
+if [[ "$XCODE_VER" != "$EXPECTED_XCODE_VER" || "$SDK_VER" != "$EXPECTED_SDK" ]]; then
+  echo "Installed Xcode $XCODE_VER / iOS SDK $SDK_VER differs from ci/ios-toolchain.json; update it after re-testing." >&2
+  exit 1
+fi
+echo "[setup-toolchain] iOS SDK version: $SDK_VER (expected $EXPECTED_SDK)"
 
-echo "[azure-setup] Node version: $(node -v) (toolchain target $NODE_VER)"
+echo "[setup-toolchain] Node version: $(node -v) (toolchain target $NODE_VER)"
 
 LOCAL_BIN="$ROOT_DIR/.tools/bin"
 mkdir -p "$LOCAL_BIN"
@@ -80,12 +83,15 @@ if command -v xcodegen >/dev/null 2>&1; then
 fi
 
 if [[ "$XCODEGEN_OK" -eq 0 ]]; then
-  echo "[azure-setup] Installing pinned XcodeGen $XCODEGEN_VER"
+  echo "[setup-toolchain] Installing pinned XcodeGen $XCODEGEN_VER"
   TMP_XG="$(mktemp -d)"
   curl -fsSL "$XCODEGEN_URL" -o "$TMP_XG/xcodegen.zip"
   echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $TMP_XG/xcodegen.zip" | shasum -a 256 -c -
   unzip -qo "$TMP_XG/xcodegen.zip" -d "$ROOT_DIR/.tools"
-  ln -sf "$ROOT_DIR/.tools/xcodegen/bin/xcodegen" "$LOCAL_BIN/xcodegen"
+  # Not a symlink: XcodeGen looks for its SettingPresets next to the path it was started from.
+  rm -f "$LOCAL_BIN/xcodegen"
+  printf '#!/bin/sh\nexec "%s/.tools/xcodegen/bin/xcodegen" "$@"\n' "$ROOT_DIR" > "$LOCAL_BIN/xcodegen"
+  chmod +x "$LOCAL_BIN/xcodegen"
   rm -rf "$TMP_XG"
 fi
 xcodegen version
@@ -107,12 +113,12 @@ if [[ "$WITH_APPLE_TOOLS" -eq 1 ]]; then
     python3 -m venv "$VENV_DIR"
   fi
   if [[ -f "$WHEELHOUSE_DIR/manifest.json" ]]; then
-    echo "[azure-setup] Verifying cached Python wheelhouse at $WHEELHOUSE_DIR"
+    echo "[setup-toolchain] Verifying cached Python wheelhouse at $WHEELHOUSE_DIR"
     "$VENV_DIR/bin/python3" "$ROOT_DIR/scripts/ios/apple-wheelhouse.py" verify \
       --requirements "$REQ_FILE" \
       --wheelhouse-dir "$WHEELHOUSE_DIR"
   else
-    echo "[azure-setup] Building Python wheelhouse into $WHEELHOUSE_DIR"
+    echo "[setup-toolchain] Building Python wheelhouse into $WHEELHOUSE_DIR"
     "$VENV_DIR/bin/python3" "$ROOT_DIR/scripts/ios/apple-wheelhouse.py" build \
       --requirements "$REQ_FILE" \
       --wheelhouse-dir "$WHEELHOUSE_DIR"

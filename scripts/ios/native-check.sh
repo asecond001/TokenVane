@@ -70,6 +70,9 @@ xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
 
 RESULT_BUNDLE="$ARTIFACTS_DIR/TokenVaneTests.xcresult"
 rm -rf "$RESULT_BUNDLE"
+# Xcode caches which platforms the XCFramework contains and misses the switch between its device (release) and
+# simulator (native) variants, which then fails every later run.
+rm -rf "$ARTIFACTS_DIR/DerivedData/Build/Intermediates.noindex/XCBuildData"
 
 xcodebuild test \
   -project "$ROOT_DIR/apps/ios/TokenVane.xcodeproj" \

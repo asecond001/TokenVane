@@ -179,23 +179,16 @@ test('testflight-owner signs verifiable ES256 ASC JWT and enforces VALID process
   assert.throws(() => assertBuildValidForDelivery({ id: 'b-2', processingState: 'PROCESSING' }));
 });
 
-test('Azure pipeline YAMLs, secure files, and shell scripts enforce manual triggers, Xcode pinning, and offline wheelhouse flags', () => {
-  const ciYaml = readRepoFile('azure-pipelines.yml');
-  const relYaml = readRepoFile('azure-pipelines-release.yml');
-  const setupSh = readRepoFile('scripts/ios/azure-setup.sh');
+test('release runs locally: pinned Xcode, known signing files, offline wheelhouse and no cloud pipeline', () => {
+  const releaseSh = readRepoFile('scripts/ios/release-local.sh');
+  const setupSh = readRepoFile('scripts/ios/setup-toolchain.sh');
+  const signingPy = readRepoFile('scripts/ios/signing-keychain.py');
   const wheelhousePy = readRepoFile('scripts/ios/apple-wheelhouse.py');
-  const toolchain = JSON.parse(readRepoFile('ci/ios-toolchain.json'));
 
-  for (const [name, yml] of [
-    ['azure-pipelines.yml', ciYaml],
-    ['azure-pipelines-release.yml', relYaml]
-  ]) {
-    assert.ok(yml.includes('trigger: none'), `${name} must set trigger: none`);
-    assert.ok(yml.includes('pr: none'), `${name} must set pr: none`);
-    assert.ok(yml.includes(`vmImage: ${toolchain.vmImage}`), `${name} must target ${toolchain.vmImage}`);
+  for (const removed of ['azure-pipelines.yml', 'azure-pipelines-release.yml']) {
+    assert.ok(!fs.existsSync(path.join(repoRoot, removed)), `${removed} must not come back`);
   }
-
-  for (const secureFile of [
+  for (const signingFile of [
     'tokenvane_distribution.p12',
     'tokenvane_p12_password.txt',
     'tokenvane_app.mobileprovision',
@@ -203,17 +196,18 @@ test('Azure pipeline YAMLs, secure files, and shell scripts enforce manual trigg
     'tokenvane_appstore.p8',
     'apple-api-identifiers.json'
   ]) {
-    assert.ok(relYaml.includes(secureFile), `azure-pipelines-release.yml missing Secure File ${secureFile}`);
+    assert.ok(releaseSh.includes(signingFile), `release-local.sh missing signing file ${signingFile}`);
   }
-  assert.ok(!relYaml.includes('InstallAppleCertificate'), 'Must not use broken InstallAppleCertificate@2 task');
-  assert.ok(!relYaml.includes('Xcode@5'), 'Must not use Xcode@5 multi-profile limitation');
+  assert.ok(releaseSh.includes('git status --porcelain'), 'release-local.sh must refuse a dirty working tree');
+  assert.ok(releaseSh.includes('native-check.sh'), 'release-local.sh must run the simulator suite before packaging');
 
   const ids = readApiIdentifiers({ keyId: 'ABC1234567', issuerId: '11111111-2222-3333-4444-555555555555' });
   assert.equal(ids.keyId, 'ABC1234567');
   assert.throws(() => readApiIdentifiers({ keyId: 'UNSET', issuerId: 'uuid' }));
 
-  assert.ok(setupSh.includes('xcode-select -s'), 'azure-setup.sh must pin Xcode via xcode-select -s');
-  assert.ok(setupSh.includes('DEVELOPER_DIR'), 'azure-setup.sh must export DEVELOPER_DIR');
+  assert.ok(!setupSh.includes('xcode-select -s'), 'setup must not change the machine-wide Xcode selection');
+  assert.ok(setupSh.includes('export DEVELOPER_DIR='), 'setup-toolchain.sh must pin DEVELOPER_DIR');
+  assert.ok(!signingPy.includes('"default-keychain"'), 'signing must leave the default keychain alone');
   assert.ok(wheelhousePy.includes('--no-index'), 'apple-wheelhouse.py must install offline via --no-index');
   assert.ok(wheelhousePy.includes('--only-binary=:all:'), 'apple-wheelhouse.py must enforce --only-binary=:all:');
 });

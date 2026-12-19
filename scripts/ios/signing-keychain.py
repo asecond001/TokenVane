@@ -11,6 +11,7 @@ import os
 import platform
 import plistlib
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -166,6 +167,10 @@ def reencode_p12_legacy(
     return one_time_password, actual_sha
 
 
+def _parse_keychain_list(stdout: str) -> list[str]:
+    return [line.strip().strip('"') for line in stdout.splitlines() if line.strip()]
+
+
 RunnerFn = Callable[..., subprocess.CompletedProcess[str]]
 
 
@@ -199,50 +204,83 @@ def run_with_ephemeral_keychain(
     keychain_path = work_dir / "ephemeral.keychain-db"
     keychain_pw = secrets.token_hex(24)
 
-    orig_default_kc: str | None = None
-    orig_search_kcs: list[str] = []
     keychain_created = False
+    added_to_search_list = False
     cleaned = False
+    interrupted = 0
+    handled_signals = [
+        getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+    ] if install_signal_handlers else []
 
     def cleanup() -> None:
         nonlocal cleaned
         if cleaned:
             return
         cleaned = True
+        # Ctrl-C reaches the whole process group; the mask is inherited, so `security` can finish the restore too.
+        can_block = bool(handled_signals) and hasattr(signal, "pthread_sigmask")
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, handled_signals) if can_block else None
+        try:
+            restore_environment()
+        finally:
+            if previous_mask is not None:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+    def restore_environment() -> None:
         try:
             if legacy_p12_path.exists():
                 legacy_p12_path.unlink()
         except OSError:
             pass
 
-        if keychain_created:
-            if orig_default_kc:
-                try:
-                    runner(["security", "default-keychain", "-d", "user", "-s", orig_default_kc], check=False, capture_output=True)
-                except Exception:
-                    pass
-            if orig_search_kcs:
-                try:
-                    runner(["security", "list-keychains", "-d", "user", "-s", *orig_search_kcs], check=False, capture_output=True)
-                except Exception:
-                    pass
+        problems: list[str] = []
+        remaining: list[str] = []
+        if added_to_search_list:
+            # Re-read instead of restoring a snapshot: another app may have changed the list meanwhile.
             try:
-                runner(["security", "delete-keychain", str(keychain_path)], check=False, capture_output=True)
-            except Exception:
-                pass
+                proc = runner(["security", "list-keychains", "-d", "user"], check=False, capture_output=True)
+                current = _parse_keychain_list(proc.stdout or "") if proc.returncode == 0 else []
+                # `security` may report the path with symlinks resolved (/var -> /private/var).
+                remaining = [kc for kc in current if os.path.realpath(kc) != os.path.realpath(keychain_path)]
+                if not remaining:
+                    problems.append("could not read the keychain search list")
+                elif remaining != current:
+                    proc = runner(
+                        ["security", "list-keychains", "-d", "user", "-s", *remaining], check=False, capture_output=True
+                    )
+                    if proc.returncode != 0:
+                        problems.append("could not restore the keychain search list")
+            except Exception as exc:
+                problems.append(f"could not restore the keychain search list ({type(exc).__name__})")
+        if keychain_created:
+            try:
+                proc = runner(["security", "delete-keychain", str(keychain_path)], check=False, capture_output=True)
+                if proc.returncode != 0:
+                    problems.append("could not delete the temporary keychain")
+            except Exception as exc:
+                problems.append(f"could not delete the temporary keychain ({type(exc).__name__})")
+        if problems:
+            sys.stderr.write(
+                "[signing-keychain] WARNING: " + "; ".join(problems) + ".\n"
+                f"  'security list-keychains -d user' must not list {keychain_path}\n"
+                + (f"  Restore with: security list-keychains -d user -s {shlex.join(remaining)}\n" if remaining else "")
+            )
         shutil.rmtree(work_dir, ignore_errors=True)
 
     prev_handlers: dict[int, Any] = {}
     if install_signal_handlers:
         def _on_signal(signum: int, _frame: Any) -> None:
+            nonlocal interrupted
+            if cleaned:
+                # The restore is running or done: let it finish, then exit.
+                interrupted = signum
+                return
             cleanup()
             raise SystemExit(128 + signum)
 
-        for sig_name in ("SIGINT", "SIGTERM"):
-            sig = getattr(signal, sig_name, None)
-            if sig is not None:
-                prev_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, _on_signal)
+        for sig in handled_signals:
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _on_signal)
 
     try:
         one_time_pw, actual_sha = reencode_p12_legacy(
@@ -251,15 +289,17 @@ def run_with_ephemeral_keychain(
             expected_cert_sha256,
             legacy_p12_path,
         )
-        sys.stderr.write(f"[azure-archive] Verified signing certificate SHA-256: {actual_sha}\n")
+        sys.stderr.write(f"[signing-keychain] Verified signing certificate SHA-256: {actual_sha}\n")
 
-        def_proc = runner(["security", "default-keychain", "-d", "user"], check=False, capture_output=True)
-        if def_proc.returncode == 0 and def_proc.stdout:
-            orig_default_kc = def_proc.stdout.strip().strip('"')
+        # Extending an unreadable list would silently drop the user's own keychains from it.
+        def read_search_list() -> list[str]:
+            proc = runner(["security", "list-keychains", "-d", "user"], check=False, capture_output=True)
+            listed = _parse_keychain_list(proc.stdout or "") if proc.returncode == 0 else []
+            if not listed:
+                raise RuntimeError("Could not read the user's keychain search list; it was left unchanged")
+            return listed
 
-        list_proc = runner(["security", "list-keychains", "-d", "user"], check=False, capture_output=True)
-        if list_proc.returncode == 0 and list_proc.stdout:
-            orig_search_kcs = [line.strip().strip('"') for line in list_proc.stdout.splitlines() if line.strip()]
+        read_search_list()
 
         runner(["security", "create-keychain", "-p", keychain_pw, str(keychain_path)], check=True, capture_output=True)
         keychain_created = True
@@ -299,8 +339,11 @@ def run_with_ephemeral_keychain(
             check=True,
             capture_output=True,
         )
-        runner(["security", "list-keychains", "-d", "user", "-s", str(keychain_path), *orig_search_kcs], check=True, capture_output=True)
-        runner(["security", "default-keychain", "-d", "user", "-s", str(keychain_path)], check=True, capture_output=True)
+        # codesign only needs the search list. The default keychain stays untouched: on a personal Mac other
+        # apps may save items while this runs, and those would be deleted together with the ephemeral one.
+        search_list = [*read_search_list(), str(keychain_path)]
+        added_to_search_list = True
+        runner(["security", "list-keychains", "-d", "user", "-s", *search_list], check=True, capture_output=True)
 
         child_env = dict(os.environ)
         child_env["TOKENVANE_KEYCHAIN_PATH"] = str(keychain_path)
@@ -310,6 +353,8 @@ def run_with_ephemeral_keychain(
         cleanup()
         for sig, handler in prev_handlers.items():
             signal.signal(sig, handler)
+        if interrupted:
+            raise SystemExit(128 + interrupted)
 
 
 def build_parser() -> argparse.ArgumentParser:

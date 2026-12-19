@@ -1,13 +1,12 @@
 {
   "schemaVersion": 1,
-  "vmImage": "macOS-26",
-  "hostArch": "x86_64",
+  "hostArch": "arm64",
   "xcode": {
-    "version": "26.3",
-    "build": "17C529",
-    "developerDir": "/Applications/Xcode_26.3.app/Contents/Developer"
+    "version": "27.3",
+    "build": "27C47",
+    "developerDir": "/Applications/Xcode.app/Contents/Developer"
   },
-  "iosSdk": "26.2",
+  "iosSdk": "27.3",
   "deploymentTarget": "18.0",
   "swiftVersion": "6.0",
   "nodeVersion": "24.14.0",
@@ -29,6 +28,6 @@
       "iPhone 16 Pro",
       "iPhone 16"
     ],
-    "runtimePrefix": "com.apple.CoreSimulator.SimRuntime.iOS-26"
+    "runtimePrefix": "com.apple.CoreSimulator.SimRuntime.iOS-27"
   }
 }

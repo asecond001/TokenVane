@@ -63,7 +63,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d "$DEFAULT_DEV_DIR" ]]; then
 fi
 
 echo "[archive-ios] Validating App Store Distribution provisioning profiles..."
-PROFILES_JSON="$("$PYTHON_BIN" "$ROOT_DIR/scripts/ios/azure-archive.py" validate-profiles \
+PROFILES_JSON="$("$PYTHON_BIN" "$ROOT_DIR/scripts/ios/signing-keychain.py" validate-profiles \
   --app-profile "$APP_PROFILE" \
   --widgets-profile "$WIDGETS_PROFILE" \
   --bundle-base-id "$BUNDLE_BASE_ID" \
@@ -105,8 +105,8 @@ with open(out_path, "wb") as fh:
     plistlib.dump(payload, fh)
 PY
 
-# Xcode 26 discovers profiles by UUID in the per-user Xcode directory.
-# Both profiles were decoded and identity-checked above, on an ephemeral agent.
+# Xcode discovers profiles by UUID in the per-user Xcode directory.
+# Both profiles were decoded and identity-checked above.
 PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$PROFILE_DIR"
 APP_PROFILE_UUID="$(node -p 'JSON.parse(process.argv[1]).app.uuid' "$PROFILES_JSON")"
@@ -123,7 +123,7 @@ if [[ -n "$P12_PASSWORD_FILE" ]]; then
 fi
 
 echo "[archive-ios] Applying manual profiles & archiving inside ephemeral keychain..."
-"$PYTHON_BIN" "$ROOT_DIR/scripts/ios/azure-archive.py" with-keychain \
+"$PYTHON_BIN" "$ROOT_DIR/scripts/ios/signing-keychain.py" with-keychain \
   --p12 "$P12_PATH" \
   "${KEYCHAIN_AUTH_ARGS[@]}" \
   --cert-sha256 "$CERT_SHA256" \
