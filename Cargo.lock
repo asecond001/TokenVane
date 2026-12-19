@@ -5407,7 +5407,7 @@ dependencies = [
 
 [[package]]
 name = "tokvane-collectors"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "axum",
  "chrono",
@@ -5431,7 +5431,7 @@ dependencies = [
 
 [[package]]
 name = "tokvane-core"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -5452,7 +5452,7 @@ dependencies = [
 
 [[package]]
 name = "tokvane-desktop"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "arboard",
  "chrono",
@@ -5476,7 +5476,7 @@ dependencies = [
 
 [[package]]
 name = "tokvane-ffi"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "serde",
  "serde_json",
