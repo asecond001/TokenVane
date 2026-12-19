@@ -592,7 +592,8 @@ public struct QuotasAndModelsView: View {
         let acct = status.account
         let isRefreshing = store.refreshingPaygAccountIds.contains(acct.accountId)
         let supportsOfficial = Self.officialBalanceProviders.contains(acct.providerId)
-        let hasSavedKey = !store.loadSecretMasked(account: .providerApiKey(acct.accountId)).isEmpty
+        let hasSavedKey = !store.loadSecretMasked(account: acct.apiKeySlot).isEmpty
+        let keyRejected = hasSavedKey && store.rejectedPaygKeyAccountIds.contains(acct.accountId)
 
         let balanceText: String = {
             if let off = status.officialBalance {
@@ -614,9 +615,18 @@ public struct QuotasAndModelsView: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(TokenVaneFormatters.providerDisplayName(acct.providerId))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(TokenVaneFormatters.providerDisplayName(acct.providerId))
+                            .foregroundStyle(.secondary)
+                        if keyRejected {
+                            Label(
+                                L10n.tr("quotas.payg.key_rejected", default: "密钥已失效"),
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .foregroundStyle(SemanticColors.statusWarning)
+                        }
+                    }
+                    .font(.caption2)
                 }
                 Spacer()
                 Text(balanceText)
@@ -677,7 +687,11 @@ public struct QuotasAndModelsView: View {
 
                 Spacer()
 
-                Button(L10n.tr("models.action.edit", default: "编辑")) {
+                Button(
+                    keyRejected
+                        ? L10n.tr("quotas.payg.update_key", default: "更新密钥")
+                        : L10n.tr("models.action.edit", default: "编辑")
+                ) {
                     activeSheet = .editPayg(status)
                 }
                 .font(.caption2.weight(.medium))
@@ -978,6 +992,7 @@ private struct AccountEditorSheet: View {
     // PAYG fields
     @State private var paygAccountId: String
     @State private var paygProviderId: String
+    private let originalPaygProviderId: String
     @State private var paygName: String
     @State private var paygApiKey = ""
     @State private var paygManualBalance = ""
@@ -1031,6 +1046,7 @@ private struct AccountEditorSheet: View {
         _paygAccountId = State(initialValue: editingPayg?.accountId ?? "payg_\(UUID().uuidString.prefix(8).lowercased())")
         let initialPaygProvider = editingPayg?.providerId ?? "deepseek_harness"
         _paygProviderId = State(initialValue: initialPaygProvider)
+        originalPaygProviderId = initialPaygProvider
         _paygName = State(initialValue: editingPayg?.accountName ?? "\(TokenVaneFormatters.providerDisplayName(initialPaygProvider)) 账户")
         _paygManualBalance = State(initialValue: toInputAmount(editingPayg?.manualBalanceMicroUsd))
         _paygMonthlyBudget = State(initialValue: toInputAmount(editingPayg?.monthlyBudgetMicroUsd))
@@ -1109,7 +1125,11 @@ private struct AccountEditorSheet: View {
                     Text(TokenVaneFormatters.providerDisplayName(pid)).tag(pid)
                 }
             }
+            // An automatic account is tied to its provider by id; another provider needs an account of its own.
+            .disabled(isEditing && paygAccountId.hasPrefix("auto_"))
             .onChange(of: paygProviderId) { _, newPid in
+                // A key typed for one provider must not end up at another.
+                paygApiKey = ""
                 if !isEditing {
                     paygName = "\(TokenVaneFormatters.providerDisplayName(newPid)) 账户"
                 }
@@ -1122,7 +1142,9 @@ private struct AccountEditorSheet: View {
         Section(L10n.tr("accounts.payg.section.auth_budget", default: "密钥与预算")) {
             SecureField(
                 isEditing
-                    ? L10n.tr("accounts.payg.apikey_edit_placeholder", default: "API Key（留空则保持 Keychain 现有密钥）")
+                    ? (paygProviderId == originalPaygProviderId
+                        ? L10n.tr("accounts.payg.apikey_edit_placeholder", default: "API Key（留空则保持 Keychain 现有密钥）")
+                        : L10n.tr("accounts.payg.apikey_switched_placeholder", default: "API Key（更换服务商后需重新填写）"))
                     : L10n.tr("accounts.payg.apikey_placeholder", default: "API Key（可选，存入 Keychain 用于刷新官方余额）"),
                 text: $paygApiKey
             )
@@ -1259,7 +1281,9 @@ private struct AccountEditorSheet: View {
                 updatedAtMs: nowMs
             )
             let trimmedKey = paygApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            let keyArg: String? = isEditing && trimmedKey.isEmpty ? nil : trimmedKey
+            // Blank keeps the saved key, except after switching providers: never send one vendor's key to another.
+            let keepsSavedKey = isEditing && trimmedKey.isEmpty && paygProviderId == originalPaygProviderId
+            let keyArg: String? = keepsSavedKey ? nil : trimmedKey
             if await store.upsertPaygAccount(account, apiKey: keyArg) {
                 dismiss()
             }

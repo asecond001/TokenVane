@@ -67,8 +67,14 @@ public actor CoreClientActor {
         return try decodeJSON(raw)
     }
 
+    /// - Parameter workerURL: the Worker that answered. Its position must not be stored once another Worker is
+    ///   configured: the new one's older records would be skipped for good.
     @discardableResult
-    public func ingestPullResponse(bodyJSON: String, e2eePassphrase: String?) async throws -> SyncIngestOutcomeDTO {
+    public func ingestPullResponse(
+        bodyJSON: String,
+        e2eePassphrase: String?,
+        workerURL: String? = nil
+    ) async throws -> SyncIngestOutcomeDTO {
         let rawTaskID = await MainActor.run {
             UIApplication.shared.beginBackgroundTask(withName: "tokenvane.ingest", expirationHandler: nil).rawValue
         }
@@ -79,6 +85,10 @@ public actor CoreClientActor {
                     UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: rawTaskID))
                 }
             }
+        }
+        // No suspension point from here on, so the configuration cannot change in between.
+        if let workerURL, try getBootstrap().syncConfig.workerUrl != workerURL {
+            throw CancellationError()
         }
         let outcome = try engine.ingestPullResponseJson(
             pullBodyJson: bodyJSON,
@@ -163,6 +173,63 @@ public actor CoreClientActor {
         let prefs: AppPreferencesDTO = try decodeJSON(raw)
         _ = try? refreshWidgetSnapshot(reloadTimelines: false)
         return prefs
+    }
+
+    /// Configuration and credentials of one Worker, read in a single step. Together with `saveSyncConnection`,
+    /// which runs on the same actor, this keeps one Worker's token from being sent to another. The token is nil
+    /// while sync is off or incomplete.
+    func syncConnection(
+        secrets: SecretStoring
+    ) throws -> (bootstrap: MobileBootstrapStateDTO, token: String?, passphrase: String?) {
+        let bootstrap = try getBootstrap()
+        guard bootstrap.syncConfig.enabled, bootstrap.syncConfig.workerUrl != nil else { return (bootstrap, nil, nil) }
+        return (
+            bootstrap,
+            try secrets.loadSecret(account: .syncBearerToken),
+            try secrets.loadSecret(account: .e2eePassphrase)
+        )
+    }
+
+    /// Switches configuration and credentials in a single step. A blank token keeps the saved one, but only for
+    /// the same Worker. The old token is out of the way before the address changes, so no failure can leave a
+    /// token with a foreign Worker.
+    func saveSyncConnection(
+        enabled: Bool,
+        workerURL: String?,
+        bearerToken: String,
+        e2eeEnabled: Bool,
+        passphrase: String,
+        secrets: SecretStoring
+    ) throws {
+        let token = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousToken = try secrets.loadSecret(account: .syncBearerToken)
+        let previousURL = try getBootstrap().syncConfig.workerUrl
+        // Same clean-up as the core applies before storing the address.
+        var newURL = workerURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        while newURL.hasSuffix("/") { newURL.removeLast() }
+        let switchesWorker = !newURL.isEmpty && newURL != previousURL
+        let replacesToken = token.isEmpty ? switchesWorker : token != previousToken
+        if replacesToken {
+            try secrets.deleteSecret(account: .syncBearerToken)
+        }
+        do {
+            try updateSyncConfig(enabled: enabled, workerURL: workerURL, e2eeEnabled: e2eeEnabled)
+        } catch {
+            // The core may have stored the new address and failed afterwards.
+            if replacesToken, let previousToken, try getBootstrap().syncConfig.workerUrl == previousURL {
+                try? secrets.saveSecret(previousToken, account: .syncBearerToken)
+            }
+            throw error
+        }
+        if !passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try secrets.saveSecret(passphrase, account: .e2eePassphrase)
+        } else if !e2eeEnabled {
+            try secrets.deleteSecret(account: .e2eePassphrase)
+        }
+        if replacesToken {
+            // Stores nothing when blank.
+            try secrets.saveSecret(token, account: .syncBearerToken)
+        }
     }
 
     @discardableResult

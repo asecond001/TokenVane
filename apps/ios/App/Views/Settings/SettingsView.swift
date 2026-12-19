@@ -713,6 +713,7 @@ public struct SettingsView: View {
 
             if resetNotifications {
                 notificationDiagnosticsRow
+                backgroundSyncRow
             }
         } header: {
             Text(L10n.tr("settings.appearance.title", default: "外观与通知"))
@@ -797,9 +798,39 @@ public struct SettingsView: View {
         }
     }
 
+    /// A desktop can start a new quota window while the phone is asleep; only a background sync lets the
+    /// phone learn its reset time, so show whether that is working.
+    private var backgroundSyncRow: some View {
+        HStack(spacing: 8) {
+            if store.isBackgroundRefreshAvailable {
+                Text(L10n.tr("settings.notifications.background_sync", default: "上次后台同步"))
+                Spacer()
+                Text(
+                    store.lastBackgroundSyncAtMs.map { TokenVaneFormatters.formatRelativeSync(atMs: $0) }
+                        ?? L10n.tr("settings.notifications.background_sync_none", default: "暂无")
+                )
+                .tabularMetrics()
+            } else {
+                Text(L10n.tr("settings.notifications.background_refresh_off", default: "后台 App 刷新已关闭，提醒可能延迟"))
+                    .foregroundStyle(SemanticColors.statusWarning)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                    Button(L10n.tr("live_activity.open_settings", default: "系统设置")) {
+                        openURL(settingsURL)
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(store.themeAccentColor)
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.5"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.6.6"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }

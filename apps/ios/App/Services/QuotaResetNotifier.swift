@@ -6,29 +6,31 @@ public struct QuotaBaseline: Codable, Equatable, Sendable {
     public let resetsAtMs: Int64?
     public let updatedAtMs: Int64
     public let lastNotifiedResetToken: String?
-    public let scheduledResetAtMs: Int64?
+    /// Fire time of the alert armed for the current cycle; once in the past, that alert has been shown.
+    public internal(set) var scheduledResetAtMs: Int64?
+    /// End of a cycle whose reset was announced the moment it was observed.
+    public let announcedResetAtMs: Int64?
 
     public init(
         usedPercent: Double,
         resetsAtMs: Int64?,
         updatedAtMs: Int64,
         lastNotifiedResetToken: String? = nil,
-        scheduledResetAtMs: Int64? = nil
+        scheduledResetAtMs: Int64? = nil,
+        announcedResetAtMs: Int64? = nil
     ) {
         self.usedPercent = usedPercent
         self.resetsAtMs = resetsAtMs
         self.updatedAtMs = updatedAtMs
         self.lastNotifiedResetToken = lastNotifiedResetToken
         self.scheduledResetAtMs = scheduledResetAtMs
+        self.announcedResetAtMs = announcedResetAtMs
     }
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.usedPercent = try container.decode(Double.self, forKey: .usedPercent)
-        self.resetsAtMs = try container.decodeIfPresent(Int64.self, forKey: .resetsAtMs)
-        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
-        self.lastNotifiedResetToken = try container.decodeIfPresent(String.self, forKey: .lastNotifiedResetToken)
-        self.scheduledResetAtMs = try container.decodeIfPresent(Int64.self, forKey: .scheduledResetAtMs)
+    /// End of the cycle whose reset the user already knows about, until the next cycle is observed.
+    func coveredCycleEnd(nowMs: Int64) -> Int64? {
+        guard let scheduledResetAtMs, scheduledResetAtMs <= nowMs else { return announcedResetAtMs }
+        return max(scheduledResetAtMs, announcedResetAtMs ?? scheduledResetAtMs)
     }
 }
 
@@ -114,6 +116,17 @@ public enum QuotaResetDetector {
     public static let testNotificationIdentifier = "tokenvane-quota-reset-test"
     public static let scheduleRescheduleToleranceMs: Int64 = 60_000
     public static let coveredResetToleranceMs: Int64 = 120_000
+    public static let minimumScheduleLeadMs: Int64 = 5_000
+    /// A reset time that moves by less than this is still the same cycle: either jitter or a rolling window whose
+    /// end slides along with the clock. Windows are usually hours long; the few named in minutes ("15m") use half
+    /// their length.
+    static func minimumCycleAdvanceMs(windowId: String) -> Int64 {
+        let id = windowId.lowercased()
+        guard id.hasSuffix("m"), let minutes = Int64(id.dropLast()), minutes > 0, minutes < 60 else {
+            return 30 * 60_000
+        }
+        return max(coveredResetToleranceMs, minutes * 30_000)
+    }
 
     public static func formatNotificationTitle(planName: String, providerId: String) -> String {
         let trimmed = planName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -203,7 +216,7 @@ public enum QuotaResetDetector {
         maxCount: Int = 48
     ) -> [PlannedResetNotification] {
         guard maxCount > 0 else { return [] }
-        let minFireMs = nowMs + 5_000
+        let minFireMs = nowMs + minimumScheduleLeadMs
         let maxFireMs = nowMs + 30 * 86_400_000
 
         var seenSubIds = Set<String>()
@@ -237,6 +250,31 @@ public enum QuotaResetDetector {
         return Array(planned.prefix(maxCount))
     }
 
+    /// Decides which alerts to arm and which pending ones must be left alone, so a sync that lands right
+    /// around the reset neither drops nor repeats the alert. `baselines` must already reflect `subscriptions`.
+    public static func reconcilePlan(
+        for subscriptions: [RemoteSubscriptionSnapshotDTO],
+        baselines: [String: QuotaBaseline],
+        nowMs: Int64,
+        maxCount: Int = 48
+    ) -> (toArm: [PlannedResetNotification], keepPending: Set<String>) {
+        // A snapshot older than what was already processed must not move or cancel anything.
+        let current = subscriptions.filter { $0.updatedAtMs >= (baselines[$0.id]?.updatedAtMs ?? Int64.min) }
+        let candidates = planScheduledNotifications(for: current, nowMs: nowMs, maxCount: Int.max).filter { item in
+            // This cycle's reset was already announced, but the source still reports (roughly) the old time.
+            baselines[item.subscriptionId]?.coveredCycleEnd(nowMs: nowMs) == nil
+        }
+        let candidateIds = Set(candidates.map(\.subscriptionId))
+
+        // `detectResets` drops the marker once the armed alert no longer applies. If it is still there without a
+        // replacement to arm, the alert is due within seconds, the source stopped reporting the reset time for a
+        // moment, or the snapshot is out of date.
+        let keepPending = Set(subscriptions.map(\.id).filter { id in
+            !candidateIds.contains(id) && (baselines[id]?.scheduledResetAtMs ?? 0) > nowMs
+        })
+        return (Array(candidates.prefix(max(0, maxCount - keepPending.count))), keepPending)
+    }
+
     public static func detectResets(
         previous: [String: QuotaBaseline],
         current: [RemoteSubscriptionSnapshotDTO],
@@ -261,65 +299,93 @@ public enum QuotaResetDetector {
             let drop = prev.usedPercent - currentPct
             let significantDrop = (prev.usedPercent >= 10.0 && drop >= 10.0)
             let zeroedAfterUse = (prev.usedPercent >= 1.0 && currentPct < 0.5)
+            // The reported reset time jitters by a few seconds. Within that jitter the armed alert and the last
+            // reported time describe the same cycle, and whichever is earlier is when it may end.
+            let cycleEnd: Int64? = {
+                guard let prevReset = prev.resetsAtMs, prevReset > 0 else { return nil }
+                guard let scheduled = prev.scheduledResetAtMs,
+                      abs(prevReset - scheduled) <= coveredResetToleranceMs else {
+                    return prevReset
+                }
+                return min(prevReset, scheduled)
+            }()
+            let cycleAdvanceMs = minimumCycleAdvanceMs(windowId: sub.windowId)
+            // The next cycle can show up slightly before the predicted end.
+            let nearCycleEnd = cycleEnd.map { nowMs >= $0 - coveredResetToleranceMs } ?? false
             let cycleRolledOver: Bool = {
-                guard let prevReset = prev.resetsAtMs,
-                      prevReset > 0,
-                      prev.usedPercent >= 1.0,
-                      nowMs >= prevReset else {
+                guard nearCycleEnd, prev.usedPercent > 0.0,
+                      let prevReset = prev.resetsAtMs, let currReset = sub.resetsAtMs else {
                     return false
                 }
-                if let currReset = sub.resetsAtMs, currReset > 0 {
-                    return currReset > prevReset + coveredResetToleranceMs
-                }
-                return true
+                return currReset >= prevReset + cycleAdvanceMs
             }()
             let isChronological = sub.updatedAtMs >= prev.updatedAtMs
-            let resetToken = "\(sub.resetsAtMs ?? 0):\(Int(currentPct.rounded()))"
-            let coveredByScheduled: Bool = {
-                guard let scheduled = prev.scheduledResetAtMs else { return false }
-                let nearOrAfterScheduled = nowMs >= scheduled - coveredResetToleranceMs
-                    && nowMs <= scheduled + 30 * 60_000
-                return nearOrAfterScheduled && (currentPct < 0.5 || cycleRolledOver)
-            }()
+            guard isChronological else { continue }
 
-            if isChronological && (significantDrop || zeroedAfterUse || cycleRolledOver) && prev.lastNotifiedResetToken != resetToken {
-                if !coveredByScheduled {
-                    events.append(QuotaResetEvent(
-                        id: sub.id,
-                        deviceDisplayName: sub.deviceDisplayName,
-                        providerId: sub.providerId,
-                        planName: sub.planName,
-                        windowLabel: sub.windowLabel,
-                        previousPercent: prev.usedPercent,
-                        currentPercent: currentPct
-                    ))
-                }
-                nextBaselines[sub.id] = QuotaBaseline(
-                    usedPercent: currentPct,
-                    resetsAtMs: sub.resetsAtMs,
-                    updatedAtMs: max(prev.updatedAtMs, sub.updatedAtMs),
-                    lastNotifiedResetToken: resetToken,
-                    scheduledResetAtMs: nil
-                )
-            } else {
-                let retainedToken = currentPct >= 5.0 ? nil : prev.lastNotifiedResetToken
-                let retainedScheduled: Int64? = {
-                    guard let scheduled = prev.scheduledResetAtMs,
-                          nowMs < scheduled + coveredResetToleranceMs,
-                          let currReset = sub.resetsAtMs,
-                          abs(currReset - scheduled) <= coveredResetToleranceMs else {
-                        return nil
-                    }
-                    return scheduled
-                }()
-                nextBaselines[sub.id] = QuotaBaseline(
-                    usedPercent: isChronological ? currentPct : prev.usedPercent,
-                    resetsAtMs: isChronological ? sub.resetsAtMs : prev.resetsAtMs,
-                    updatedAtMs: max(prev.updatedAtMs, sub.updatedAtMs),
-                    lastNotifiedResetToken: retainedToken,
-                    scheduledResetAtMs: retainedScheduled
-                )
+            let resetToken = "\(sub.resetsAtMs ?? 0):\(Int(currentPct.rounded()))"
+            let isReset = (significantDrop || zeroedAfterUse || cycleRolledOver)
+                && prev.lastNotifiedResetToken != resetToken
+            // Once the armed alert's fire time has passed, the system has already told the user about this
+            // reset, no matter how much later the phone syncs it. Before that moment the alert has not been
+            // shown, so an observed reset must be announced now.
+            let covered: Int64? = {
+                guard let end = prev.coveredCycleEnd(nowMs: nowMs) else { return nil }
+                // Without a reset time nothing marks the start of the next cycle, so what was announced on
+                // sight only speaks for the minutes around it.
+                let isOutdated = sub.resetsAtMs == nil && prev.announcedResetAtMs != nil && nowMs >= end + cycleAdvanceMs
+                return isOutdated ? nil : end
+            }()
+            if isReset && covered == nil {
+                events.append(QuotaResetEvent(
+                    id: sub.id,
+                    deviceDisplayName: sub.deviceDisplayName,
+                    providerId: sub.providerId,
+                    planName: sub.planName,
+                    windowLabel: sub.windowLabel,
+                    previousPercent: prev.usedPercent,
+                    currentPercent: currentPct
+                ))
             }
+
+            // One reset can surface in several steps (usage drops first, the new reset time follows). Remember
+            // the announced cycle until the next one shows up. A drop well before the end is extra quota, and
+            // the real reset still deserves its own alert.
+            // Usage that dropped together with a moved reset time is a new cycle, however short the window is.
+            let sameCycleMs = isReset ? coveredResetToleranceMs : cycleAdvanceMs
+            let announced: Int64? = {
+                guard let end = isReset ? (covered ?? (nearCycleEnd ? cycleEnd : nil)) : prev.announcedResetAtMs else {
+                    return nil
+                }
+                guard let currReset = sub.resetsAtMs else { return nowMs < end + cycleAdvanceMs ? end : nil }
+                return currReset < end + sameCycleMs ? end : nil
+            }()
+            let scheduled: Int64? = {
+                guard let scheduled = prev.scheduledResetAtMs, announced == nil else { return nil }
+                if scheduled <= nowMs {
+                    guard let currReset = sub.resetsAtMs else { return isReset ? nil : scheduled }
+                    return currReset < scheduled + sameCycleMs ? scheduled : nil
+                }
+                // Fully restored quota has nothing left to reset.
+                if isReset && currentPct < 0.5 { return nil }
+                guard let currReset = sub.resetsAtMs else { return scheduled }
+                return abs(currReset - scheduled) <= coveredResetToleranceMs ? scheduled : nil
+            }()
+            // A missing reset time is "unknown", not a new cycle. The old one goes once its reset is dealt with.
+            let announcementExpired = prev.announcedResetAtMs != nil && announced == nil
+            let isPastReset = isReset && (prev.resetsAtMs ?? 0) <= nowMs
+            let lastKnownReset = isPastReset || announcementExpired ? nil : prev.resetsAtMs
+            // The token names the cycle by its reset time. Without one, any real use starts afresh.
+            let isUntimedToken = prev.lastNotifiedResetToken?.hasPrefix("0:") ?? false
+            let reusedFromPct = sub.resetsAtMs == nil || isUntimedToken ? 1.0 : 5.0
+            let retainedToken = currentPct >= reusedFromPct ? nil : prev.lastNotifiedResetToken
+            nextBaselines[sub.id] = QuotaBaseline(
+                usedPercent: currentPct,
+                resetsAtMs: sub.resetsAtMs ?? lastKnownReset,
+                updatedAtMs: sub.updatedAtMs,
+                lastNotifiedResetToken: isReset ? resetToken : retainedToken,
+                scheduledResetAtMs: scheduled,
+                announcedResetAtMs: announced
+            )
         }
 
         return (events, nextBaselines)
@@ -338,6 +404,8 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
     private let customSchedule: (@Sendable ([PlannedResetNotification]) async -> Bool)?
     private var baselines: [String: QuotaBaseline]
     private var didRequestPermission = false
+    /// Foreground reloads, background refreshes and pulls can overlap; runs are chained one after another.
+    private var processingTail: Task<Void, Never>?
 
     public var notificationsEnabled: Bool {
         get {
@@ -378,10 +446,44 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             || ProcessInfo.processInfo.arguments.contains("--uitest-stage-pairing")
     }
 
+    /// - Parameter deliverSystemAlerts: pass `false` while the app is on screen. A reset discovered there is
+    ///   shown by the in-app banner only; posting a system alert at that point just looks like a late push.
     @discardableResult
     public func processSubscriptions(
         _ subscriptions: [RemoteSubscriptionSnapshotDTO],
-        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        deliverSystemAlerts: Bool = true
+    ) async -> [QuotaResetEvent] {
+        await runExclusively { notifier in
+            await notifier.processSubscriptionsNow(
+                subscriptions,
+                nowMs: nowMs,
+                deliverSystemAlerts: deliverSystemAlerts
+            )
+        }
+    }
+
+    /// Reads the snapshot inside the exclusive section. Overlapping reloads would otherwise queue up batches
+    /// that are already outdated when their turn comes. `isOnScreen` is likewise evaluated at that moment.
+    @discardableResult
+    public func processLatestSubscriptions(
+        isOnScreen: @escaping @MainActor () -> Bool,
+        fetch: @escaping @MainActor () async -> [RemoteSubscriptionSnapshotDTO]?
+    ) async -> [QuotaResetEvent] {
+        await runExclusively { notifier in
+            guard let subscriptions = await fetch() else { return [] }
+            return await notifier.processSubscriptionsNow(
+                subscriptions,
+                nowMs: Int64(Date().timeIntervalSince1970 * 1000),
+                deliverSystemAlerts: !isOnScreen()
+            )
+        }
+    }
+
+    private func processSubscriptionsNow(
+        _ subscriptions: [RemoteSubscriptionSnapshotDTO],
+        nowMs: Int64,
+        deliverSystemAlerts: Bool
     ) async -> [QuotaResetEvent] {
         let outcome = QuotaResetDetector.detectResets(
             previous: baselines,
@@ -392,11 +494,11 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         persistBaselines()
 
         guard notificationsEnabled else {
-            await cancelAllScheduledNotifications()
-            return outcome.events
+            await cancelAllScheduledNotificationsNow(nowMs: nowMs)
+            return []
         }
 
-        if !outcome.events.isEmpty {
+        if deliverSystemAlerts && !outcome.events.isEmpty {
             if let customDeliver {
                 await customDeliver(outcome.events)
             } else if !Self.isRunningUnderTests {
@@ -408,27 +510,31 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         return outcome.events
     }
 
-    public func reconcileScheduleNow(
-        for subscriptions: [RemoteSubscriptionSnapshotDTO],
-        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) async {
-        guard notificationsEnabled else {
-            await cancelAllScheduledNotifications()
-            return
+    private func runExclusively<T: Sendable>(
+        _ operation: @escaping @MainActor (QuotaResetNotifier) async -> T
+    ) async -> T {
+        let previous = processingTail
+        let task = Task { @MainActor in
+            await previous?.value
+            return await operation(self)
         }
-        await reconcileSchedule(for: subscriptions, nowMs: nowMs)
+        processingTail = Task { _ = await task.value }
+        return await task.value
     }
 
-    public func cancelAllScheduledNotifications() async {
+    public func cancelAllScheduledNotifications(
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) async {
+        await runExclusively { notifier in
+            await notifier.cancelAllScheduledNotificationsNow(nowMs: nowMs)
+        }
+    }
+
+    private func cancelAllScheduledNotificationsNow(nowMs: Int64) async {
         var changed = false
-        for (key, baseline) in baselines where baseline.scheduledResetAtMs != nil {
-            baselines[key] = QuotaBaseline(
-                usedPercent: baseline.usedPercent,
-                resetsAtMs: baseline.resetsAtMs,
-                updatedAtMs: baseline.updatedAtMs,
-                lastNotifiedResetToken: baseline.lastNotifiedResetToken,
-                scheduledResetAtMs: nil
-            )
+        // Alerts that already fired stay on record, so switching alerts off and on does not repeat them.
+        for (key, baseline) in baselines where (baseline.scheduledResetAtMs ?? 0) > nowMs {
+            baselines[key]?.scheduledResetAtMs = nil
             changed = true
         }
         if changed {
@@ -576,48 +682,57 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         for subscriptions: [RemoteSubscriptionSnapshotDTO],
         nowMs: Int64
     ) async {
-        let planned = QuotaResetDetector.planScheduledNotifications(for: subscriptions, nowMs: nowMs)
-        let confirmedIds: Set<String>
+        let plan = QuotaResetDetector.reconcilePlan(for: subscriptions, baselines: baselines, nowMs: nowMs)
+        /// Subscription id -> the moment its pending alert will really fire.
+        var armed: [String: Int64] = [:]
+        /// Alerts left alone that the system really still holds. Anything else must not count as announced later.
+        var kept = Set<String>()
         if let customSchedule {
-            let ok = await customSchedule(planned)
-            confirmedIds = ok ? Set(planned.map(\.subscriptionId)) : []
+            if await customSchedule(plan.toArm) {
+                armed = armedTimesKeepingExisting(plan.toArm, nowMs: nowMs)
+                kept = plan.keepPending
+            }
         } else if !Self.isRunningUnderTests {
-            confirmedIds = await reconcileScheduledNotifications(planned, nowMs: nowMs)
-        } else {
-            confirmedIds = []
+            (armed, kept) = await reconcileScheduledNotifications(plan.toArm, keepPending: plan.keepPending, nowMs: nowMs)
         }
 
-        let plannedBySub = Dictionary(
-            planned.map { ($0.subscriptionId, $0.resetsAtMs) },
-            uniquingKeysWith: { first, _ in first }
-        )
         var changed = false
         for (subId, baseline) in baselines {
-            if confirmedIds.contains(subId), let nextScheduled = plannedBySub[subId] {
-                if baseline.scheduledResetAtMs != nextScheduled {
-                    baselines[subId] = QuotaBaseline(
-                        usedPercent: baseline.usedPercent,
-                        resetsAtMs: baseline.resetsAtMs,
-                        updatedAtMs: baseline.updatedAtMs,
-                        lastNotifiedResetToken: baseline.lastNotifiedResetToken,
-                        scheduledResetAtMs: nextScheduled
-                    )
-                    changed = true
-                }
-            } else if baseline.scheduledResetAtMs != nil {
-                baselines[subId] = QuotaBaseline(
-                    usedPercent: baseline.usedPercent,
-                    resetsAtMs: baseline.resetsAtMs,
-                    updatedAtMs: baseline.updatedAtMs,
-                    lastNotifiedResetToken: baseline.lastNotifiedResetToken,
-                    scheduledResetAtMs: nil
-                )
-                changed = true
+            let nextScheduled: Int64?
+            if let armedAtMs = armed[subId] {
+                nextScheduled = armedAtMs
+            } else if let scheduled = baseline.scheduledResetAtMs,
+                      scheduled <= nowMs || kept.contains(subId) {
+                // Fired (kept until the new cycle is observed) or about to fire.
+                nextScheduled = scheduled
+            } else {
+                nextScheduled = nil
             }
+            guard baseline.scheduledResetAtMs != nextScheduled else { continue }
+            baselines[subId]?.scheduledResetAtMs = nextScheduled
+            changed = true
         }
         if changed {
             persistBaselines()
         }
+    }
+
+    /// Small reset-time jitter leaves the pending alert untouched, so it still fires at its original time.
+    private func armedTimesKeepingExisting(
+        _ planned: [PlannedResetNotification],
+        nowMs: Int64
+    ) -> [String: Int64] {
+        var armed: [String: Int64] = [:]
+        for item in planned {
+            if let existing = baselines[item.subscriptionId]?.scheduledResetAtMs,
+               existing > nowMs,
+               abs(existing - item.resetsAtMs) <= QuotaResetDetector.scheduleRescheduleToleranceMs {
+                armed[item.subscriptionId] = existing
+            } else {
+                armed[item.subscriptionId] = item.resetsAtMs
+            }
+        }
+        return armed
     }
 
     private func persistBaselines() {
@@ -645,11 +760,13 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
 
     private func reconcileScheduledNotifications(
         _ planned: [PlannedResetNotification],
+        keepPending: Set<String>,
         nowMs: Int64
-    ) async -> Set<String> {
+    ) async -> (armed: [String: Int64], kept: Set<String>) {
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let desiredIds = Set(planned.map(\.id))
+            .union(keepPending.map { QuotaResetDetector.scheduledNotificationIdentifier(subscriptionId: $0) })
 
         let obsoleteIds = pending
             .map(\.identifier)
@@ -659,25 +776,36 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         }
 
         // Only prompt for notification permission once there is at least one active window to arm.
-        guard !planned.isEmpty else { return [] }
-        guard await requestAuthorizationIfNeeded() else { return [] }
+        guard !desiredIds.isEmpty else { return ([:], []) }
+        guard await requestAuthorizationIfNeeded() else {
+            center.removePendingNotificationRequests(withIdentifiers: Array(desiredIds))
+            return ([:], [])
+        }
 
         let existingById = Dictionary(
             pending.map { ($0.identifier, $0) },
             uniquingKeysWith: { first, _ in first }
         )
 
-        var confirmedSubIds = Set<String>()
+        let clockMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let kept = keepPending.filter { subId in
+            existingById[QuotaResetDetector.scheduledNotificationIdentifier(subscriptionId: subId)] != nil
+                // Fired while this run was waiting for its turn.
+                || (baselines[subId]?.scheduledResetAtMs ?? Int64.max) <= clockMs
+        }
+
+        var armed: [String: Int64] = [:]
         for item in planned {
             if let existing = existingById[item.id],
                let existingTargetMs = Self.pendingFireTimestampMs(for: existing),
                existingTargetMs > nowMs,
                abs(existingTargetMs - item.resetsAtMs) <= QuotaResetDetector.scheduleRescheduleToleranceMs {
-                confirmedSubIds.insert(item.subscriptionId)
+                armed[item.subscriptionId] = existingTargetMs
                 continue
             }
 
-            let delaySeconds = max(1.0, Double(item.resetsAtMs - nowMs) / 1000.0)
+            // Read the clock again: the permission prompt or a queued run may have taken a while.
+            let delaySeconds = max(1.0, Double(item.resetsAtMs) / 1000.0 - Date().timeIntervalSince1970)
             let content = UNMutableNotificationContent()
             content.title = QuotaResetDetector.formatNotificationTitle(planName: item.planName, providerId: item.providerId)
             content.body = QuotaResetDetector.formatResetBody(windowLabel: item.windowLabel)
@@ -690,12 +818,12 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
             do {
                 try await center.add(request)
-                confirmedSubIds.insert(item.subscriptionId)
+                armed[item.subscriptionId] = item.resetsAtMs
             } catch {
                 // Leave unconfirmed so immediate reset detection remains armed as a fallback.
             }
         }
-        return confirmedSubIds
+        return (armed, kept)
     }
 
     nonisolated public func userNotificationCenter(

@@ -312,6 +312,78 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(boot.syncConfig.lastPullWatermarkMs, 201)
     }
 
+    /// Switching Workers while the previous one still has to answer: its position must not stick, or the new
+    /// Worker's older records would never be pulled, and neither Worker may see the other's token.
+    @MainActor
+    func testSwitchingWorkersDuringPullKeepsPositionAndTokensApart() async throws {
+        final class RequestLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entries: [String] = []
+            var all: [String] { lock.withLock { entries } }
+            func add(_ entry: String) { lock.withLock { entries.append(entry) } }
+        }
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("switch.sqlite").path,
+            localDeviceName: "iPhone-Switch",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        func connect(_ url: String?, _ token: String) async throws {
+            try await core.saveSyncConnection(
+                enabled: true, workerURL: url, bearerToken: token, e2eeEnabled: false, passphrase: "", secrets: secrets
+            )
+        }
+        try await connect("https://old.tokenvane.local", "old-tok")
+
+        // A rejected configuration (no address) keeps the working pair.
+        do {
+            try await connect(nil, "new-tok")
+            XCTFail("sync cannot be enabled without an address")
+        } catch {
+            XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "old-tok")
+        }
+
+        let mockId = "switch-\(UUID().uuidString)"
+        let gate = DispatchSemaphore(value: 0)
+        let log = RequestLog()
+        MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+            let host = request.url?.host ?? ""
+            let since = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "since" }?.value ?? ""
+            log.add("\(host) \(request.value(forHTTPHeaderField: "Authorization") ?? "") \(since)")
+            let isOld = host == "old.tokenvane.local"
+            if isOld { _ = gate.wait(timeout: .now() + 5) }
+            let next = isOld ? 1_000_001 : 51
+            let body = #"{"ok":true,"server_seq_ms":\#(next - 1),"next_since_ms":\#(next),"has_more":false,"items":[]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+        let coordinator = SyncCoordinator(core: core, secrets: secrets, session: makeMockSession(id: mockId))
+
+        async let late = coordinator.pullIncremental()
+        for _ in 0..<200 where log.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await connect("https://new.tokenvane.local", "new-tok")
+        async let joined = coordinator.pullIncremental()
+        try await Task.sleep(for: .milliseconds(40))
+        gate.signal()
+        let results = await (late, joined)
+        XCTAssertTrue(results.0)
+        XCTAssertTrue(results.1)
+        XCTAssertEqual(log.all, ["old.tokenvane.local Bearer old-tok 0", "new.tokenvane.local Bearer new-tok 0"])
+        let state = try await core.getBootstrap()
+        XCTAssertEqual(state.syncConfig.lastPullWatermarkMs, 51)
+
+        // A blank token means "unchanged" for the same Worker only.
+        try await connect("https://new.tokenvane.local/", "")
+        XCTAssertEqual(try secrets.loadSecret(account: .syncBearerToken), "new-tok")
+        try await connect("https://third.tokenvane.local", "")
+        XCTAssertNil(try secrets.loadSecret(account: .syncBearerToken))
+    }
+
     @MainActor
     func testSyncCoordinatorPullFailureSetsErrorAndRecoversOnRetry() async throws {
         let tempDir = try makeTempDir()
@@ -1290,6 +1362,619 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(basisByModel["gpt-6-astra"] ?? nil, .decode)
         XCTAssertEqual(basisByModel["gemini-pro"] ?? nil, .endToEnd)
         XCTAssertEqual(basisByModel["legacy"] ?? nil, nil)
+    }
+
+    private final class ResetAlertCapture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var deliveredEvents: [QuotaResetEvent] = []
+        private var scheduledPlans: [[PlannedResetNotification]] = []
+
+        var delivered: [QuotaResetEvent] { lock.withLock { deliveredEvents } }
+        var plans: [[PlannedResetNotification]] { lock.withLock { scheduledPlans } }
+
+        func deliver(_ events: [QuotaResetEvent]) { lock.withLock { deliveredEvents += events } }
+        func schedule(_ plan: [PlannedResetNotification]) { lock.withLock { scheduledPlans.append(plan) } }
+    }
+
+    private func makeResetSub(used: Double, resetsAt: Int64?, updatedAt: Int64) -> RemoteSubscriptionSnapshotDTO {
+        RemoteSubscriptionSnapshotDTO(
+            deviceId: "dev-reset",
+            deviceDisplayName: "Desktop",
+            planId: "claude_max",
+            windowId: "5h",
+            providerId: "claude_code",
+            planName: "Claude Max",
+            windowLabel: "5h",
+            usedPercent: used,
+            resetsAtMs: resetsAt,
+            source: "official_header",
+            updatedAtMs: updatedAt
+        )
+    }
+
+    @MainActor
+    private func makeResetNotifier(_ capture: ResetAlertCapture, canArm: Bool = true) -> (notifier: QuotaResetNotifier, cleanUp: () -> Void) {
+        let suiteName = "tokenvane.reset.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let notifier = QuotaResetNotifier(
+            userDefaults: defaults,
+            installCenterDelegate: false,
+            customDeliver: { capture.deliver($0) },
+            customSchedule: { capture.schedule($0); return canArm }
+        )
+        return (notifier, { defaults.removePersistentDomain(forName: suiteName) })
+    }
+
+    /// The alert fired on time while the app was closed. Opening it later reloads stale local data first and
+    /// pulls the new cycle a moment after; neither step may announce the same reset again.
+    @MainActor
+    func testOpeningAppAfterScheduledResetFiredDoesNotAnnounceItAgain() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        for openedAfterMs: Int64 in [60_000, 10 * 60_000, 3 * 3_600_000, 2 * 86_400_000] {
+            let capture = ResetAlertCapture()
+            let (notifier, cleanUp) = makeResetNotifier(capture)
+            defer { cleanUp() }
+            let before = makeResetSub(used: 72, resetsAt: reset, updatedAt: t0)
+            _ = await notifier.processSubscriptions([before], nowMs: t0)
+            XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), [reset])
+
+            let openedAt = reset + openedAfterMs
+            _ = await notifier.processSubscriptions([before], nowMs: openedAt)
+            let after = makeResetSub(used: 18, resetsAt: openedAt + 7_200_000, updatedAt: openedAt)
+            let events = await notifier.processSubscriptions([after], nowMs: openedAt + 1_000)
+
+            XCTAssertTrue(events.isEmpty, "opened \(openedAfterMs) ms after the reset")
+            XCTAssertTrue(capture.delivered.isEmpty)
+            XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), [openedAt + 7_200_000], "next cycle must be armed")
+        }
+    }
+
+    /// A reset seen shortly before the predicted time replaces the pending alert, so it has to be announced now.
+    @MainActor
+    func testResetObservedJustBeforeScheduledTimeIsAnnouncedImmediately() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([makeResetSub(used: 72, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        let early = reset - 60_000
+        let events = await notifier.processSubscriptions(
+            [makeResetSub(used: 0, resetsAt: reset + 18_000_000, updatedAt: early)],
+            nowMs: early
+        )
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(capture.delivered.count, 1)
+    }
+
+    /// The reported reset time jitters by seconds; a sync between the alert and the reported time must not arm
+    /// a second alert for the same cycle.
+    @MainActor
+    func testResetTimeJitterDoesNotArmSecondAlertForSameCycle() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([makeResetSub(used: 72, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        _ = await notifier.processSubscriptions(
+            [makeResetSub(used: 73, resetsAt: reset + 40_000, updatedAt: reset + 5_000)],
+            nowMs: reset + 5_000
+        )
+        XCTAssertEqual(capture.plans.last, [])
+        let events = await notifier.processSubscriptions(
+            [makeResetSub(used: 0, resetsAt: reset + 18_000_000, updatedAt: reset + 70_000)],
+            nowMs: reset + 70_000
+        )
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// A sync in the last seconds before the reset leaves the imminent alert alone instead of cancelling it.
+    @MainActor
+    func testSyncRightBeforeResetKeepsImminentAlert() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 2_000
+        func keptAlerts(_ sub: RemoteSubscriptionSnapshotDTO, usedBefore: Double = 72) -> Set<String> {
+            let before = [sub.id: QuotaBaseline(usedPercent: usedBefore, resetsAtMs: reset, updatedAtMs: now - 10, scheduledResetAtMs: reset)]
+            let after = QuotaResetDetector.detectResets(previous: before, current: [sub], nowMs: now).baselines
+            let plan = QuotaResetDetector.reconcilePlan(for: [sub], baselines: after, nowMs: now)
+            XCTAssertTrue(plan.toArm.isEmpty)
+            return plan.keepPending
+        }
+        let same = makeResetSub(used: 72, resetsAt: reset, updatedAt: now)
+        XCTAssertEqual(keptAlerts(same), [same.id])
+        // Used so little that the drop to zero alone is not announced.
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 0, resetsAt: reset, updatedAt: now), usedBefore: 0.8), [same.id])
+        // The source briefly stopped reporting the reset time.
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 72, resetsAt: nil, updatedAt: now)), [same.id])
+        // An out-of-date snapshot arrives late.
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 0, resetsAt: nil, updatedAt: now - 20)), [same.id])
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 40, resetsAt: reset + 9_000_000, updatedAt: now - 20)), [same.id])
+        // The reset was seen and announced seconds early; the pending alert would repeat it.
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 0, resetsAt: reset, updatedAt: now)), [])
+        XCTAssertEqual(keptAlerts(makeResetSub(used: 18, resetsAt: reset, updatedAt: now)), [])
+    }
+
+    /// Every way a reset can surface around its predicted time leads to exactly one announcement, counting
+    /// the pre-armed alert if it was left to fire.
+    @MainActor
+    func testEachResetIsAnnouncedExactlyOnceAroundItsPredictedTime() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let next = reset + 18_000_000
+        struct Step { let atMs: Int64; let used: Double; let resetsAt: Int64? }
+        struct Case { let name: String; var startUsed = 72.0; var canArm = true; let steps: [Step] }
+        let cases: [Case] = [
+            Case(name: "reused at once while the reported time had jittered later", steps: [
+                Step(atMs: reset - 600_000, used: 72, resetsAt: reset + 40_000),
+                Step(atMs: reset + 5_000, used: 18, resetsAt: next)
+            ]),
+            Case(name: "drop first reported with the old reset time, then the new cycle", steps: [
+                Step(atMs: reset + 5_000, used: 18, resetsAt: reset + 40_000),
+                Step(atMs: reset + 60_000, used: 20, resetsAt: next)
+            ]),
+            Case(name: "new cycle visible two seconds early with similar usage", steps: [
+                Step(atMs: reset - 2_000, used: 68, resetsAt: next)
+            ]),
+            Case(name: "new cycle visible early, already reused to the same level", steps: [
+                Step(atMs: reset - 2_000, used: 72, resetsAt: next)
+            ]),
+            Case(name: "barely used window replaced early", startUsed: 0.8, steps: [
+                Step(atMs: reset - 2_000, used: 0, resetsAt: next)
+            ]),
+            Case(name: "zero a minute early with the old time, reused, then the new cycle", steps: [
+                Step(atMs: reset - 60_000, used: 0, resetsAt: reset),
+                Step(atMs: reset - 30_000, used: 3, resetsAt: reset),
+                Step(atMs: reset + 60_000, used: 5, resetsAt: next)
+            ]),
+            Case(name: "alert could not be armed, reset surfaces in two steps", canArm: false, steps: [
+                Step(atMs: reset + 5_000, used: 18, resetsAt: reset),
+                Step(atMs: reset + 60_000, used: 20, resetsAt: next)
+            ]),
+            Case(name: "reset time missing, then zero, then the new cycle", steps: [
+                Step(atMs: reset + 5_000, used: 72, resetsAt: nil),
+                Step(atMs: reset + 30_000, used: 0, resetsAt: nil),
+                Step(atMs: reset + 60_000, used: 3, resetsAt: next)
+            ])
+        ]
+        for testCase in cases {
+            let capture = ResetAlertCapture()
+            let (notifier, cleanUp) = makeResetNotifier(capture, canArm: testCase.canArm)
+            defer { cleanUp() }
+            let start = makeResetSub(used: testCase.startUsed, resetsAt: reset, updatedAt: t0)
+            _ = await notifier.processSubscriptions([start], nowMs: t0)
+            var armedFired = testCase.canArm
+            for step in testCase.steps {
+                let sub = makeResetSub(used: step.used, resetsAt: step.resetsAt, updatedAt: step.atMs)
+                _ = await notifier.processSubscriptions([sub], nowMs: step.atMs)
+                // Before the due time, an announced reset or a re-armed one takes the pending alert with it.
+                if step.atMs < reset, !capture.delivered.isEmpty || capture.plans.last?.first?.resetsAtMs == next {
+                    armedFired = false
+                }
+            }
+            XCTAssertEqual(capture.delivered.count + (armedFired ? 1 : 0), 1, testCase.name)
+            let lastReset = testCase.steps.last?.resetsAt
+            let nextIsUsed = (testCase.steps.last?.used ?? 0) > 0
+            XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), nextIsUsed ? lastReset.map { [$0] } : [], testCase.name)
+        }
+    }
+
+    /// Sources that stop reporting reset times, and windows of only a few minutes: every cycle is still announced.
+    @MainActor
+    func testFollowingCyclesAreAnnouncedWithoutResetTimeAndForShortWindows() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        func run(_ steps: [(atMs: Int64, used: Double, resetsAt: Int64?)], canArm: Bool = true) async -> ResetAlertCapture {
+            let capture = ResetAlertCapture()
+            let (notifier, cleanUp) = makeResetNotifier(capture, canArm: canArm)
+            defer { cleanUp() }
+            for step in steps {
+                let sub = makeResetSub(used: step.used, resetsAt: step.resetsAt, updatedAt: step.atMs)
+                _ = await notifier.processSubscriptions([sub], nowMs: step.atMs)
+            }
+            return capture
+        }
+        let seenEarly = await run([
+            (t0, 72, reset), (reset - 30_000, 0, reset), (reset + 60_000, 50, nil), (reset + 18_001_000, 0, nil)
+        ])
+        XCTAssertEqual(seenEarly.delivered.count, 2)
+        // The first reset is covered by the alert that fired on time.
+        let firedOnTime = await run([
+            (t0, 72, reset), (reset + 30_000, 0, nil), (reset + 60_000, 50, nil), (reset + 18_001_000, 0, nil)
+        ])
+        XCTAssertEqual(firedOnTime.delivered.count, 1)
+        let neverTimed = await run([(t0, 72, nil), (t0 + 1_000, 0, nil), (t0 + 2_000, 3, nil), (t0 + 3_000, 0, nil)])
+        XCTAssertEqual(neverTimed.delivered.count, 2)
+        // Idle windows lose their reset time; light use in between brings it back.
+        let next = reset + 18_000_000
+        let idleBetween = await run([
+            (t0, 72, reset), (reset + 30_000, 0, nil), (reset + 3_600_000, 3, next), (next + 60_000, 0, nil)
+        ], canArm: false)
+        XCTAssertEqual(idleBetween.delivered.count, 2)
+        // The old reset time must not turn a late new one into a second announcement.
+        let lateTime = await run([
+            (t0, 72, reset), (reset - 30_000, 0, reset), (reset + 60_000, 50, nil), (reset + 1_900_000, 50, nil),
+            (reset + 1_930_000, 50, next)
+        ])
+        XCTAssertEqual(lateTime.delivered.count, 1)
+
+        let quarter: Int64 = 15 * 60_000
+        let shortWindow = await run([
+            (t0, 72, reset), (reset + 5_000, 0, reset + quarter), (reset + 30_000, 30, reset + quarter)
+        ])
+        XCTAssertTrue(shortWindow.delivered.isEmpty)
+        XCTAssertEqual(shortWindow.plans.last?.map(\.resetsAtMs), [reset + quarter])
+        XCTAssertEqual(QuotaResetDetector.minimumCycleAdvanceMs(windowId: "15m"), quarter / 2)
+        XCTAssertEqual(QuotaResetDetector.minimumCycleAdvanceMs(windowId: "5h"), 2 * quarter)
+    }
+
+    /// A rolling window's end slides along with the clock. That is not a reset, however often it is observed.
+    @MainActor
+    func testSlidingWindowEndIsNotAnnouncedAsReset() async {
+        let t0: Int64 = 1_763_265_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([makeResetSub(used: 72, resetsAt: t0 + 120_000, updatedAt: t0)], nowMs: t0)
+        for step in Int64(1)...5 {
+            let now = t0 + step * 121_000 - 121_000 + 1
+            let end = t0 + 120_000 + step * 121_000
+            _ = await notifier.processSubscriptions([makeResetSub(used: 72 - Double(step) / 100, resetsAt: end, updatedAt: now)], nowMs: now)
+            XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), [end])
+        }
+        XCTAssertTrue(capture.delivered.isEmpty)
+    }
+
+    /// Quota topped up long before the reset, while the reset time is missing for a moment: the alert stays armed.
+    @MainActor
+    func testEarlyTopUpWithoutResetTimeKeepsAlertForRealReset() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 3_600_000
+        let sub = makeResetSub(used: 35, resetsAt: nil, updatedAt: now)
+        let before = [sub.id: QuotaBaseline(usedPercent: 72, resetsAtMs: reset, updatedAtMs: now - 10, scheduledResetAtMs: reset)]
+        let outcome = QuotaResetDetector.detectResets(previous: before, current: [sub], nowMs: now)
+        XCTAssertEqual(outcome.events.count, 1)
+        XCTAssertEqual(outcome.baselines[sub.id]?.resetsAtMs, reset)
+        XCTAssertEqual(QuotaResetDetector.reconcilePlan(for: [sub], baselines: outcome.baselines, nowMs: now).keepPending, [sub.id])
+    }
+
+    /// Permission was revoked seconds before the reset: the alert never shows, so it must not count as shown.
+    @MainActor
+    func testAlertLostWithPermissionDoesNotSwallowTheReset() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let suiteName = "tokenvane.reset.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        func notifier(authorized: Bool) -> QuotaResetNotifier {
+            QuotaResetNotifier(
+                userDefaults: defaults,
+                installCenterDelegate: false,
+                customDeliver: { capture.deliver($0) },
+                customSchedule: { capture.schedule($0); return authorized }
+            )
+        }
+        _ = await notifier(authorized: true).processSubscriptions([makeResetSub(used: 72, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        _ = await notifier(authorized: false).processSubscriptions(
+            [makeResetSub(used: 73, resetsAt: reset, updatedAt: reset - 2_000)],
+            nowMs: reset - 2_000
+        )
+        let events = await notifier(authorized: true).processSubscriptions(
+            [makeResetSub(used: 5, resetsAt: reset + 18_000_000, updatedAt: reset + 60_000)],
+            nowMs: reset + 60_000
+        )
+        XCTAssertEqual(events.count, 1)
+    }
+
+    /// iOS keeps at most 64 pending requests; alerts left pending count towards the app's own limit.
+    @MainActor
+    func testPendingAlertsCountTowardsScheduleLimit() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 2_000
+        let subs = (0..<96).map { index in
+            RemoteSubscriptionSnapshotDTO(
+                deviceId: "dev-\(index)", deviceDisplayName: "Desktop", planId: "p", windowId: "5h",
+                providerId: "codex", planName: "Plan", windowLabel: "5h", usedPercent: 60,
+                resetsAtMs: index < 30 ? reset : reset + 3_600_000, source: "official_header", updatedAtMs: now
+            )
+        }
+        let baselines = Dictionary(uniqueKeysWithValues: subs.prefix(30).map {
+            ($0.id, QuotaBaseline(usedPercent: 60, resetsAtMs: reset, updatedAtMs: now, scheduledResetAtMs: reset))
+        })
+        let plan = QuotaResetDetector.reconcilePlan(for: subs, baselines: baselines, nowMs: now)
+        XCTAssertEqual(plan.keepPending.count, 30)
+        XCTAssertEqual(plan.toArm.count, 18)
+    }
+
+    @MainActor
+    func testSwitchingAlertsOffAndOnDoesNotRepeatFiredAlert() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([makeResetSub(used: 72, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        notifier.notificationsEnabled = false
+        await notifier.cancelAllScheduledNotifications(nowMs: reset + 1_000)
+        notifier.notificationsEnabled = true
+        let events = await notifier.processSubscriptions(
+            [makeResetSub(used: 5, resetsAt: reset + 18_000_000, updatedAt: reset + 60_000)],
+            nowMs: reset + 60_000
+        )
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// On screen, a late discovery is reported to the caller (in-app banner) without a system alert; it still
+    /// counts as announced, so the next background sync stays quiet.
+    @MainActor
+    func testForegroundDiscoveryReturnsEventWithoutSystemAlert() async {
+        let t0: Int64 = 1_763_265_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([makeResetSub(used: 80, resetsAt: nil, updatedAt: t0)], nowMs: t0)
+        let dropped = makeResetSub(used: 0, resetsAt: nil, updatedAt: t0 + 1_000)
+        let events = await notifier.processSubscriptions([dropped], nowMs: t0 + 1_000, deliverSystemAlerts: false)
+        XCTAssertEqual(events.count, 1)
+        let repeated = await notifier.processSubscriptions([dropped], nowMs: t0 + 2_000)
+        XCTAssertTrue(repeated.isEmpty)
+        XCTAssertTrue(capture.delivered.isEmpty)
+    }
+
+    @MainActor
+    func testResetBannersAreShownOneAfterAnother() {
+        let store = AppStore(demoMode: true)
+        store.enqueueResetBanners(["A", "B", "A"])
+        XCTAssertEqual(store.latestResetBanner, "A")
+        store.dismissResetBanner()
+        XCTAssertEqual(store.latestResetBanner, "B")
+        store.dismissResetBanner()
+        XCTAssertNil(store.latestResetBanner)
+    }
+
+    @MainActor
+    func testResetBannersNameTheComputerWhenPlansRepeat() {
+        func event(_ id: String, _ device: String, _ plan: String) -> QuotaResetEvent {
+            QuotaResetEvent(
+                id: id, deviceDisplayName: device, providerId: "codex", planName: plan, windowLabel: "5h",
+                previousPercent: 80, currentPercent: 0
+            )
+        }
+        let banners = AppStore.resetBanners(for: [event("1", "Mac", "Pro"), event("2", "PC", "Pro"), event("3", "PC", "Max")])
+        XCTAssertEqual(Set(banners).count, 3)
+        XCTAssertTrue(banners[0].hasSuffix(" · Mac"))
+        XCTAssertFalse(banners[2].hasSuffix(" · PC"))
+    }
+
+    /// Two stretches of background time share one pull. It stops only when nobody has time left for it.
+    @MainActor
+    func testExpiredBackgroundTimeStopsOnlyItsOwnPull() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("expire.sqlite").path,
+            localDeviceName: "iPhone-Test",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        _ = try await core.updateSyncConfig(enabled: true, workerURL: "https://mock-expire.tokenvane.local", e2eeEnabled: false)
+        let mockId = "expire-\(UUID().uuidString)"
+        let gate = DispatchSemaphore(value: 0)
+        MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+            _ = gate.wait(timeout: .now() + 2)
+            let body = #"{"ok":true,"server_seq_ms":100,"next_since_ms":101,"has_more":false,"items":[]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+        let coordinator = SyncCoordinator(
+            core: core,
+            secrets: InMemorySecretStore(initial: [.syncBearerToken: "tok"]),
+            session: makeMockSession(id: mockId)
+        )
+        for expireBoth in [false, true] {
+            let (first, second) = (UUID(), UUID())
+            async let pull1 = coordinator.pullInBackground(waiter: first, silent: true)
+            try await Task.sleep(for: .milliseconds(40))
+            async let pull2 = coordinator.pullInBackground(waiter: second, silent: true)
+            try await Task.sleep(for: .milliseconds(40))
+            coordinator.backgroundTimeExpired(waiter: first)
+            // Already done with the pull: must not touch it.
+            coordinator.backgroundTimeExpired(waiter: first)
+            if expireBoth { coordinator.backgroundTimeExpired(waiter: second) }
+            gate.signal()
+            gate.signal()
+            let results = await (pull1, pull2)
+            XCTAssertEqual(results.1, !expireBoth)
+        }
+
+        // A newer wake-up that arrives while the old pull is still winding down gets a pull of its own.
+        let (old, new) = (UUID(), UUID())
+        async let stopped = coordinator.pullInBackground(waiter: old, silent: true)
+        try await Task.sleep(for: .milliseconds(40))
+        coordinator.backgroundTimeExpired(waiter: old)
+        async let fresh = coordinator.pullInBackground(waiter: new, silent: true)
+        for _ in 0..<4 { gate.signal() }
+        let outcome = await (stopped, fresh)
+        XCTAssertTrue(outcome.1)
+    }
+
+    func testBackgroundTaskCompletionReportsOnlyOnce() {
+        final class Results: @unchecked Sendable { var values: [Bool] = [] }
+        let results = Results()
+        let completion = BackgroundTaskCompletion { results.values.append($0) }
+        completion.finish(success: true)
+        completion.finish(success: false)
+        XCTAssertEqual(results.values, [true])
+    }
+
+    @MainActor
+    func testPaygKeyRejectionNeedsEveryEndpointToRefuseAndClearsOnNewKey() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("payg.sqlite").path,
+            localDeviceName: "iPhone-Test",
+            snapshotURL: tempDir.appendingPathComponent("widget.json")
+        )
+        let suiteName = "tokenvane.payg.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let secrets = InMemorySecretStore()
+        let mockId = UUID().uuidString
+        let coordinator = SyncCoordinator(core: core, secrets: secrets, session: makeMockSession(id: mockId))
+        let store = AppStore(
+            core: core,
+            secrets: secrets,
+            syncCoordinator: coordinator,
+            resetNotifier: QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false),
+            userDefaults: defaults
+        )
+        func respond(_ reply: @escaping @Sendable (URL) -> (Int, String)) {
+            MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+                let (status, body) = reply(request.url!)
+                return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+        }
+        func account(_ id: String, _ provider: String) -> PaygAccountDTO {
+            PaygAccountDTO(
+                accountId: id, providerId: provider, accountName: id, enabled: true, manualBalanceMicroUsd: nil,
+                balanceAnchorMs: nil, monthlyBudgetMicroUsd: nil, isAuto: false, updatedAtMs: 1
+            )
+        }
+        let kimi = account("kimi", "kimi_code")
+        let minimax = account("mm", "minimax_code")
+        _ = await store.upsertPaygAccount(kimi, apiKey: "sk-test")
+        _ = await store.upsertPaygAccount(minimax, apiKey: "sk-test")
+
+        // One region refuses, another is down: not proof of a bad key.
+        respond { $0.host == "api.moonshot.cn" ? (401, "{}") : (503, "{}") }
+        _ = await store.refreshPaygBalance(kimi, bypassCooldown: true)
+        XCTAssertTrue(store.rejectedPaygKeyAccountIds.isEmpty)
+
+        respond { _ in (401, "{}") }
+        _ = await store.refreshPaygBalance(kimi, bypassCooldown: true)
+        XCTAssertEqual(store.rejectedPaygKeyAccountIds, ["kimi"])
+
+        // MiniMax reports both rate limiting and a bad key with HTTP 200.
+        respond { _ in (200, #"{"base_resp":{"status_code":1002,"status_msg":"rate limit"}}"#) }
+        _ = await store.refreshPaygBalance(minimax, bypassCooldown: true)
+        XCTAssertEqual(store.rejectedPaygKeyAccountIds, ["kimi"])
+        respond { _ in (200, #"{"base_resp":{"status_code":1004,"status_msg":"invalid api key"}}"#) }
+        _ = await store.refreshPaygBalance(minimax, bypassCooldown: true)
+        XCTAssertEqual(store.rejectedPaygKeyAccountIds, ["kimi", "mm"])
+
+        // Editing other fields keeps the flag; saving a new key clears it.
+        _ = await store.upsertPaygAccount(kimi, apiKey: nil)
+        XCTAssertTrue(store.rejectedPaygKeyAccountIds.contains("kimi"))
+        _ = await store.upsertPaygAccount(kimi, apiKey: "sk-new")
+        XCTAssertEqual(store.rejectedPaygKeyAccountIds, ["mm"])
+
+        // The key is replaced while the old one is being refused: the late refusal is neither recorded nor shown.
+        store.lastErrorMessage = nil
+        respond { _ in
+            try? secrets.saveSecret("sk-newer", account: .providerApiKey("kimi"))
+            return (401, "{}")
+        }
+        _ = await store.refreshPaygBalance(kimi, bypassCooldown: true)
+        XCTAssertEqual(store.rejectedPaygKeyAccountIds, ["mm"])
+        XCTAssertNil(store.lastErrorMessage)
+
+        // An outdated row must not send the new provider's key to the old provider.
+        _ = await store.upsertPaygAccount(account("kimi", "deepseek_harness"), apiKey: "sk-deepseek")
+        let requests = AtomicCounter()
+        respond { _ in
+            _ = requests.incrementAndGet()
+            return (401, "{}")
+        }
+        _ = await store.refreshPaygBalance(kimi, bypassCooldown: true)
+        XCTAssertEqual(requests.get(), 0)
+
+    }
+
+    /// Earlier versions could switch an automatic account to another provider. Whatever key is left under its id
+    /// must never be sent anywhere, even if saving the account that replaces it fails half-way.
+    @MainActor
+    func testKeyLeftBehindBySwitchedAutomaticAccountIsNeverUsed() async throws {
+        final class FlakySecretStore: SecretStoring, @unchecked Sendable {
+            let base = InMemorySecretStore()
+            var failingSave: KeychainSecretAccount?
+            var failingDelete: KeychainSecretAccount?
+            func saveSecret(_ value: String, account: KeychainSecretAccount) throws {
+                if account == failingSave { throw KeychainStoreError.encodingFailed }
+                try base.saveSecret(value, account: account)
+            }
+            func loadSecret(account: KeychainSecretAccount) throws -> String? { try base.loadSecret(account: account) }
+            func deleteSecret(account: KeychainSecretAccount) throws {
+                if account == failingDelete { throw KeychainStoreError.encodingFailed }
+                try base.deleteSecret(account: account)
+            }
+        }
+        func account(_ id: String, _ provider: String, isAuto: Bool = false) -> PaygAccountDTO {
+            PaygAccountDTO(
+                accountId: id, providerId: provider, accountName: id, enabled: true, manualBalanceMicroUsd: nil,
+                balanceAnchorMs: nil, monthlyBudgetMicroUsd: nil, isAuto: isAuto, updatedAtMs: 1
+            )
+        }
+        let legacySlot = KeychainSecretAccount.providerApiKey("auto_deepseek_harness")
+        let switched = account("auto_deepseek_harness", "kimi_code", isAuto: true)
+        let manual = account("manual", "kimi_code")
+        XCTAssertEqual(account("auto_kimi_code", "kimi_code", isAuto: true).apiKeySlot, .providerApiKey("auto_kimi_code"))
+
+        for failure in ["none", "save", "delete"] {
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let core = try CoreClientActor(
+                dbPath: tempDir.appendingPathComponent("payg.sqlite").path,
+                localDeviceName: "iPhone-Test",
+                snapshotURL: tempDir.appendingPathComponent("widget.json")
+            )
+            let suiteName = "tokenvane.payg.test.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let secrets = FlakySecretStore()
+            let mockId = UUID().uuidString
+            let requests = AtomicCounter()
+            MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+                _ = requests.incrementAndGet()
+                return (HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+            let store = AppStore(
+                core: core,
+                secrets: secrets,
+                syncCoordinator: SyncCoordinator(core: core, secrets: secrets, session: makeMockSession(id: mockId)),
+                resetNotifier: QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false),
+                userDefaults: defaults
+            )
+            try await core.upsertPaygAccount(switched)
+            try secrets.saveSecret("sk-left-behind", account: legacySlot)
+            _ = await store.refreshPaygBalance(switched, bypassCooldown: true)
+            XCTAssertEqual(requests.get(), 0)
+
+            // Deleting the account is refused as long as its key cannot be removed.
+            secrets.failingDelete = legacySlot
+            let deleted = await store.deletePaygAccount(accountId: switched.accountId)
+            XCTAssertFalse(deleted)
+            let remaining = try await core.queryPaygAccounts().map(\.account.accountId)
+            XCTAssertEqual(remaining, [switched.accountId])
+            secrets.failingDelete = nil
+
+            if failure == "save" { secrets.failingSave = manual.apiKeySlot }
+            if failure == "delete" { secrets.failingDelete = legacySlot }
+            let saved = await store.upsertPaygAccount(manual, apiKey: "sk-manual")
+            XCTAssertEqual(saved, failure == "none", failure)
+            let ids = try await core.queryPaygAccounts().map(\.account.accountId)
+            // If the old key could not be removed, the accounts stay as they were.
+            XCTAssertEqual(ids, [failure == "delete" ? switched.accountId : manual.accountId], failure)
+
+            secrets.failingSave = nil
+            secrets.failingDelete = nil
+            let retried = await store.upsertPaygAccount(manual, apiKey: "sk-manual")
+            XCTAssertTrue(retried)
+            XCTAssertNil(try secrets.loadSecret(account: legacySlot), failure)
+            XCTAssertEqual(try secrets.loadSecret(account: manual.apiKeySlot), "sk-manual")
+        }
     }
 
     @MainActor

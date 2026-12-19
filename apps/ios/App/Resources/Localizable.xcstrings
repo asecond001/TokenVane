@@ -2,10 +2,78 @@
   "sourceLanguage": "zh-Hans",
   "version": "1.0",
   "strings": {
+    "accounts.payg.apikey_switched_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key (required again after changing provider)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key（更换服务商后需重新填写）"
+          }
+        }
+      }
+    },
+    "trends.others_series": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7th onward (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 7 项起（%lld 项）"
+          }
+        }
+      }
+    },
     "app.name": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "TokenVane" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "TokenVane" } }
+      }
+    },
+    "payg.error.key_rejected": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "API key is invalid or was refused by the provider. Update the key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API Key 已失效或被服务商拒绝，请更新密钥" } }
+      }
+    },
+    "quotas.payg.key_rejected": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Key invalid" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥已失效" } }
+      }
+    },
+    "quotas.payg.update_key": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新密钥" } }
+      }
+    },
+    "settings.notifications.background_refresh_off": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Background App Refresh is off; alerts may be late" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "后台 App 刷新已关闭，提醒可能延迟" } }
+      }
+    },
+    "settings.notifications.background_sync": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last background sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次后台同步" } }
+      }
+    },
+    "settings.notifications.background_sync_none": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "None yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无" } }
       }
     },
     "tab.overview": {
@@ -984,6 +1052,12 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "QR output unavailable" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "二维码识别初始化受限" } }
+      }
+    },
+    "trends.others_count": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld more" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "其余 %lld 项" } }
       }
     },
     "widget.overview.title": {

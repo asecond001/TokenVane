@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct RootSplitOrTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: AppStore
     @State private var showingFilterSheet = false
 
@@ -33,10 +34,11 @@ public struct RootSplitOrTabView: View {
         .task(id: store.selectedTab) {
             await store.reloadVisibleRangeData()
         }
-        .task(id: store.latestResetBanner) {
-            guard let activeBanner = store.latestResetBanner else { return }
+        .task(id: scenePhase == .active ? store.latestResetBanner : nil) {
+            // The countdown only runs while the banner can be seen.
+            guard scenePhase == .active, let activeBanner = store.latestResetBanner else { return }
             try? await Task.sleep(for: .seconds(3.5))
-            if store.latestResetBanner == activeBanner {
+            if !Task.isCancelled, store.latestResetBanner == activeBanner {
                 withAnimation(.easeOut(duration: 0.25)) {
                     store.dismissResetBanner()
                 }

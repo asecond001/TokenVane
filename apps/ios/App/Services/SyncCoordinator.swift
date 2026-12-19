@@ -1,6 +1,7 @@
 @preconcurrency import BackgroundTasks
 import Foundation
 @preconcurrency import Network
+import UIKit
 
 public enum SyncConnectionState: Equatable, Sendable {
     case offline
@@ -96,6 +97,13 @@ private final class LockedTaskBag: @unchecked Sendable {
         lock.unlock()
     }
 
+    func cancelPull() {
+        lock.lock()
+        let pull = pullTask
+        lock.unlock()
+        pull?.cancel()
+    }
+
     func cancelAll() {
         lock.lock()
         let poll = pollTask
@@ -108,10 +116,71 @@ private final class LockedTaskBag: @unchecked Sendable {
     }
 }
 
+extension PaygAccountDTO {
+    /// Automatic accounts carry their provider in the id ("auto_<provider>"). Earlier versions allowed switching
+    /// such an account to another provider while its key stayed behind. That key's owner is unknown, so a
+    /// switched account gets a slot of its own and asks for the key again.
+    var apiKeySlot: KeychainSecretAccount {
+        guard accountId.hasPrefix("auto_"), accountId != "auto_\(providerId)" else {
+            return .providerApiKey(accountId)
+        }
+        return .providerApiKey("\(accountId)@\(providerId)")
+    }
+}
+
+/// Every balance endpoint refused the saved API key. A missing key, rate limits, server errors and network
+/// failures are deliberately not reported this way.
+public struct ProviderKeyRejectedError: LocalizedError, Equatable, Sendable {
+    public init() {}
+
+    public var errorDescription: String? {
+        L10n.tr("payg.error.key_rejected", default: "API Key 已失效或被服务商拒绝，请更新密钥")
+    }
+}
+
+/// Reports a background task's completion exactly once, whichever of "work finished" and "time expired"
+/// comes first.
+final class BackgroundTaskCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (Bool) -> Void)?
+
+    init(_ handler: @escaping @Sendable (Bool) -> Void) {
+        self.handler = handler
+    }
+
+    func finish(success: Bool) {
+        lock.lock()
+        let pending = handler
+        handler = nil
+        lock.unlock()
+        pending?(success)
+    }
+}
+
+/// Keeps the app running briefly after it leaves the screen. `end()` is safe to call more than once.
+@MainActor
+private final class SuspensionAssertion {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    func begin(name: String, onExpire: @escaping @MainActor @Sendable () -> Void) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            onExpire()
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
+    }
+}
+
 @MainActor
 public final class SyncCoordinator {
     public static let exchangeRateThrottleMs: Int64 = 12 * 3_600_000
     public static let balanceCooldownMs: Int64 = 300_000
+    public static let lastBackgroundSyncKey = "tokenvane.last_background_sync_ms"
     private static let cloudflareApiBase = "https://api.cloudflare.com/client/v4"
 
     private let core: CoreClientActor
@@ -126,6 +195,7 @@ public final class SyncCoordinator {
     private var pullSilentWhileRunning = true
     private static var didRegisterBackgroundTasks = false
     private var isForeground = false
+    private var backgroundPullWaiters = Set<UUID>()
     private var lastEmittedState: SyncConnectionState = .offline
     private var lastBalanceFetchAtMs: [String: Int64] = [:]
     private var nextResetHintMs: Int64? = nil
@@ -196,11 +266,46 @@ public final class SyncCoordinator {
         } else {
             stopForegroundPolling()
             scheduleBackgroundRefresh()
-            let coreRef = core
-            Task {
-                await coreRef.checkpointForSuspend()
-            }
+            syncBeforeSuspension()
         }
+    }
+
+    /// iOS wakes the app in the background only now and then, so a short visit is often the last chance for
+    /// hours to learn the newest reset times. Finish one pull before suspension and arm alerts from it.
+    private func syncBeforeSuspension() {
+        let assertion = SuspensionAssertion()
+        let waiter = UUID()
+        let work = Task { [weak self] in
+            defer { assertion.end() }
+            guard let self, !Task.isCancelled else { return }
+            let ok = await self.pullInBackground(waiter: waiter, silent: true)
+            guard !Task.isCancelled, !self.isForeground else { return }
+            if !ok {
+                // Earlier pages may have been stored before a later one failed.
+                await self.onBackgroundSyncCompleted?()
+                guard !Task.isCancelled else { return }
+            }
+            await self.core.checkpointForSuspend()
+        }
+        assertion.begin(name: "tokenvane.sync-before-suspend") { [weak self] in
+            work.cancel()
+            self?.backgroundTimeExpired(waiter: waiter)
+        }
+    }
+
+    /// Pulls on behalf of one stretch of background time. The pull itself may be shared with others, so only
+    /// `backgroundTimeExpired` with the same `waiter` decides whether it has to stop.
+    func pullInBackground(waiter: UUID, silent: Bool) async -> Bool {
+        backgroundPullWaiters.insert(waiter)
+        defer { backgroundPullWaiters.remove(waiter) }
+        return await pullIncremental(silent: silent)
+    }
+
+    /// Stops the running pull unless `waiter` is already done with it, another stretch of background time still
+    /// covers it, or the app is back on screen and relies on it.
+    func backgroundTimeExpired(waiter: UUID) {
+        guard backgroundPullWaiters.remove(waiter) != nil, backgroundPullWaiters.isEmpty, !isForeground else { return }
+        taskBag.cancelPull()
     }
 
     public func startForegroundPolling() {
@@ -230,7 +335,13 @@ public final class SyncCoordinator {
         if let running = taskBag.getPullTask() {
             pullRequestedWhileRunning = true
             pullSilentWhileRunning = pullSilentWhileRunning && silent
-            return await running.value
+            let ok = await running.value
+            // The running pull belonged to a background wake-up whose time ran out. Anyone who still has time
+            // (the app on screen, or a newer wake-up) gets a real one instead of that cancellation.
+            if !ok && running.isCancelled && !Task.isCancelled && (isForeground || !backgroundPullWaiters.isEmpty) {
+                return await pullIncremental(silent: silent)
+            }
+            return ok
         }
         let task = Task { [weak self] () -> Bool in
             guard let self else { return false }
@@ -251,11 +362,11 @@ public final class SyncCoordinator {
 
     private func performPull(silent: Bool) async -> Bool {
         do {
-            let bootstrap = try await core.getBootstrap()
+            let (bootstrap, savedToken, passphrase) = try await core.syncConnection(secrets: secrets)
             guard bootstrap.syncConfig.enabled,
                   let rawURL = bootstrap.syncConfig.workerUrl,
                   let baseURL = URL(string: rawURL),
-                  let token = try secrets.loadSecret(account: .syncBearerToken),
+                  let token = savedToken,
                   !token.isEmpty else {
                 emitState(.offline)
                 return false
@@ -264,13 +375,13 @@ public final class SyncCoordinator {
             if !silent || lastEmittedState != .live {
                 emitState(.syncing)
             }
-            let passphrase = try secrets.loadSecret(account: .e2eePassphrase)
             var sinceMs = bootstrap.syncConfig.lastPullWatermarkMs
             let viewerId = bootstrap.viewerDeviceId
             var hasMore = true
             var iterations = 0
 
             while hasMore && iterations < 50 {
+                try Task.checkCancellation()
                 iterations += 1
                 var components = URLComponents(url: baseURL.appendingPathComponent("v1/sync/pull"), resolvingAgainstBaseURL: false)
                 components?.queryItems = [
@@ -295,20 +406,30 @@ public final class SyncCoordinator {
                 guard let bodyText = String(data: data, encoding: .utf8) else {
                     throw URLError(.cannotDecodeContentData)
                 }
-                let outcome = try await core.ingestPullResponse(bodyJSON: bodyText, e2eePassphrase: passphrase)
+                try Task.checkCancellation()
+                let outcome = try await core.ingestPullResponse(
+                    bodyJSON: bodyText,
+                    e2eePassphrase: passphrase,
+                    workerURL: rawURL
+                )
                 hasMore = outcome.hasMore
                 sinceMs = outcome.nextSinceMs
             }
 
-            emitState(isForeground ? .live : .offline)
+            try Task.checkCancellation()
             if isForeground {
+                emitState(.live)
                 await onDataUpdated?()
             } else {
+                if !silent || lastEmittedState == .syncing {
+                    emitState(.offline)
+                }
                 await onBackgroundSyncCompleted?()
             }
-            return true
+            return !Task.isCancelled
         } catch {
-            emitState(.error(error.localizedDescription))
+            // Running out of background time or switching to another Worker is not a sync error worth showing.
+            emitState(Task.isCancelled || error is CancellationError ? .offline : .error(error.localizedDescription))
             return false
         }
     }
@@ -488,6 +609,20 @@ public final class SyncCoordinator {
         }
     }
 
+    /// MiniMax answers HTTP 200 and puts the rejection in the body.
+    static func isKeyRejected(providerId: String, statusCode: Int, body: Data) -> Bool {
+        if statusCode == 401 || statusCode == 403 {
+            return true
+        }
+        guard providerId == "minimax_code",
+              let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let baseResp = root["base_resp"] as? [String: Any],
+              let code = (baseResp["status_code"] as? NSNumber)?.intValue else {
+            return false
+        }
+        return code == 1004 || code == 2049
+    }
+
     public func refreshOfficialBalance(
         account: PaygAccountDTO,
         bypassCooldown: Bool = false,
@@ -525,7 +660,18 @@ public final class SyncCoordinator {
             )
         }
 
-        let accountKey = try secrets.loadSecret(account: .providerApiKey(account.accountId))
+        let keySlot = account.apiKeySlot
+        let accountKey = try secrets.loadSecret(account: keySlot)
+        // `account` may be an outdated row. Saving stores a new provider before its key, so checking the provider
+        // after reading the key guarantees that the two belong together.
+        if let saved = try await core.queryPaygAccounts().first(where: { $0.account.accountId == account.accountId }),
+           saved.account.providerId != account.providerId {
+            throw CancellationError()
+        }
+        // An answer about a key that was replaced meanwhile says nothing about the account.
+        func requireSameKey() throws {
+            guard try secrets.loadSecret(account: keySlot) == accountKey else { throw CancellationError() }
+        }
         let providerKey = try secrets.loadSecret(account: .providerApiKey(account.providerId))
         guard let apiKey = [accountKey, providerKey]
             .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) })
@@ -545,6 +691,7 @@ public final class SyncCoordinator {
         let candidates = Self.balanceEndpoints(for: account.providerId, apiKey: apiKey)
 
         var lastError: Error?
+        var rejectedCount = 0
         for endpoint in candidates {
             guard let url = URL(string: endpoint) else { continue }
             var req = URLRequest(url: url)
@@ -555,8 +702,13 @@ public final class SyncCoordinator {
 
             do {
                 let (data, response) = try await session.data(for: req)
+                try requireSameKey()
                 guard let http = response as? HTTPURLResponse else {
                     throw URLError(.badServerResponse)
+                }
+                if Self.isKeyRejected(providerId: account.providerId, statusCode: http.statusCode, body: data) {
+                    rejectedCount += 1
+                    continue
                 }
                 let bodyText = String(data: data, encoding: .utf8) ?? ""
                 guard (200..<300).contains(http.statusCode) else {
@@ -577,11 +729,18 @@ public final class SyncCoordinator {
                 lastBalanceFetchAtMs[account.accountId] = now
                 await onDataUpdated?()
                 return result
+            } catch let error as CancellationError {
+                throw error
             } catch {
+                try requireSameKey()
                 lastError = error
             }
         }
 
+        // Regional endpoints refuse each other's keys, so only a unanimous refusal means the key is bad.
+        if rejectedCount == candidates.count {
+            throw ProviderKeyRejectedError()
+        }
         throw lastError ?? NSError(
             domain: "SyncCoordinator",
             code: -1,
@@ -825,17 +984,13 @@ public final class SyncCoordinator {
         let workerURL = "https://\(initialBundle.workerName).\(subdomain).workers.dev"
 
         onProgress?(.initialSync)
-        try secrets.saveSecret(initialBundle.bearerToken, account: .syncBearerToken)
-        if initialBundle.e2eeEnabled, let pass = initialBundle.e2eePassphrase, !pass.isEmpty {
-            try secrets.saveSecret(pass, account: .e2eePassphrase)
-        } else if !initialBundle.e2eeEnabled {
-            try secrets.deleteSecret(account: .e2eePassphrase)
-        }
-
-        _ = try await core.updateSyncConfig(
+        try await core.saveSyncConnection(
             enabled: true,
             workerURL: workerURL,
-            e2eeEnabled: initialBundle.e2eeEnabled
+            bearerToken: initialBundle.bearerToken,
+            e2eeEnabled: initialBundle.e2eeEnabled,
+            passphrase: initialBundle.e2eeEnabled ? initialBundle.e2eePassphrase ?? "" : "",
+            secrets: secrets
         )
         let initialSyncOK = await pullIncremental()
         let pairingURI = DesktopPairingPayload.makePairingURI(
@@ -985,22 +1140,44 @@ public final class SyncCoordinator {
     }
 
     private func handleBackgroundRefresh(_ task: BGAppRefreshTask) {
+        // Queue the next wake-up first: if this run is cut short, the chain of background syncs survives.
+        scheduleBackgroundRefresh()
+
         let box = UncheckedSendableBox(value: task)
+        let completion = BackgroundTaskCompletion { @Sendable success in
+            box.value.setTaskCompleted(success: success)
+        }
+        let waiter = UUID()
         let workTask = Task { @MainActor [weak self] in
-            guard let self else {
-                box.value.setTaskCompleted(success: false)
+            // Time may already have run out before this got its turn.
+            guard let self, !Task.isCancelled else {
+                completion.finish(success: false)
                 return
             }
-            let ok = await self.pullIncremental()
-            if !ok {
+            let ok = await self.pullInBackground(waiter: waiter, silent: false)
+            guard !Task.isCancelled else { return }
+            if ok {
+                UserDefaults.standard.set(
+                    Int64(Date().timeIntervalSince1970 * 1000),
+                    forKey: Self.lastBackgroundSyncKey
+                )
+            } else {
                 await self.onBackgroundSyncCompleted?()
+                guard !Task.isCancelled else { return }
             }
+            // Re-submit with the reset times this pull just learned.
             self.scheduleBackgroundRefresh()
             await self.core.checkpointForSuspend()
-            box.value.setTaskCompleted(success: ok)
+            completion.finish(success: ok)
         }
-        task.expirationHandler = { @Sendable in
+        task.expirationHandler = { @Sendable [weak self] in
             workTask.cancel()
+            // Answer right away: overrunning the deadline makes iOS wake the app less often.
+            completion.finish(success: false)
+            // The pull runs in its own shared task, so cancelling only `workTask` would leave it running.
+            Task { @MainActor [weak self] in
+                self?.backgroundTimeExpired(waiter: waiter)
+            }
         }
     }
 }

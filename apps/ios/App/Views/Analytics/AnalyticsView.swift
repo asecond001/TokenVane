@@ -60,7 +60,10 @@ private struct TrendBucketBreakdown {
     let requests: Int64
     let cacheHitPct: Double?
     let previousValue: Double?
+    /// Largest series first; everything that does not fit the callout is summed into `othersValue`.
     let items: [TrendBucketSeriesItem]
+    let othersCount: Int
+    let othersValue: Double?
 }
 
 private struct TrendsChartRenderKey: Equatable {
@@ -435,6 +438,20 @@ public struct AnalyticsView: View {
                                 }
                                 .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
                             }
+
+                            // Explains the gray segment; it is a sum, so there is nothing to focus.
+                            if let others = model.activeScaleEntries.first(where: { $0.key == Self.othersSeriesKey }) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(others.color)
+                                        .frame(width: 7, height: 7)
+                                    Text(others.label)
+                                        .font(.caption2)
+                                        .tracking(VaneTypography.Tracking.compact)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
                 }
@@ -671,7 +688,7 @@ public struct AnalyticsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            ForEach(breakdown.items.prefix(4)) { item in
+            ForEach(breakdown.items) { item in
                 HStack(spacing: 5) {
                     Circle()
                         .fill(item.color)
@@ -684,6 +701,25 @@ public struct AnalyticsView: View {
                     Text(formatMetricScalar(item.value))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.primary)
+                }
+            }
+
+            if breakdown.othersCount > 0 {
+                HStack(spacing: 5) {
+                    // Hollow: this row sums up the rows that did not fit, not the gray bar segment.
+                    Circle()
+                        .strokeBorder(Self.othersColor, lineWidth: 1)
+                        .frame(width: 6, height: 6)
+                    Text(L10n.trFormat("trends.others_count", default: "其余 %lld 项", Int64(breakdown.othersCount)))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let othersValue = breakdown.othersValue {
+                        Text(formatMetricScalar(othersValue))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
                 }
             }
 
@@ -1305,6 +1341,9 @@ public struct AnalyticsView: View {
         }
     }
 
+    private static let othersColor = Color.secondary.opacity(0.5)
+    private static let othersSeriesKey = "__others__"
+
     private func buildTrendsChartModel(from key: TrendsChartRenderKey) -> TrendsChartModel {
         let report = key.trends
         let granularity = report?.effectiveGranularity ?? key.granularity
@@ -1317,7 +1356,8 @@ public struct AnalyticsView: View {
         var scaleEntries: [SeriesScaleEntry] = []
         var colorByKey: [String: Color] = [:]
         if let report {
-            for (idx, s) in report.series.prefix(6).enumerated() {
+            // The comparison list can focus a series beyond the six that are drawn by default.
+            for (idx, s) in report.series.enumerated() where idx < 6 || s.key == key.focusedSeriesKey {
                 if seenLabels.insert(s.label).inserted {
                     let c = TokenVaneFormatters.seriesColor(dimensionKey: dimRaw, seriesKey: s.key, index: idx)
                     scaleEntries.append(SeriesScaleEntry(key: s.key, label: s.label, color: c))
@@ -1326,14 +1366,16 @@ public struct AnalyticsView: View {
             }
         }
 
-        let activeScaleEntries = key.focusedSeriesKey.flatMap { focused in
+        var activeScaleEntries = key.focusedSeriesKey.flatMap { focused in
             let matched = scaleEntries.filter { $0.key == focused }
             return matched.isEmpty ? nil : matched
         } ?? scaleEntries
 
-        let selectedSeries = (report?.series ?? []).prefix(6).filter { s in
-            key.focusedSeriesKey == nil || key.focusedSeriesKey == s.key
-        }
+        let allSeries = report?.series ?? []
+        let selectedSeries = key.focusedSeriesKey.map { focused in
+            allSeries.filter { $0.key == focused }
+        } ?? Array(allSeries.prefix(6))
+        let hiddenSeries = key.focusedSeriesKey == nil ? Array(allSeries.dropFirst(6)) : []
 
         func scalarValue(for pt: TrendPointDTO) -> Double {
             switch key.metric {
@@ -1390,6 +1432,38 @@ public struct AnalyticsView: View {
             }
         }
 
+        // The remaining series count towards the selected bucket's totals and callout. Stacked bars also draw
+        // them as one gray segment, so the bar height equals the total and compares fairly with the last period.
+        let othersLabel = L10n.trFormat("trends.others_series", default: "第 7 项起（%lld 项）", Int64(hiddenSeries.count))
+        var othersByBucket: [Int64: Double] = [:]
+        for s in hiddenSeries {
+            for p in s.points where p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0 {
+                tokensByBucket[p.bucketStartMs, default: 0] += p.tokens
+                costByBucket[p.bucketStartMs, default: 0] += p.costMicroUsd
+                requestsByBucket[p.bucketStartMs, default: 0] += p.requests
+                let val = scalarValue(for: p)
+                othersByBucket[p.bucketStartMs, default: 0] += val
+                seriesItemsByBucket[p.bucketStartMs, default: []].append(
+                    TrendBucketSeriesItem(key: s.key, label: s.label, color: Self.othersColor, value: val)
+                )
+            }
+        }
+        if key.chartStyle == .bar, key.metric != .cacheHit, !othersByBucket.isEmpty {
+            activeScaleEntries.append(SeriesScaleEntry(key: Self.othersSeriesKey, label: othersLabel, color: Self.othersColor))
+            for (bucketMs, value) in othersByBucket.sorted(by: { $0.key < $1.key }) where value > 0 {
+                flatPoints.append(FlatTrendPoint(
+                    seriesKey: Self.othersSeriesKey,
+                    seriesLabel: othersLabel,
+                    date: Date(timeIntervalSince1970: Double(bucketMs) / 1000.0 + stepSec * 0.5),
+                    bucketMs: bucketMs,
+                    value: value,
+                    tokens: 0,
+                    costMicroUsd: 0,
+                    requests: 0
+                ))
+            }
+        }
+
         var overlayPoints: [PreviousOverlayPoint] = []
         var prevByBucket: [Int64: Double] = [:]
         if key.comparePrevious,
@@ -1440,13 +1514,19 @@ public struct AnalyticsView: View {
         bucketBreakdownByMs.reserveCapacity(buckets.count)
         for b in buckets {
             let sortedItems = (seriesItemsByBucket[b] ?? []).sorted { $0.value > $1.value }
+            // Five rows fit: show the fifth item itself unless more than one has to be folded.
+            let visibleCount = sortedItems.count <= 5 ? sortedItems.count : 4
+            let folded = sortedItems.dropFirst(visibleCount)
             bucketBreakdownByMs[b] = TrendBucketBreakdown(
                 tokens: tokensByBucket[b] ?? 0,
                 costMicroUsd: costByBucket[b] ?? 0,
                 requests: requestsByBucket[b] ?? 0,
                 cacheHitPct: nil,
                 previousValue: prevByBucket[b],
-                items: sortedItems
+                items: Array(sortedItems.prefix(visibleCount)),
+                othersCount: folded.count,
+                // Hit rates cannot be added up.
+                othersValue: key.metric == .cacheHit ? nil : folded.reduce(0) { $0 + $1.value }
             )
         }
 

@@ -215,6 +215,7 @@ public struct LiveActivityFeedback: Equatable, Sendable {
 public final class AppStore {
     private static let manualRateDraftKey = "tokenvane.manual_usd_to_cny_rate_draft"
     private static let themeAccentHexKey = "tokenvane.theme.accent_hex"
+    private static let rejectedPaygKeysKey = "tokenvane.payg.rejected_key_account_ids"
 
     public var selectedTab: MainTab = .overview
     public var selectedAnalyticsSubMode: AnalyticsSubMode = .trends
@@ -255,6 +256,8 @@ public final class AppStore {
     public var provisionStep: CloudSyncProvisionStep? = nil
     public var latestPairingURI: String? = nil
     public var refreshingPaygAccountIds: Set<String> = []
+    /// Accounts whose saved API key the provider refused; cleared by a new key or a successful refresh.
+    public private(set) var rejectedPaygKeyAccountIds: Set<String> = []
     /// Set when the local SQLite core fails to open; views surface it instead of a blank screen.
     public private(set) var coreInitError: String?
     /// Pairing payload parsed from a deep link / QR / clipboard, awaiting user confirmation.
@@ -270,6 +273,10 @@ public final class AppStore {
     public var manualRateDraft: String
     /// Latest local notification permission and armed quota schedule state.
     public var notificationStatus = NotificationStatusSnapshot(permission: .notDetermined, pendingCount: 0, nextFireAtMs: nil)
+    /// Whether iOS lets the app sync while it is closed; without it new reset times only arrive on launch.
+    public private(set) var isBackgroundRefreshAvailable = true
+    /// Last time iOS woke the app in the background and the sync succeeded.
+    public private(set) var lastBackgroundSyncAtMs: Int64?
     /// User-selected app-wide theme accent hex (Telegram-style coverage across tabs, toggles, buttons, heatmap).
     public var themeAccentHex: String
 
@@ -285,11 +292,10 @@ public final class AppStore {
         get { resetNotifier.notificationsEnabled }
         set {
             resetNotifier.notificationsEnabled = newValue
-            let subs = bootstrap?.remoteSubscriptions ?? []
             Task { [weak self, resetNotifier] in
                 if newValue {
                     _ = await resetNotifier.requestAuthorizationExplicitly()
-                    await resetNotifier.reconcileScheduleNow(for: subs)
+                    await self?.processResetNotifications()
                 } else {
                     await resetNotifier.cancelAllScheduledNotifications()
                 }
@@ -321,6 +327,8 @@ public final class AppStore {
     private let secrets: SecretStoring
     private var syncCoordinator: SyncCoordinator?
     private let resetNotifier: QuotaResetNotifier
+    private var isSceneActive = false
+    private var queuedResetBanners: [String] = []
     private let userDefaults: UserDefaults
     private let isDemoMode: Bool
     private let stageDemoPairing: Bool
@@ -347,6 +355,7 @@ public final class AppStore {
         self.stageDemoPairing = stageDemoPairing
         self.manualRateDraft = userDefaults.string(forKey: Self.manualRateDraftKey) ?? "7.25"
         self.themeAccentHex = ThemeColorCodec.normalizeHex(userDefaults.string(forKey: Self.themeAccentHexKey))
+        self.rejectedPaygKeyAccountIds = Set(userDefaults.stringArray(forKey: Self.rejectedPaygKeysKey) ?? [])
         self.resetNotifier = resetNotifier ?? QuotaResetNotifier.shared
 
         if let secrets {
@@ -502,6 +511,7 @@ public final class AppStore {
     public func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            isSceneActive = true
             if !isDemoMode && !stageDemoPairing {
                 syncCoordinator?.handleScenePhaseChanged(toForeground: true)
             }
@@ -510,6 +520,7 @@ public final class AppStore {
                 await refreshNotificationStatus()
             }
         case .background:
+            isSceneActive = false
             if !isDemoMode && !stageDemoPairing {
                 syncCoordinator?.handleScenePhaseChanged(toForeground: false)
             } else {
@@ -621,7 +632,7 @@ public final class AppStore {
                     snapshot: snapshot
                 )
                 pinnedWatchKeys = LiveActivityManager.shared.activeWatchKeys()
-                await processResetNotifications(for: boot.remoteSubscriptions)
+                await processResetNotifications()
             }
         } catch {
             if generation == reloadGeneration {
@@ -872,7 +883,7 @@ public final class AppStore {
     @discardableResult
     public func performBackgroundSyncRefresh() async -> Bool {
         guard !isDemoMode, let core else { return false }
-        let ok = await syncCoordinator?.pullIncremental() ?? false
+        let ok = await syncCoordinator?.pullInBackground(waiter: UUID(), silent: false) ?? false
         if !ok {
             await refreshWidgetsAndActivitiesFromLocal()
         }
@@ -888,29 +899,62 @@ public final class AppStore {
                 subscriptions: boot.remoteSubscriptions,
                 snapshot: snapshot
             )
-            await processResetNotifications(for: boot.remoteSubscriptions)
+            await processResetNotifications()
         }
     }
 
-    private func processResetNotifications(for subscriptions: [RemoteSubscriptionSnapshotDTO]) async {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let earliestFutureResetMs = subscriptions
-            .filter { $0.usedPercent > 0.0 }
-            .compactMap(\.resetsAtMs)
-            .filter { $0 > nowMs }
-            .min()
-        syncCoordinator?.updateNextResetHint(earliestResetMs: earliestFutureResetMs)
-
-        let events = await resetNotifier.processSubscriptions(subscriptions, nowMs: nowMs)
+    private func processResetNotifications() async {
+        guard let core else { return }
+        var wasOnScreen = false
+        let events = await resetNotifier.processLatestSubscriptions(
+            isOnScreen: { [weak self] in
+                wasOnScreen = self?.isSceneActive ?? false
+                return wasOnScreen
+            },
+            fetch: { [weak self] in
+                guard let subscriptions = try? await core.getBootstrap().remoteSubscriptions else { return nil }
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let earliestFutureResetMs = subscriptions
+                    .filter { $0.usedPercent > 0.0 }
+                    .compactMap(\.resetsAtMs)
+                    .filter { $0 > nowMs }
+                    .min()
+                self?.syncCoordinator?.updateNextResetHint(earliestResetMs: earliestFutureResetMs)
+                return subscriptions
+            }
+        )
+        // Off screen the system alert already covers these; a banner would only greet the user late.
+        if wasOnScreen {
+            enqueueResetBanners(Self.resetBanners(for: events))
+        }
         notificationStatus = await resetNotifier.currentStatusSnapshot()
-        if let first = events.first {
-            let title = QuotaResetDetector.formatNotificationTitle(planName: first.planName, providerId: first.providerId)
-            let body = QuotaResetDetector.formatResetBody(windowLabel: first.windowLabel)
-            latestResetBanner = "\(title) · \(body)"
+    }
+
+    /// The same plan on two computers gets the computer's name, so both resets are shown.
+    static func resetBanners(for events: [QuotaResetEvent]) -> [String] {
+        let texts = events.map { event in
+            let title = QuotaResetDetector.formatNotificationTitle(planName: event.planName, providerId: event.providerId)
+            let body = QuotaResetDetector.formatResetBody(windowLabel: event.windowLabel)
+            return "\(title) · \(body)"
+        }
+        return zip(events, texts).map { event, text in
+            texts.filter { $0 == text }.count > 1 ? "\(text) · \(event.deviceDisplayName)" : text
+        }
+    }
+
+    /// Several windows can reset between two visits; show their banners one after another.
+    func enqueueResetBanners(_ banners: [String]) {
+        for banner in banners where banner != latestResetBanner && !queuedResetBanners.contains(banner) {
+            queuedResetBanners.append(banner)
+        }
+        if latestResetBanner == nil {
+            dismissResetBanner()
         }
     }
 
     public func refreshNotificationStatus() async {
+        isBackgroundRefreshAvailable = UIApplication.shared.backgroundRefreshStatus == .available
+        lastBackgroundSyncAtMs = (userDefaults.object(forKey: SyncCoordinator.lastBackgroundSyncKey) as? NSNumber)?.int64Value
         notificationStatus = await resetNotifier.currentStatusSnapshot()
     }
 
@@ -918,8 +962,7 @@ public final class AppStore {
     public func requestNotificationPermissionAndReconcile() async -> Bool {
         let granted = await resetNotifier.requestAuthorizationExplicitly()
         if granted {
-            let subs = bootstrap?.remoteSubscriptions ?? []
-            await resetNotifier.reconcileScheduleNow(for: subs)
+            await processResetNotifications()
         }
         await refreshNotificationStatus()
         return granted
@@ -933,7 +976,7 @@ public final class AppStore {
     }
 
     public func dismissResetBanner() {
-        latestResetBanner = nil
+        latestResetBanner = queuedResetBanners.isEmpty ? nil : queuedResetBanners.removeFirst()
     }
 
     public func dismissLiveActivityFeedback() {
@@ -1105,18 +1148,13 @@ public final class AppStore {
     ) async -> Bool {
         guard let core else { return false }
         do {
-            if !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try secrets.saveSecret(bearerToken, account: .syncBearerToken)
-            }
-            if !e2eePassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try secrets.saveSecret(e2eePassphrase, account: .e2eePassphrase)
-            } else if !e2eeEnabled {
-                try secrets.deleteSecret(account: .e2eePassphrase)
-            }
-            _ = try await core.updateSyncConfig(
+            try await core.saveSyncConnection(
                 enabled: enabled,
                 workerURL: workerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : workerURL,
-                e2eeEnabled: e2eeEnabled
+                bearerToken: bearerToken,
+                e2eeEnabled: e2eeEnabled,
+                passphrase: e2eePassphrase,
+                secrets: secrets
             )
             // Publish the new config before bumping the revision so editors re-hydrate from it,
             // and invalidate any in-flight reload that still carries the previous config.
@@ -1306,15 +1344,39 @@ public final class AppStore {
     public func upsertPaygAccount(_ account: PaygAccountDTO, apiKey: String? = nil) async -> Bool {
         guard let core else { return false }
         do {
-            if let apiKey {
-                let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmedKey.isEmpty {
-                    try secrets.deleteSecret(account: .providerApiKey(account.accountId))
-                } else {
-                    try secrets.saveSecret(trimmedKey, account: .providerApiKey(account.accountId))
+            // A manual account replaces the automatic one of its provider. That row can come back later under the
+            // same id, so its key has to go with it.
+            let replacedAccounts = account.accountId.hasPrefix("auto_") ? [] : try await core.queryPaygAccounts()
+                .map(\.account)
+                .filter { $0.isAuto && $0.providerId == account.providerId && $0.accountId != account.accountId }
+            let outdatedSlots = (apiKey == nil ? [] : [account.apiKeySlot])
+                + replacedAccounts.flatMap { [$0.apiKeySlot, .providerApiKey($0.accountId)] }
+
+            // Take old keys out before the accounts change and store the new one after, so that a failure half-way
+            // can never pair one provider's key with another provider.
+            var previousKeys: [(slot: KeychainSecretAccount, key: String)] = []
+            do {
+                for slot in outdatedSlots {
+                    if let key = try secrets.loadSecret(account: slot) {
+                        previousKeys.append((slot, key))
+                        try secrets.deleteSecret(account: slot)
+                    }
                 }
+                try await core.upsertPaygAccount(account)
+            } catch {
+                for previous in previousKeys {
+                    try? secrets.saveSecret(previous.key, account: previous.slot)
+                }
+                throw error
             }
-            try await core.upsertPaygAccount(account)
+            for replaced in replacedAccounts {
+                setPaygKeyRejected(false, accountId: replaced.accountId)
+            }
+            if let apiKey {
+                setPaygKeyRejected(false, accountId: account.accountId)
+                // Stores nothing when blank.
+                try secrets.saveSecret(apiKey, account: account.apiKeySlot)
+            }
             await reloadAllData()
             return true
         } catch {
@@ -1327,7 +1389,12 @@ public final class AppStore {
     public func deletePaygAccount(accountId: String) async -> Bool {
         guard let core else { return false }
         do {
-            try? secrets.deleteSecret(account: .providerApiKey(accountId))
+            // Keep the account if its key cannot be removed: an automatic one may come back under the same id.
+            try secrets.deleteSecret(account: .providerApiKey(accountId))
+            if let account = paygAccounts.first(where: { $0.account.accountId == accountId })?.account {
+                try secrets.deleteSecret(account: account.apiKeySlot)
+            }
+            setPaygKeyRejected(false, accountId: accountId)
             try await core.deletePaygAccount(accountId: accountId)
             await reloadAllData()
             return true
@@ -1337,9 +1404,25 @@ public final class AppStore {
         }
     }
 
+    private func setPaygKeyRejected(_ rejected: Bool, accountId: String) {
+        let changed = rejected
+            ? rejectedPaygKeyAccountIds.insert(accountId).inserted
+            : rejectedPaygKeyAccountIds.remove(accountId) != nil
+        if changed {
+            userDefaults.set(rejectedPaygKeyAccountIds.sorted(), forKey: Self.rejectedPaygKeysKey)
+        }
+    }
+
     @discardableResult
     public func refreshPaygBalance(_ account: PaygAccountDTO, bypassCooldown: Bool = false) async -> OfficialBalanceApplyResultDTO? {
         guard let syncCoordinator else { return nil }
+        let usedKey = try? secrets.loadSecret(account: account.apiKeySlot)
+        // The key may be replaced while the request is running; an answer about the old one says nothing.
+        func recordKeyRejected(_ rejected: Bool) {
+            if (try? secrets.loadSecret(account: account.apiKeySlot)) == usedKey {
+                setPaygKeyRejected(rejected, accountId: account.accountId)
+            }
+        }
         refreshingPaygAccountIds.insert(account.accountId)
         defer { refreshingPaygAccountIds.remove(account.accountId) }
         do {
@@ -1347,10 +1430,18 @@ public final class AppStore {
                 account: account,
                 bypassCooldown: bypassCooldown
             )
+            recordKeyRejected(false)
             lastErrorMessage = nil
             await reloadAllData()
             return result
+        } catch is CancellationError {
+            // The account was edited meanwhile; show its current state instead of an outdated answer.
+            await reloadAllData()
+            return nil
         } catch {
+            if error is ProviderKeyRejectedError {
+                recordKeyRejected(true)
+            }
             lastErrorMessage = error.localizedDescription
             return nil
         }
