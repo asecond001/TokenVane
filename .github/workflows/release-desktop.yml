@@ -74,7 +74,7 @@ jobs:
           args: --config src-tauri/tauri.ci.conf.json
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
-          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest. The macOS app is not notarized by Apple; see the README for the first launch.'
+          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
           releaseDraft: false
           prerelease: false
 
@@ -108,6 +108,46 @@ jobs:
             echo "Tag ${RELEASE_TAG} does not match manifest version $expected" >&2
             exit 1
           fi
+      # macOS ties access to TokenVane's Keychain items to the app's signature. An ad hoc signature
+      # is different in every build, so each update asks for the login password again; a Developer ID
+      # signature keeps the same team ID.
+      - name: Set up Developer ID signing
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$CERTIFICATE$CERTIFICATE_PASSWORD$API_KEY_ID$API_ISSUER$API_KEY_P8" ]; then
+            echo "::warning::No Developer ID certificate: the app is signed ad hoc, and macOS will ask for Keychain access again after this update."
+            exit 0
+          fi
+          if [ -z "$CERTIFICATE" ] || [ -z "$CERTIFICATE_PASSWORD" ]; then
+            echo "::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must both be set."
+            exit 1
+          fi
+          # Replaces the "-" in tauri.macos.conf.json; Tauri rejects any other kind of certificate.
+          {
+            echo "APPLE_SIGNING_IDENTITY=Developer ID Application"
+            echo "APPLE_CERTIFICATE=$(printf '%s' "$CERTIFICATE" | tr -d '[:space:]')"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERTIFICATE_PASSWORD"
+          } >> "$GITHUB_ENV"
+          if [ -z "$API_KEY_ID$API_ISSUER$API_KEY_P8" ]; then
+            echo "::warning::No App Store Connect API key: the app is signed but not notarized."
+            exit 0
+          fi
+          if [ -z "$API_KEY_ID" ] || [ -z "$API_ISSUER" ] || [ -z "$API_KEY_P8" ]; then
+            echo "::error::APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_P8 must all be set."
+            exit 1
+          fi
+          key_path="$RUNNER_TEMP/AuthKey_$API_KEY_ID.p8"
+          (umask 077 && printf '%s\n' "$API_KEY_P8" > "$key_path")
+          {
+            echo "APPLE_API_KEY=$API_KEY_ID"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+            echo "APPLE_API_KEY_PATH=$key_path"
+          } >> "$GITHUB_ENV"
       - name: Build universal macOS app and updater bundle
         uses: tauri-apps/tauri-action@v1
         env:
@@ -119,6 +159,6 @@ jobs:
           args: --target universal-apple-darwin --config src-tauri/tauri.ci.conf.json
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
-          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest. The macOS app is not notarized by Apple; see the README for the first launch.'
+          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
           releaseDraft: false
           prerelease: false

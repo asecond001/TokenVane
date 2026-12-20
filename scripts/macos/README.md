@@ -37,6 +37,25 @@ macOS ships in the same GitHub release as Windows: pushing a `v*` tag runs
 
 4. **Update your own copy** through the in-app updater (or the new `.dmg`).
 
+## Signing
+
+Keychain access is tied to the app's signature. Without a certificate the app is signed ad hoc, the
+signature differs in every build, and macOS asks for the login password again after each update. The
+release job signs with a Developer ID as soon as these GitHub Actions secrets exist:
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Base64 of a `.p12` with the **Developer ID Application** certificate and its private key |
+| `APPLE_CERTIFICATE_PASSWORD` | Password of the `.p12` |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | Optional, for notarization: App Store Connect key ID, issuer ID and the content of the `.p8` |
+
+Only the account holder of the Apple Developer team can create the certificate; the Apple Distribution
+certificate used for iOS does not work here. `scripts/ios/bootstrap-apple-csr.py` makes the signing
+request (`generate-csr`) and the `.p12` (`pack-p12`) without a Mac; pass its path options so the files
+do not overwrite the iOS ones.
+
+The first Developer ID version asks one last time for each saved secret: choose **Always Allow**.
+
 ## Post-release cleanup
 
 `pnpm mac:cleanup` runs on its own too; `pnpm mac:cleanup -- --dry-run` only lists what it would do.
