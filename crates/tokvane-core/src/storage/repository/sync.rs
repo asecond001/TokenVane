@@ -361,12 +361,13 @@ impl Storage {
         self.with_conn(load_remote_subscription_snapshots)
     }
 
-    /// Synced quotas of the other devices with devices on the same account merged, busiest first.
+    /// Quotas of the accounts other devices use, one row per window and account, busiest first. If this
+    /// device uses such an account as well, its reading takes part.
     pub fn list_merged_remote_subscriptions(
         &self,
         now_ms: i64,
     ) -> CoreResult<Vec<MergedSubscriptionSnapshot>> {
-        self.with_conn(|conn| Ok(merged_rows(load_remote_account_groups(conn, now_ms)?)))
+        self.with_conn(|conn| Ok(merged_rows(load_synced_account_groups(conn, now_ms)?)))
     }
 
     /// Like [`Self::list_merged_remote_subscriptions`], without accounts this device also uses:

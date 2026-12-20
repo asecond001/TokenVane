@@ -259,16 +259,14 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
     public let updatedAtMs: Int64
     /// Ids of the per-device rows merged into this one; empty for a row that belongs to a single device.
     public let memberIds: [String]
+    /// One-way account fingerprint, if the provider names the account.
+    public let accountKey: String?
 
     public var id: String { "\(deviceId)::\(planId)::\(windowId)" }
 
     /// Whether `key` (an `id`) names this row or one of the rows merged into it.
     public func covers(_ key: String) -> Bool {
         key == id || memberIds.contains(key)
-    }
-
-    public func isPinned(in keys: Set<String>) -> Bool {
-        keys.contains(where: covers)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -285,6 +283,7 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         case monthlyFeeMicroUsd = "monthly_fee_micro_usd"
         case updatedAtMs = "updated_at_ms"
         case memberIds = "member_ids"
+        case accountKey = "account_key"
     }
 
     public init(
@@ -300,7 +299,8 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         source: String,
         monthlyFeeMicroUsd: Int64 = 0,
         updatedAtMs: Int64,
-        memberIds: [String] = []
+        memberIds: [String] = [],
+        accountKey: String? = nil
     ) {
         self.deviceId = deviceId
         self.deviceDisplayName = deviceDisplayName
@@ -315,6 +315,7 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         self.monthlyFeeMicroUsd = monthlyFeeMicroUsd
         self.updatedAtMs = updatedAtMs
         self.memberIds = memberIds
+        self.accountKey = accountKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -332,6 +333,7 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         self.monthlyFeeMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .monthlyFeeMicroUsd) ?? 0
         self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
         self.memberIds = try container.decodeIfPresent([String].self, forKey: .memberIds) ?? []
+        self.accountKey = try container.decodeIfPresent(String.self, forKey: .accountKey)
     }
 }
 
@@ -1679,8 +1681,11 @@ public struct SubscriptionPlanStatusDTO: Codable, Equatable, Identifiable, Senda
     public let weekCostMicroUsd: Int64
     public let monthCostMicroUsd: Int64
     public let monthTokens: Int64
+    /// Other devices on the same account; the synced list already shows this account's quota.
+    public let sharedDevices: [String]?
 
     public var id: String { plan.planId }
+    public var isShared: Bool { plan.enabled && !(sharedDevices ?? []).isEmpty }
 
     enum CodingKeys: String, CodingKey {
         case plan
@@ -1689,6 +1694,7 @@ public struct SubscriptionPlanStatusDTO: Codable, Equatable, Identifiable, Senda
         case weekCostMicroUsd = "week_cost_micro_usd"
         case monthCostMicroUsd = "month_cost_micro_usd"
         case monthTokens = "month_tokens"
+        case sharedDevices = "shared_devices"
     }
 }
 

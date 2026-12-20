@@ -167,34 +167,16 @@ impl Storage {
             // Active user-configured local subscription monthly fee total + synced remote fees
             let local_dev = crate::storage::repository::query_local_device(conn)?;
             let include_local_plans = device_id.is_none_or(|d| d == local_dev.device_id);
-            let plans = load_subscription_plans(conn)?;
-            let local_fee_micro_usd: i64 = if include_local_plans {
-                plans
-                    .iter()
-                    .filter(|p| {
-                        p.enabled
-                            && p.is_user_configured
-                            && p.monthly_fee_micro_usd > 0
-                            && provider.is_none_or(|pid| p.provider_id.eq_ignore_ascii_case(pid))
-                    })
-                    .map(|p| p.monthly_fee_micro_usd)
-                    .sum()
+            let plans = if include_local_plans {
+                load_subscription_plans(conn)?
             } else {
-                0
+                Vec::new()
             };
-
-            let remote_fee_micro_usd: i64 = models::load_remote_paid_plans(
-                conn,
-                &local_dev.device_id,
-                if include_local_plans { &plans } else { &[] },
-                provider,
-                device_id,
-            )?
-            .iter()
-            .map(|p| p.monthly_fee_micro_usd)
-            .sum();
-            let subscription_monthly_fee_micro_usd =
-                local_fee_micro_usd.saturating_add(remote_fee_micro_usd);
+            let subscription_monthly_fee_micro_usd: i64 =
+                models::load_paid_plans(conn, &local_dev.device_id, &plans, provider, device_id)?
+                    .iter()
+                    .map(|p| p.monthly_fee_micro_usd)
+                    .sum();
 
             let subscription_period_fee_micro_usd = if custom_range.is_some() {
                 let fee_start_ms = if start_ms <= 0 {

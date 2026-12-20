@@ -16,7 +16,29 @@ public enum LiveActivityError: LocalizedError, Equatable, Sendable {
 public final class LiveActivityManager {
     public static let shared = LiveActivityManager()
 
-    private init() {}
+    private static let lineagesKey = "tokenvane.live_activity_lineages_v1"
+
+    /// The account each activity follows, by watch key. An activity's attributes are fixed, and the device they
+    /// name may sign out or switch accounts.
+    private var lineages: [String: QuotaLineage] {
+        didSet {
+            guard lineages != oldValue, let encoded = try? JSONEncoder().encode(lineages) else { return }
+            UserDefaults.standard.set(encoded, forKey: Self.lineagesKey)
+        }
+    }
+
+    private init() {
+        lineages = UserDefaults.standard.data(forKey: Self.lineagesKey)
+            .flatMap { try? JSONDecoder().decode([String: QuotaLineage].self, from: $0) } ?? [:]
+    }
+
+    private func row(
+        followedBy activity: Activity<CodingSessionAttributes>,
+        in rows: [RemoteSubscriptionSnapshotDTO]
+    ) -> RemoteSubscriptionSnapshotDTO? {
+        let key = Self.watchKey(activity.attributes)
+        return (lineages[key] ?? QuotaLineage(rowId: key)).successor(in: rows)
+    }
 
     public static func computeStaleDate(resetsAtMs: Int64?, now: Date = Date()) -> Date {
         guard let resetsAtMs, resetsAtMs > 0 else {
@@ -28,12 +50,13 @@ public final class LiveActivityManager {
 
     public func toggleWatch(
         subscription: RemoteSubscriptionSnapshotDTO,
+        among rows: [RemoteSubscriptionSnapshotDTO],
         todayCostFormatted: String,
         latestTps: Double?
     ) async throws -> Bool {
         // Two devices on one account may each have been pinned before their rows were merged.
         let existing = Activity<CodingSessionAttributes>.activities.filter {
-            subscription.covers(Self.watchKey($0.attributes))
+            row(followedBy: $0, in: rows)?.id == subscription.id
         }
         if !existing.isEmpty {
             for activity in existing {
@@ -68,6 +91,7 @@ public final class LiveActivityManager {
         let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
         let content = ActivityContent(state: state, staleDate: staleDate)
         _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        lineages[Self.watchKey(attributes)] = QuotaLineage(subscription)
         return true
     }
 
@@ -87,10 +111,11 @@ public final class LiveActivityManager {
         }
 
         let now = Date()
+        let active = Set(Activity<CodingSessionAttributes>.activities.map { Self.watchKey($0.attributes) })
+        lineages = lineages.filter { active.contains($0.key) }
         for activity in Activity<CodingSessionAttributes>.activities {
-            let key = Self.watchKey(activity.attributes)
-            let match = subscriptions.first { $0.covers(key) }
-            guard let match else { continue }
+            guard let match = row(followedBy: activity, in: subscriptions) else { continue }
+            lineages[Self.watchKey(activity.attributes)] = QuotaLineage(match)
             let normalizedResetMs = match.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
             let updatedState = CodingSessionAttributes.ContentState(
                 usedPercent: match.usedPercent,
@@ -105,8 +130,9 @@ public final class LiveActivityManager {
         }
     }
 
-    public func activeWatchKeys() -> Set<String> {
-        Set(Activity<CodingSessionAttributes>.activities.map { Self.watchKey($0.attributes) })
+    /// Ids of the rows that have a running activity.
+    public func watchedRowIds(in rows: [RemoteSubscriptionSnapshotDTO]) -> Set<String> {
+        Set(Activity<CodingSessionAttributes>.activities.compactMap { row(followedBy: $0, in: rows)?.id })
     }
 
     private static func watchKey(_ attributes: CodingSessionAttributes) -> String {

@@ -240,11 +240,13 @@ impl Storage {
         })
     }
 
+    /// `account_key`: see [`crate::account_quota::compute_account_key`].
     pub fn apply_official_balance_payload(
         &self,
         provider_id: &str,
         endpoint: &str,
         body_json: &str,
+        account_key: Option<&str>,
         now_ms: i64,
     ) -> CoreResult<crate::pricing::OfficialBalanceApplyResult> {
         let parsed: serde_json::Value = serde_json::from_str(body_json)?;
@@ -256,9 +258,7 @@ impl Storage {
         )?;
         self.upsert_provider_balance(&snapshot)?;
         let observed_windows_updated = rate_limits.len();
-        if !rate_limits.is_empty() {
-            self.upsert_observed_rate_limits(&rate_limits)?;
-        }
+        self.store_api_rate_limits(provider_id, account_key, &rate_limits)?;
         Ok(crate::pricing::OfficialBalanceApplyResult {
             balance: snapshot,
             observed_windows_updated,

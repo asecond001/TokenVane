@@ -532,7 +532,7 @@ public protocol MobileCoreEngineProtocol : AnyObject {
     
     func applyExchangeRatePayload(source: String, bodyJson: String, nowMs: Int64) throws  -> Double
     
-    func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, nowMs: Int64) throws  -> String
+    func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, apiKey: String?, nowMs: Int64) throws  -> String
     
     func applyPricingCatalogPayload(source: String, bodyJson: String, effectiveDate: String, nowMs: Int64) throws  -> UInt64
     
@@ -659,12 +659,13 @@ open func applyExchangeRatePayload(source: String, bodyJson: String, nowMs: Int6
 })
 }
     
-open func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, nowMs: Int64)throws  -> String {
+open func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, apiKey: String?, nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_apply_official_balance_payload_json(self.uniffiClonePointer(),
         FfiConverterString.lower(providerId),
         FfiConverterString.lower(endpoint),
         FfiConverterString.lower(bodyJson),
+        FfiConverterOptionString.lower(apiKey),
         FfiConverterInt64.lower(nowMs),$0
     )
 })
@@ -1225,7 +1226,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_apply_exchange_rate_payload() != 1852) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_apply_official_balance_payload_json() != 45584) {
+    if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_apply_official_balance_payload_json() != 39648) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_apply_pricing_catalog_payload() != 54767) {

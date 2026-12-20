@@ -127,7 +127,7 @@ impl Storage {
             } else {
                 Vec::new()
             };
-            let remote_plans = load_remote_paid_plans(
+            let paid_plans = load_paid_plans(
                 conn,
                 &local_dev.device_id,
                 &plans,
@@ -135,8 +135,7 @@ impl Storage {
                 device_id,
             )?;
             let subscription_allocations = build_subscription_allocations(
-                &plans,
-                &remote_plans,
+                &paid_plans,
                 &raw_rows,
                 eff_start_ms,
                 fee_end_ms,
@@ -174,7 +173,7 @@ pub(crate) fn list_price_cost(
     i64::try_from(rounded).unwrap_or(i64::MAX)
 }
 
-pub(super) struct RemotePaidPlan {
+pub(super) struct PaidPlan {
     device_id: String,
     provider_id: String,
     plan_id: String,
@@ -182,15 +181,15 @@ pub(super) struct RemotePaidPlan {
     pub(super) monthly_fee_micro_usd: i64,
 }
 
-/// Paid plans of other devices. An account used on several devices is listed once, and not at all if
-/// one of the counted `local_plans` already pays for it.
-pub(super) fn load_remote_paid_plans(
+/// Paid plans of this device (`local_plans`) and the synced ones, with an account's fees listed once no
+/// matter how many devices use it. Every device picks the same fees, so reports agree across devices.
+pub(super) fn load_paid_plans(
     conn: &Connection,
     local_device_id: &str,
     local_plans: &[SubscriptionPlan],
     provider: Option<&str>,
     device_id: Option<&str>,
-) -> CoreResult<Vec<RemotePaidPlan>> {
+) -> CoreResult<Vec<PaidPlan>> {
     let mut sql = String::from(
         "SELECT provider_id, plan_id, MAX(plan_name), MAX(monthly_fee_micro_usd), device_id
          FROM remote_subscription_snapshots
@@ -211,7 +210,7 @@ pub(super) fn load_remote_paid_plans(
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |r| {
-        Ok(RemotePaidPlan {
+        Ok(PaidPlan {
             provider_id: r.get(0)?,
             plan_id: r.get(1)?,
             plan_name: r.get(2)?,
@@ -219,26 +218,37 @@ pub(super) fn load_remote_paid_plans(
             device_id: r.get(4)?,
         })
     })?;
-    let plans = rows.collect::<Result<Vec<_>, _>>()?;
-    if plans.is_empty() {
+    let remote = rows.collect::<Result<Vec<_>, _>>()?;
+    let has_remote = !remote.is_empty();
+    let mut plans: Vec<PaidPlan> = local_plans
+        .iter()
+        .filter(|p| {
+            p.enabled
+                && p.is_user_configured
+                && p.monthly_fee_micro_usd > 0
+                && provider.is_none_or(|pid| p.provider_id.eq_ignore_ascii_case(pid))
+        })
+        .map(|p| PaidPlan {
+            device_id: local_device_id.to_string(),
+            provider_id: p.provider_id.clone(),
+            plan_id: p.plan_id.clone(),
+            plan_name: p.plan_name.clone(),
+            monthly_fee_micro_usd: p.monthly_fee_micro_usd,
+        })
+        .collect();
+    plans.extend(remote);
+    if !has_remote {
         return Ok(plans);
     }
 
     let groups = account_group_index(conn, Utc::now().timestamp_millis())?;
-    let group_of = |device: &str, plan: &str| groups.get(&(device.to_string(), plan.to_string()));
-    let paid_locally: HashSet<usize> = local_plans
-        .iter()
-        .filter(|p| p.enabled && p.is_user_configured && p.monthly_fee_micro_usd > 0)
-        .filter_map(|p| group_of(local_device_id, &p.plan_id).copied())
-        .collect();
     // Several plans on one device are separate purchases, but another device on the same account reports
-    // the same purchases again: count the device that knows the most of them.
-    let mut out: Vec<RemotePaidPlan> = Vec::new();
-    let mut shared: BTreeMap<usize, BTreeMap<String, Vec<RemotePaidPlan>>> = BTreeMap::new();
+    // the same purchases again: take the device with the highest total, as some cannot tell the tier.
+    let mut out: Vec<PaidPlan> = Vec::new();
+    let mut shared: BTreeMap<usize, BTreeMap<String, Vec<PaidPlan>>> = BTreeMap::new();
     for plan in plans {
-        match group_of(&plan.device_id, &plan.plan_id) {
+        match groups.get(&(plan.device_id.clone(), plan.plan_id.clone())) {
             None => out.push(plan),
-            Some(group) if paid_locally.contains(group) => {}
             Some(&group) => shared
                 .entry(group)
                 .or_default()
@@ -247,7 +257,7 @@ pub(super) fn load_remote_paid_plans(
                 .push(plan),
         }
     }
-    let total = |plans: &[RemotePaidPlan]| plans.iter().map(|p| p.monthly_fee_micro_usd).sum::<i64>();
+    let total = |plans: &[PaidPlan]| plans.iter().map(|p| p.monthly_fee_micro_usd).sum::<i64>();
     for devices in shared.into_values() {
         out.extend(devices.into_values().max_by_key(|p| total(p)).unwrap_or_default());
     }
@@ -255,8 +265,7 @@ pub(super) fn load_remote_paid_plans(
 }
 
 fn build_subscription_allocations(
-    plans: &[SubscriptionPlan],
-    remote_plans: &[RemotePaidPlan],
+    plans: &[PaidPlan],
     rows: &[ModelStatRow],
     start_ms: i64,
     end_ms: i64,
@@ -267,22 +276,9 @@ fn build_subscription_allocations(
         let mut plan_names = Vec::new();
         let mut monthly_fee_micro_usd: i64 = 0;
 
-        for p in plans.iter().filter(|p| {
-            p.enabled
-                && p.is_user_configured
-                && p.monthly_fee_micro_usd > 0
-                && p.provider_id.eq_ignore_ascii_case(provider_id)
-        }) {
+        for p in plans.iter().filter(|p| p.provider_id.eq_ignore_ascii_case(provider_id)) {
             plan_names.push(p.plan_name.clone());
             monthly_fee_micro_usd = monthly_fee_micro_usd.saturating_add(p.monthly_fee_micro_usd);
-        }
-
-        for rp in remote_plans.iter().filter(|rp| {
-            rp.monthly_fee_micro_usd > 0
-                && rp.provider_id.eq_ignore_ascii_case(provider_id)
-        }) {
-            plan_names.push(rp.plan_name.clone());
-            monthly_fee_micro_usd = monthly_fee_micro_usd.saturating_add(rp.monthly_fee_micro_usd);
         }
 
         if monthly_fee_micro_usd <= 0 {

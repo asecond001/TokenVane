@@ -570,6 +570,39 @@ impl Storage {
         })
     }
 
+    /// Store the windows an official API reported for the account behind `account_key`. The answer may leave
+    /// windows out, or have none at all; what is known about another account goes either way.
+    pub fn store_api_rate_limits(
+        &self,
+        provider_id: &str,
+        account_key: Option<&str>,
+        rate_limits: &[ObservedRateLimitWindow],
+    ) -> CoreResult<()> {
+        let now_ms = Utc::now().timestamp_millis();
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if account_key.is_some() {
+                tx.execute(
+                    "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = 'official_api' AND account_key IS NOT ?2",
+                    params![provider_id, account_key],
+                )?;
+                // Hints stored before accounts were tracked may well belong to this one.
+                tx.execute(
+                    "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND window_name = 'tier_hint' AND account_key != ?2",
+                    params![provider_id, account_key],
+                )?;
+            }
+            for obs in rate_limits {
+                let mut obs = obs.clone();
+                obs.account_key = account_key.map(str::to_string);
+                upsert_rate_limit_conn(&tx, &obs)?;
+            }
+            sync_auto_subscription_for_provider_conn(&tx, provider_id, now_ms)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     /// Atomically replace all observed rate-limit windows for `(provider_id, source)` and refresh
     /// any auto-discovered subscription record. Useful for CLI / API snapshots that report a
     /// canonical active bucket list where vanished buckets should not linger.
@@ -607,11 +640,27 @@ impl Storage {
     }
 }
 
-/// Store one observed window unless a newer reading of it is already there.
+/// Store one observed window unless a newer reading is already there.
 pub(super) fn upsert_rate_limit_conn(
     conn: &Connection,
     obs: &ObservedRateLimitWindow,
 ) -> CoreResult<()> {
+    let account_changed_since: bool = conn
+        .prepare_cached(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM observed_rate_limits
+                WHERE provider_id = ?1 AND source IS ?2 AND account_key IS NOT ?3 AND observed_at_ms > ?4
+            )
+            "#,
+        )?
+        .query_row(
+            params![obs.provider_id, obs.source, obs.account_key, obs.observed_at_ms],
+            |r| r.get(0),
+        )?;
+    if account_changed_since {
+        return Ok(());
+    }
     // After signing in to another account, windows only the old account has would otherwise linger and
     // pass for windows of the new one.
     conn.prepare_cached(

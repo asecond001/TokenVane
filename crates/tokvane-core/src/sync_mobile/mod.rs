@@ -8,7 +8,7 @@ pub mod worker_bundle;
 pub use worker_bundle::{build_cloudflare_worker_upload_bundle, CloudflareWorkerUploadBundle};
 
 use crate::account_quota::{
-    load_remote_account_groups, merged_rows, MergedSubscriptionSnapshot,
+    load_synced_account_groups, merged_rows, MergedSubscriptionSnapshot,
 };
 use crate::analytics::{
     date_key_from_ms, local_day_bounds_ms, local_offset, query_provider_shares,
@@ -94,7 +94,7 @@ pub struct MobileBootstrapState {
     pub sync_config: SyncConfigState,
     pub synced_devices: Vec<SyncedDevicePulse>,
     pub remote_subscriptions: Vec<RemoteSubscriptionSnapshot>,
-    /// `remote_subscriptions` with devices on the same account merged.
+    /// `remote_subscriptions` with devices on the same account merged, this one included.
     #[serde(default)]
     pub merged_subscriptions: Vec<MergedSubscriptionSnapshot>,
     #[serde(default)]
@@ -531,7 +531,7 @@ impl Storage {
                 })
                 .collect();
 
-            let primary_quotas = merged_rows(load_remote_account_groups(conn, now_ms)?)
+            let primary_quotas = merged_rows(load_synced_account_groups(conn, now_ms)?)
                 .into_iter()
                 .take(6)
                 .map(|row| row.snapshot)

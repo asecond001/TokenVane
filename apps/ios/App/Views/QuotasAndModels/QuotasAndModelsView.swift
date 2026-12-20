@@ -155,6 +155,11 @@ public struct QuotasAndModelsView: View {
         return store.bootstrap?.mergedSubscriptions ?? []
     }
 
+    /// The synced list already shows the quota of an account that other devices use too.
+    private func isListedAbove(_ status: SubscriptionPlanStatusDTO) -> Bool {
+        store.selectedDeviceId == nil && status.isShared
+    }
+
     private var filteredRemotePayg: [RemotePaygSnapshotDTO] {
         let all = store.bootstrap?.remotePaygAccounts ?? []
         if let devId = store.selectedDeviceId {
@@ -165,7 +170,7 @@ public struct QuotasAndModelsView: View {
 
     private var uniqueSubscriptionCount: Int {
         let remotePlans = Set(filteredSubscriptions.map { "\($0.deviceId)::\($0.planId)" })
-        let localPlans = Set(store.localSubscriptions.map(\.plan.planId))
+        let localPlans = Set(store.localSubscriptions.filter { !isListedAbove($0) }.map(\.plan.planId))
         return remotePlans.count + localPlans.count
     }
 
@@ -178,7 +183,7 @@ public struct QuotasAndModelsView: View {
                 sum += sub.monthlyFeeMicroUsd
             }
         }
-        for local in store.localSubscriptions where local.plan.enabled && local.plan.monthlyFeeMicroUsd > 0 {
+        for local in store.localSubscriptions where local.plan.enabled && local.plan.monthlyFeeMicroUsd > 0 && !isListedAbove(local) {
             sum += local.plan.monthlyFeeMicroUsd
         }
         return sum
@@ -501,7 +506,19 @@ public struct QuotasAndModelsView: View {
                         .tabularMetrics()
                         .foregroundStyle(.secondary)
 
-                    ForEach(status.windows) { win in
+                    if isListedAbove(status) {
+                        Text(
+                            L10n.trFormat(
+                                "quotas.local.shared",
+                                default: "与 %@ 同账号，限额见上方",
+                                (status.sharedDevices ?? []).joined(separator: "、")
+                            )
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(isListedAbove(status) ? [] : status.windows) { win in
                         let color = TokenVaneFormatters.quotaSeverityColor(usedPercent: win.usedPercent)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {

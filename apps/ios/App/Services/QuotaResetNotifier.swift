@@ -1,6 +1,48 @@
 import Foundation
 @preconcurrency import UserNotifications
 
+/// What is remembered about a quota row between syncs, to find its account again after devices joined or
+/// left it. Row ids alone do not do: a row goes by one of its devices, and that device can sign out.
+public struct QuotaLineage: Codable, Equatable, Sendable {
+    public let rowId: String
+    public let memberIds: [String]
+    public let accountKey: String?
+    public let resetsAtMs: Int64?
+
+    public init(rowId: String, memberIds: [String] = [], accountKey: String? = nil, resetsAtMs: Int64? = nil) {
+        self.rowId = rowId
+        self.memberIds = memberIds
+        self.accountKey = accountKey
+        self.resetsAtMs = resetsAtMs
+    }
+
+    public init(_ row: RemoteSubscriptionSnapshotDTO) {
+        self.init(rowId: row.id, memberIds: row.memberIds, accountKey: row.accountKey, resetsAtMs: row.resetsAtMs)
+    }
+
+    /// The row that carries on this account. When its devices went separate ways, only one row does.
+    public func successor(in rows: [RemoteSubscriptionSnapshotDTO]) -> RemoteSubscriptionSnapshotDTO? {
+        let ids = Set(memberIds + [rowId])
+        var best: (row: RemoteSubscriptionSnapshotDTO, score: [Int])?
+        for row in rows {
+            let shared = ids.intersection(row.memberIds + [row.id]).count
+            guard shared > 0 else { continue }
+            if let accountKey, let other = row.accountKey, accountKey != other { continue }
+            let isSameCycle = resetsAtMs.flatMap { end in row.resetsAtMs.map { abs($0 - end) } }
+                .map { $0 <= QuotaResetDetector.coveredResetToleranceMs } ?? false
+            let score = [
+                accountKey != nil && accountKey == row.accountKey ? 1 : 0,
+                isSameCycle ? 1 : 0,
+                shared,
+                row.covers(rowId) ? 1 : 0
+            ]
+            if let current = best, !current.score.lexicographicallyPrecedes(score) { continue }
+            best = (row, score)
+        }
+        return best?.row
+    }
+}
+
 public struct QuotaBaseline: Codable, Equatable, Sendable {
     public let usedPercent: Double
     public let resetsAtMs: Int64?
@@ -12,6 +54,9 @@ public struct QuotaBaseline: Codable, Equatable, Sendable {
     public let announcedResetAtMs: Int64?
     /// Row the pending alert was armed under, if that is not this one (see `mergedBaseline`).
     public internal(set) var pendingAlertSubscriptionId: String?
+    /// Rows merged into this one, and its account, when it was last seen.
+    public let memberIds: [String]?
+    public let accountKey: String?
 
     public init(
         usedPercent: Double,
@@ -20,7 +65,9 @@ public struct QuotaBaseline: Codable, Equatable, Sendable {
         lastNotifiedResetToken: String? = nil,
         scheduledResetAtMs: Int64? = nil,
         announcedResetAtMs: Int64? = nil,
-        pendingAlertSubscriptionId: String? = nil
+        pendingAlertSubscriptionId: String? = nil,
+        memberIds: [String]? = nil,
+        accountKey: String? = nil
     ) {
         self.usedPercent = usedPercent
         self.resetsAtMs = resetsAtMs
@@ -29,6 +76,12 @@ public struct QuotaBaseline: Codable, Equatable, Sendable {
         self.scheduledResetAtMs = scheduledResetAtMs
         self.announcedResetAtMs = announcedResetAtMs
         self.pendingAlertSubscriptionId = pendingAlertSubscriptionId
+        self.memberIds = memberIds
+        self.accountKey = accountKey
+    }
+
+    func lineage(rowId: String) -> QuotaLineage {
+        QuotaLineage(rowId: rowId, memberIds: memberIds ?? [], accountKey: accountKey, resetsAtMs: resetsAtMs)
     }
 
     /// End of the cycle whose reset the user already knows about, until the next cycle is observed.
@@ -276,17 +329,32 @@ public enum QuotaResetDetector {
         let keepPending = Set(subscriptions.map(\.id).filter { id in
             !candidateIds.contains(id) && (baselines[id]?.scheduledResetAtMs ?? 0) > nowMs
         })
-        return (Array(candidates.prefix(max(0, maxCount - keepPending.count))), keepPending)
+        // A pending alert may still go by the id of a row that now stands for another account.
+        let reserved = Set(keepPending.compactMap { baselines[$0]?.pendingAlertSubscriptionId })
+        let toArm = candidates.prefix(max(0, maxCount - keepPending.count)).map { item in
+            guard reserved.contains(item.subscriptionId) else { return item }
+            return PlannedResetNotification(
+                id: scheduledNotificationIdentifier(subscriptionId: item.subscriptionId + "#next"),
+                subscriptionId: item.subscriptionId,
+                deviceDisplayName: item.deviceDisplayName,
+                providerId: item.providerId,
+                planName: item.planName,
+                windowLabel: item.windowLabel,
+                usedPercent: item.usedPercent,
+                resetsAtMs: item.resetsAtMs
+            )
+        }
+        return (toArm, keepPending)
     }
 
-    /// What is known about a row whose account was tracked under other rows until now: another device joined,
-    /// and the merged row goes by that device's id. Starting over would lose the reset in between.
+    /// What is known about a row whose account was tracked under other rows until now, because a device joined
+    /// or left it. Starting over would lose the reset in between.
     static func mergedBaseline(
         for sub: RemoteSubscriptionSnapshotDTO,
-        in baselines: [String: QuotaBaseline]
+        from known: [(id: String, baseline: QuotaBaseline)]
     ) -> QuotaBaseline? {
-        let known = Set(sub.memberIds + [sub.id]).sorted().compactMap { id in baselines[id].map { (id: id, baseline: $0) } }
-        guard known.contains(where: { $0.id != sub.id }) else { return baselines[sub.id] }
+        let own = known.first { $0.id == sub.id }?.baseline
+        guard known.contains(where: { $0.id != sub.id }) else { return own }
 
         // The device furthest along: in the latest cycle, and there the one that has seen the most usage.
         let lastEnd = known.compactMap(\.baseline.resetsAtMs).max()
@@ -307,11 +375,13 @@ public enum QuotaResetDetector {
         return QuotaBaseline(
             usedPercent: lead.usedPercent,
             resetsAtMs: lead.resetsAtMs,
-            updatedAtMs: baselines[sub.id]?.updatedAtMs ?? min(lead.updatedAtMs, sub.updatedAtMs),
+            updatedAtMs: own?.updatedAtMs ?? min(lead.updatedAtMs, sub.updatedAtMs),
             lastNotifiedResetToken: lead.lastNotifiedResetToken,
             scheduledResetAtMs: scheduled?.at,
             announcedResetAtMs: known.compactMap(\.baseline.announcedResetAtMs).max(),
-            pendingAlertSubscriptionId: scheduled.flatMap { $0.id == sub.id ? nil : $0.id }
+            pendingAlertSubscriptionId: scheduled.flatMap { $0.id == sub.id ? nil : $0.id },
+            memberIds: Array(Set(known.flatMap { $0.baseline.memberIds ?? [$0.id] })).sorted(),
+            accountKey: lead.accountKey
         )
     }
 
@@ -322,13 +392,17 @@ public enum QuotaResetDetector {
     ) -> (events: [QuotaResetEvent], baselines: [String: QuotaBaseline]) {
         var nextBaselines = previous
         var events: [QuotaResetEvent] = []
+        // A row that does not carry on its old account starts afresh: its lower usage is not a reset.
+        var inherited: [String: [(id: String, baseline: QuotaBaseline)]] = [:]
+        for (id, baseline) in previous.sorted(by: { $0.key < $1.key }) {
+            guard let successor = baseline.lineage(rowId: id).successor(in: current) else { continue }
+            inherited[successor.id, default: []].append((id, baseline))
+            nextBaselines[id] = nil
+        }
 
         for sub in current {
             let currentPct = sub.usedPercent.isFinite ? max(0.0, sub.usedPercent) : 0.0
-            let known = mergedBaseline(for: sub, in: previous)
-            for member in sub.memberIds where member != sub.id {
-                nextBaselines[member] = nil
-            }
+            let known = mergedBaseline(for: sub, from: inherited[sub.id] ?? [])
             nextBaselines[sub.id] = known
             guard let prev = known else {
                 nextBaselines[sub.id] = QuotaBaseline(
@@ -336,7 +410,9 @@ public enum QuotaResetDetector {
                     resetsAtMs: sub.resetsAtMs,
                     updatedAtMs: sub.updatedAtMs,
                     lastNotifiedResetToken: nil,
-                    scheduledResetAtMs: nil
+                    scheduledResetAtMs: nil,
+                    memberIds: sub.memberIds,
+                    accountKey: sub.accountKey
                 )
                 continue
             }
@@ -368,7 +444,11 @@ public enum QuotaResetDetector {
             guard isChronological else { continue }
 
             let resetToken = "\(sub.resetsAtMs ?? 0):\(Int(currentPct.rounded()))"
-            let isReset = (significantDrop || zeroedAfterUse || cycleRolledOver)
+            // The device with the latest reading left the account. What remains is an older reading, not a reset.
+            let hasLostDevice = !Set(prev.memberIds ?? []).isSubset(of: sub.memberIds + [sub.id])
+            let isSameCycle = prev.resetsAtMs.flatMap { end in sub.resetsAtMs.map { abs($0 - end) } }
+                .map { $0 <= coveredResetToleranceMs } ?? false
+            let isReset = !(hasLostDevice && isSameCycle) && (significantDrop || zeroedAfterUse || cycleRolledOver)
                 && prev.lastNotifiedResetToken != resetToken
             // Once the armed alert's fire time has passed, the system has already told the user about this
             // reset, no matter how much later the phone syncs it. Before that moment the alert has not been
@@ -430,7 +510,9 @@ public enum QuotaResetDetector {
                 lastNotifiedResetToken: isReset ? resetToken : retainedToken,
                 scheduledResetAtMs: scheduled,
                 announcedResetAtMs: announced,
-                pendingAlertSubscriptionId: scheduled == nil ? nil : prev.pendingAlertSubscriptionId
+                pendingAlertSubscriptionId: scheduled == nil ? nil : prev.pendingAlertSubscriptionId,
+                memberIds: sub.memberIds,
+                accountKey: sub.accountKey ?? prev.accountKey
             )
         }
 
@@ -742,6 +824,7 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             (armed, kept) = await reconcileScheduledNotifications(plan.toArm, keepPending: plan.keepPending, nowMs: nowMs)
         }
 
+        let armedIdentifiers = Dictionary(plan.toArm.map { ($0.subscriptionId, $0.id) }, uniquingKeysWith: { first, _ in first })
         var changed = false
         for (subId, baseline) in baselines {
             let nextScheduled: Int64?
@@ -754,8 +837,12 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             } else {
                 nextScheduled = nil
             }
-            // A newly armed alert goes by this row's own id.
-            let alertSubscriptionId = armed[subId] != nil || nextScheduled == nil ? nil : baseline.pendingAlertSubscriptionId
+            let alertSubscriptionId: String? = {
+                guard nextScheduled != nil else { return nil }
+                guard armed[subId] != nil else { return baseline.pendingAlertSubscriptionId }
+                let isOwn = armedIdentifiers[subId] == QuotaResetDetector.scheduledNotificationIdentifier(subscriptionId: subId)
+                return isOwn ? nil : subId + "#next"
+            }()
             guard baseline.scheduledResetAtMs != nextScheduled
                 || baseline.pendingAlertSubscriptionId != alertSubscriptionId else { continue }
             baselines[subId]?.scheduledResetAtMs = nextScheduled

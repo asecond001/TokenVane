@@ -335,12 +335,14 @@ public actor CoreClientActor {
         providerId: String,
         endpoint: String,
         bodyJSON: String,
+        apiKey: String? = nil,
         nowMs: Int64? = nil
     ) throws -> OfficialBalanceApplyResultDTO {
         let raw = try engine.applyOfficialBalancePayloadJson(
             providerId: providerId,
             endpoint: endpoint,
             bodyJson: bodyJSON,
+            apiKey: apiKey,
             nowMs: nowMs ?? Self.nowMs()
         )
         return try decodeJSON(raw)

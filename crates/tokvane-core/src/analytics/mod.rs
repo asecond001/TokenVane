@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::account_quota::{
-    account_group_index, apply_shared_account_readings, load_remote_account_groups,
+    account_group_index, apply_shared_account_readings, load_synced_account_groups,
 };
 use crate::domain::{
     compute_ewma_tps, compute_iqr_upper_fence, provider_ids, sanitize_session_title,

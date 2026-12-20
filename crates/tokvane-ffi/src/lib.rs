@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
+use tokvane_core::account_quota::compute_account_key;
 use tokvane_core::analytics::{
     export_monthly_csv, export_monthly_json, AnalyticsFilter, MonthlyQuery, TrendsQuery,
 };
@@ -326,12 +327,16 @@ impl MobileCoreEngine {
         provider_id: String,
         endpoint: String,
         body_json: String,
+        api_key: Option<String>,
         now_ms: i64,
     ) -> Result<String, FfiError> {
+        // Only the fingerprint is stored, so the account can be matched with the same key on other devices.
+        let account_key = api_key.and_then(|key| compute_account_key(&provider_id, &[&key]));
         let result = self.storage.apply_official_balance_payload(
             &provider_id,
             &endpoint,
             &body_json,
+            account_key.as_deref(),
             now_ms,
         )?;
         to_json(&result)
@@ -610,6 +615,7 @@ mod tests {
                 "deepseek_harness".to_string(),
                 "https://api.deepseek.com/user/balance".to_string(),
                 r#"{"balance_infos":[{"currency":"CNY","total_balance":"19.5"}]}"#.to_string(),
+                None,
                 base_ms + 6_000,
             )
             .expect("official bal");

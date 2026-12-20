@@ -2056,6 +2056,12 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机订阅计划" } }
       }
     },
+    "quotas.local.shared": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Same account as %@, quota shown above" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "与 %@ 同账号，限额见上方" } }
+      }
+    },
     "quotas.payg.title": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Pay-as-you-go / API Balances" } },

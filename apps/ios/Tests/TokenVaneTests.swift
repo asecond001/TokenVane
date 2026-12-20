@@ -1918,6 +1918,129 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertTrue(quiet.events.isEmpty)
     }
 
+    private func keyedSub(_ device: String, members: [String], key: String?, used: Double, resetsAt: Int64?, updatedAt: Int64) -> RemoteSubscriptionSnapshotDTO {
+        let sub = accountSub(device, members: members, used: used, resetsAt: resetsAt, updatedAt: updatedAt)
+        return RemoteSubscriptionSnapshotDTO(
+            deviceId: sub.deviceId, deviceDisplayName: sub.deviceDisplayName, planId: sub.planId, windowId: sub.windowId,
+            providerId: sub.providerId, planName: sub.planName, windowLabel: sub.windowLabel, usedPercent: used,
+            resetsAtMs: resetsAt, source: sub.source, updatedAtMs: updatedAt, memberIds: sub.memberIds, accountKey: key
+        )
+    }
+
+    /// "a" gave the shared row its id and then signs out or switches accounts, seconds before the reset.
+    @MainActor
+    func testAlertFollowsTheAccountWhenItsDevicesPart() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 3_000
+        for key in ["v1:old", nil] as [String?] {
+            let shared = keyedSub("a", members: ["a", "b"], key: key, used: 80, resetsAt: reset, updatedAt: now - 60_000)
+            var before = QuotaResetDetector.detectResets(previous: [:], current: [shared], nowMs: now - 60_000).baselines
+            before[shared.id]?.scheduledResetAtMs = reset
+            let left = keyedSub("b", members: ["b"], key: key, used: 80, resetsAt: reset, updatedAt: now)
+            let moved = keyedSub("a", members: ["a"], key: key == nil ? nil : "v1:new", used: 2, resetsAt: reset + 4 * 3_600_000, updatedAt: now)
+
+            for current in [[left], [left, moved]] {
+                let outcome = QuotaResetDetector.detectResets(previous: before, current: current, nowMs: now)
+                XCTAssertTrue(outcome.events.isEmpty, "switching accounts is not a reset")
+                XCTAssertEqual(outcome.baselines[left.id]?.pendingAlertSubscriptionId, shared.id)
+                let plan = QuotaResetDetector.reconcilePlan(for: current, baselines: outcome.baselines, nowMs: now)
+                XCTAssertEqual(plan.keepPending, [left.id])
+                // The alert of the new account must not replace the pending one.
+                XCTAssertFalse(plan.toArm.map(\.id).contains(QuotaResetDetector.scheduledNotificationIdentifier(subscriptionId: shared.id)))
+                XCTAssertEqual(plan.toArm.map(\.subscriptionId), current.count == 2 ? [moved.id] : [])
+            }
+        }
+    }
+
+    @MainActor
+    func testResetIsStillAnnouncedAfterTheNamingDeviceLeft() {
+        let reset: Int64 = 1_763_265_600_000
+        let shared = keyedSub("a", members: ["a", "b"], key: "v1:old", used: 80, resetsAt: reset, updatedAt: reset - 60_000)
+        let before = QuotaResetDetector.detectResets(previous: [:], current: [shared], nowMs: reset - 60_000).baselines
+        let next = keyedSub("b", members: ["b"], key: "v1:old", used: 1, resetsAt: reset + 5 * 3_600_000, updatedAt: reset + 60_000)
+        let outcome = QuotaResetDetector.detectResets(previous: before, current: [next], nowMs: reset + 60_000)
+        XCTAssertEqual(outcome.events.map(\.id), [next.id])
+        XCTAssertEqual(Set(outcome.baselines.keys), [next.id])
+    }
+
+    /// The device with the latest reading left. The older reading of the other one is not a reset.
+    @MainActor
+    func testFallingBackToAnOlderReadingIsNotAReset() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 3_600_000
+        let shared = keyedSub("a", members: ["a", "b"], key: "v1:old", used: 80, resetsAt: reset, updatedAt: now)
+        let before = QuotaResetDetector.detectResets(previous: [:], current: [shared], nowMs: now).baselines
+        let alone = keyedSub("a", members: ["a"], key: "v1:old", used: 30, resetsAt: reset, updatedAt: now + 1_000)
+        XCTAssertTrue(QuotaResetDetector.detectResets(previous: before, current: [alone], nowMs: now + 1_000).events.isEmpty)
+    }
+
+    @MainActor
+    func testPinnedRowFollowsItsAccount() {
+        let reset: Int64 = 1_763_265_600_000
+        let pin = QuotaLineage(keyedSub("a", members: ["a", "b"], key: "v1:old", used: 80, resetsAt: reset, updatedAt: 1))
+        let left = keyedSub("b", members: ["b"], key: "v1:old", used: 1, resetsAt: reset + 1, updatedAt: 2)
+        let moved = keyedSub("a", members: ["a"], key: "v1:new", used: 2, resetsAt: reset, updatedAt: 2)
+        XCTAssertEqual(pin.successor(in: [moved, left])?.id, left.id)
+        XCTAssertEqual(pin.successor(in: [left])?.id, left.id)
+        XCTAssertNil(pin.successor(in: [moved]))
+    }
+
+    /// The same API key on the phone and a computer: one row, and the phone's own plan points to it.
+    func testQuotaReadOnThePhoneJoinsTheSyncedRow() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        func makeCore(_ name: String) throws -> CoreClientActor {
+            try CoreClientActor(
+                dbPath: tempDir.appendingPathComponent("\(name).sqlite").path,
+                localDeviceName: name,
+                snapshotURL: tempDir.appendingPathComponent("\(name).json")
+            )
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let core = try makeCore("iPhone")
+        func read(apiKey: String) async throws {
+            _ = try await core.applyOfficialBalancePayload(
+                providerId: "qcode",
+                endpoint: "https://api.qcode.cc/api/v1/usage",
+                bodyJSON: #"{"data":{"balance":5,"daily_used":10,"daily_limit":10,"currency":"USD"}}"#,
+                apiKey: apiKey,
+                nowMs: nowMs
+            )
+        }
+        let pull: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs, "next_since_ms": nowMs, "has_more": false,
+            "items": [[
+                "mode": "plaintext", "seq_ms": nowMs, "device_id": "pc",
+                "envelope": [
+                    "schema_version": 1, "device_id": "pc", "device_display_name": "PC",
+                    "generated_at_ms": nowMs, "since_watermark_ms": 0, "hourly_deltas": [[String: Any]](),
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_qcode", "provider_id": "qcode", "plan_name": "QCode",
+                        "window_id": "24h", "window_label": "24h", "used_percent": 90.0,
+                        "source": "official_api", "observed_at_ms": nowMs - 60_000,
+                        // Fingerprint of "sk-shared", as a computer computes it.
+                        "account_key": "v1:9fa9789c55a169db3bd51a83b3342827"
+                    ] as [String: Any]]
+                ] as [String: Any]
+            ] as [String: Any]]
+        ]
+        let body = String(data: try JSONSerialization.data(withJSONObject: pull), encoding: .utf8)!
+        _ = try await core.ingestPullResponse(bodyJSON: body, e2eePassphrase: nil)
+
+        try await read(apiKey: "sk-other")
+        var boot = try await core.getBootstrap()
+        var plans = try await core.queryLocalSubscriptions(nowMs: nowMs)
+        XCTAssertEqual(boot.mergedSubscriptions.map(\.usedPercent), [90])
+        XCTAssertFalse(try XCTUnwrap(plans.first).isShared)
+
+        try await read(apiKey: "sk-shared")
+        boot = try await core.getBootstrap()
+        plans = try await core.queryLocalSubscriptions(nowMs: nowMs)
+        XCTAssertEqual(boot.mergedSubscriptions.map(\.usedPercent), [100])
+        XCTAssertEqual(boot.remoteSubscriptions.map(\.usedPercent), [90])
+        XCTAssertTrue(try XCTUnwrap(plans.first).isShared)
+    }
+
     /// Permission was revoked seconds before the reset: the alert never shows, so it must not count as shown.
     @MainActor
     func testAlertLostWithPermissionDoesNotSwallowTheReset() async {
@@ -2680,10 +2803,11 @@ final class TokenVaneTests: XCTestCase {
         let shared = try XCTUnwrap(boot.mergedSubscriptions.first { $0.usedPercent == 72 })
         XCTAssertEqual(shared.deviceDisplayName, "MAC + PC")
 
-        // A Live Activity pinned on either computer still belongs to the merged row.
-        XCTAssertTrue(shared.isPinned(in: ["mac::auto_claude_code::7d"]))
-        XCTAssertTrue(shared.isPinned(in: ["pc::auto_claude_code::7d"]))
-        XCTAssertFalse(shared.isPinned(in: ["work::auto_claude_code::7d"]))
+        // A Live Activity pinned on either computer still follows the merged row.
+        for device in ["mac", "pc"] {
+            let pin = QuotaLineage(rowId: "\(device)::auto_claude_code::7d")
+            XCTAssertEqual(pin.successor(in: boot.mergedSubscriptions)?.id, shared.id)
+        }
 
         let alerts = QuotaResetDetector.planScheduledNotifications(for: boot.mergedSubscriptions, nowMs: nowMs)
         XCTAssertEqual(alerts.count, 2)

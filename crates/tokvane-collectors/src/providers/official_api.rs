@@ -683,7 +683,7 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
         ));
     }
 
-    let (snapshot, mut rate_limits) =
+    let (snapshot, rate_limits) =
         match parse_official_balance_payload(provider_id, &selected_endpoint, &body, now_ms) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -699,9 +699,6 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
 
     // The same API key on two devices reads the same quota.
     let account_key = compute_account_key(provider_id, &[&api_key]);
-    for window in &mut rate_limits {
-        window.account_key = account_key.clone();
-    }
 
     storage.upsert_provider_balance(&snapshot)?;
     let rate_limits_updated = rate_limits.len();
@@ -711,12 +708,14 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
         storage.replace_provider_source_rate_limits(
             provider_ids::KIMI_CODE,
             "official_api",
-            &rate_limits,
+            &[],
         )?;
-    } else if !rate_limits.is_empty() {
-        storage.upsert_observed_rate_limits(&rate_limits)?;
+        storage.store_api_rate_limits(provider_id, account_key.as_deref(), &rate_limits)?;
+    } else {
+        storage.store_api_rate_limits(provider_id, account_key.as_deref(), &rate_limits)?;
     }
-    if let Some(hint) = kimi_tier_hint {
+    if let Some(mut hint) = kimi_tier_hint {
+        hint.account_key = account_key;
         // Best effort by design (see doc comment): persisted only after epoch check succeeds.
         let _ = storage.upsert_observed_rate_limits(&[hint]);
     }

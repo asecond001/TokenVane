@@ -1617,6 +1617,7 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             "deepseek_harness",
             "https://api.deepseek.com/user/balance",
             r#"{"balance_infos":[{"currency":"CNY","total_balance":"42.50","granted_balance":"2.50","topped_up_balance":"40.00"}]}"#,
+            None,
             bucket + 65_000,
         )
         .expect("ds balance");

@@ -746,6 +746,7 @@ public final class SyncCoordinator {
                     providerId: account.providerId,
                     endpoint: endpoint,
                     bodyJSON: bodyText,
+                    apiKey: apiKey,
                     nowMs: now
                 )
                 lastBalanceFetchAtMs[account.accountId] = now

@@ -7,7 +7,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::account_quota::{
-    load_all_account_groups, load_remote_account_groups, merged_rows,
+    load_all_account_groups, load_synced_account_groups, merged_rows,
     is_matched_by_cycle, refresh_inferred_account_links, MergedSubscriptionSnapshot,
 };
 use crate::domain::{

@@ -171,16 +171,16 @@ fn needs_evidence(a: &QuotaNode, b: &QuotaNode) -> bool {
         && is_matched_by_cycle(&a.provider_id)
 }
 
-/// Whether two plans may end up in one group through plans they are both matched with.
-fn may_share_account(a: &QuotaNode, b: &QuotaNode, now_ms: i64) -> bool {
+/// Whether two plans may end up in one group. Being matched with the same third plan is not enough: that
+/// device may have gone quiet before the two parted ways.
+fn may_share_account(a: &QuotaNode, b: &QuotaNode, links: &HashSet<LinkKey>, now_ms: i64) -> bool {
     if a.account_key.is_some() || b.account_key.is_some() {
         return a.account_key == b.account_key;
     }
     match compare_cycles(a, b, now_ms) {
         CycleEvidence::Same => true,
         CycleEvidence::Different => false,
-        // Two plans on one device are usually there because they are two accounts.
-        CycleEvidence::None => a.device_id != b.device_id,
+        CycleEvidence::None => links.contains(&link_key(a, b)),
     }
 }
 
@@ -276,11 +276,10 @@ fn group_nodes(
         if gi == gj {
             continue;
         }
-        // A chain of links must not join two members that are known to differ.
         let compatible = (0..nodes.len()).filter(|&x| group_of[x] == gi).all(|x| {
             (0..nodes.len())
                 .filter(|&y| group_of[y] == gj)
-                .all(|y| may_share_account(&nodes[x], &nodes[y], now_ms))
+                .all(|y| may_share_account(&nodes[x], &nodes[y], links, now_ms))
         });
         if compatible {
             let (keep, drop) = (gi.min(gj), gi.max(gj));
@@ -315,7 +314,13 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
         .join(" + ");
 
     let anchor = &nodes[0];
-    // A device that could not tell the tier reports no fee; prefer one that could.
+    // Several plans on one device are separate purchases; other devices report the same ones again. A
+    // device that could not tell the tier reports no fee.
+    let mut fee_by_device: BTreeMap<&str, i64> = BTreeMap::new();
+    for node in &nodes {
+        *fee_by_device.entry(&node.device_id).or_default() += node.monthly_fee_micro_usd;
+    }
+    let monthly_fee_micro_usd = fee_by_device.into_values().max().unwrap_or(0);
     let priced = nodes
         .iter()
         .rev()
@@ -358,7 +363,7 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
             snapshot.plan_id = anchor.plan_id.clone();
             snapshot.window_id = window_id;
             snapshot.plan_name = priced.plan_name.clone();
-            snapshot.monthly_fee_micro_usd = priced.monthly_fee_micro_usd;
+            snapshot.monthly_fee_micro_usd = monthly_fee_micro_usd;
             // Must not move backwards when another device becomes the reporter.
             snapshot.updated_at_ms = readings
                 .iter()
@@ -537,12 +542,15 @@ pub(crate) fn refresh_inferred_account_links(conn: &Connection, now_ms: i64) -> 
     Ok(())
 }
 
-/// Synced quotas of the other devices, one group per account.
-pub(crate) fn load_remote_account_groups(
+/// Accounts used by other devices, including what this device knows about them.
+pub(crate) fn load_synced_account_groups(
     conn: &Connection,
     now_ms: i64,
 ) -> CoreResult<Vec<AccountQuotaGroup>> {
-    Ok(group_nodes(remote_nodes(conn)?, &load_links(conn)?, now_ms))
+    let local_id = query_local_device(conn)?.device_id;
+    let mut groups = load_all_account_groups(conn, now_ms)?;
+    groups.retain(|g| g.members.iter().any(|(dev, _)| *dev != local_id));
+    Ok(groups)
 }
 
 /// Quotas of this device and all others, one group per account.
@@ -896,6 +904,94 @@ mod tests {
     }
 
     #[test]
+    fn devices_known_to_differ_stay_apart_after_one_cycle_ends() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 1);
+        for dev in ["a", "b", "c"] {
+            push(&db, dev, vec![snap("codex", "7d", 50.0, Some(reset))], t);
+        }
+        let later = reset + HOUR_MS;
+        let end_c = cycle_end(later, 5);
+        push(&db, "b", vec![snap("codex", "7d", 5.0, Some(cycle_end(later, 7)))], later);
+        push(&db, "c", vec![snap("codex", "7d", 6.0, Some(end_c)), snap("codex", "5h", 90.0, Some(end_c + HOUR_MS))], end_c - MIN);
+        let apart = |at: i64| {
+            let rows = merged(&db, at);
+            !rows.iter().any(|r| {
+                let has = |d: &str| r.devices.iter().any(|x| x.device_id == d);
+                has("b") && has("c")
+            })
+        };
+        assert!(apart(end_c - MIN));
+        // Nothing contradicts any more, but nothing proves it either; "a" must not join them.
+        assert!(apart(end_c + MIN));
+        push(&db, "c", vec![snap("codex", "5h", 90.0, Some(end_c + HOUR_MS))], end_c + 2 * MIN);
+        assert!(apart(end_c + 2 * MIN));
+    }
+
+    #[test]
+    fn this_device_takes_part_in_the_merged_rows() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let key = compute_account_key("qcode", &["sk-test"]).expect("key");
+        let own = |db: &Storage| db.local_device().expect("device").device_id;
+        let payload = r#"{"data":{"balance":5.0,"daily_used":10.0,"daily_limit":10.0,"currency":"USD"}}"#;
+        let mut remote = keyed(snap("qcode", "24h", 90.0, None), &key, t - MIN);
+        remote.source = "official_api".to_string();
+        push(&db, "pc", vec![remote], t);
+        db.apply_official_balance_payload("qcode", "https://api.qcode.cc/api/v1/usage", payload, Some(&key), t)
+            .expect("apply");
+        let rows = merged(&db, t);
+        assert_eq!((rows.len(), rows[0].snapshot.used_percent, rows[0].devices.len()), (1, 100.0, 2));
+        assert_eq!(rows[0].reported_by_device_id, own(&db));
+        assert_eq!(db.query_subscriptions(t).expect("plans")[0].shared_devices, ["PC"]);
+        // An account only this device uses is not part of the synced list.
+        push(&db, "pc", vec![], t);
+        assert!(merged(&db, t).is_empty());
+    }
+
+    #[test]
+    fn a_new_api_key_without_quota_clears_the_old_one() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let url = "https://api.qcode.cc/api/v1/usage";
+        let with_quota = r#"{"data":{"balance":5.0,"daily_used":9.0,"daily_limit":10.0,"currency":"USD"}}"#;
+        let without = r#"{"data":{"balance":10.0,"currency":"USD"}}"#;
+        let sent = |db: &Storage| db.build_sync_envelope_v1(0, t).expect("envelope").subscription_snapshots;
+        db.apply_official_balance_payload("qcode", url, with_quota, Some("v1:a"), t).expect("a");
+        assert_eq!(sent(&db).len(), 1);
+        // The same account may leave the quota out for once.
+        db.apply_official_balance_payload("qcode", url, without, Some("v1:a"), t).expect("a");
+        assert_eq!(sent(&db).len(), 1);
+        db.apply_official_balance_payload("qcode", url, without, Some("v1:b"), t).expect("b");
+        assert!(sent(&db).is_empty());
+    }
+
+    #[test]
+    fn a_late_reading_of_the_previous_account_changes_nothing() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let window = |name: &str, key: &str, at: i64| ObservedRateLimitWindow {
+            provider_id: "minimax_code".to_string(),
+            window_name: name.to_string(),
+            used_percent: 30.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(t + HOUR_MS),
+            observed_at_ms: at,
+            source: Some("official_api".to_string()),
+            plan_hint: None,
+            account_key: Some(key.to_string()),
+        };
+        for w in [window("a", "v1:new", t - 2 * MIN), window("b", "v1:new", t), window("b", "v1:old", t - MIN), window("c", "v1:old", t - MIN)] {
+            db.upsert_observed_rate_limits(&[w]).expect("store");
+        }
+        let mut names: Vec<_> = db
+            .list_observed_rate_limits()
+            .expect("list")
+            .into_iter()
+            .map(|w| (w.window_name, w.account_key.unwrap_or_default()))
+            .collect();
+        names.sort();
+        assert_eq!(names, [("a".to_string(), "v1:new".to_string()), ("b".to_string(), "v1:new".to_string())]);
+    }
+
+    #[test]
     fn local_plan_shows_a_fresher_reading_but_syncs_only_its_own() {
         let (db, t) = (Storage::open_in_memory().expect("db"), now());
         let reset = cycle_end(t, 3);
@@ -1192,6 +1288,12 @@ mod tests {
         // Another account under the same plan id is another subscription.
         push(&db, "work", vec![keyed(snap("claude_code", "7d", 1.0, Some(reset)), "v1:b", t)], t);
         assert_eq!(fees(&db), (200_000_000, 200_000_000));
+        // All devices settle on the same fee, whichever of them knows the higher one.
+        let mut pricier = keyed(snap("claude_code", "7d", 1.0, Some(reset)), "v1:a", t);
+        pricier.monthly_fee_micro_usd = 200_000_000;
+        push(&db, "mac", vec![pricier], t);
+        assert_eq!(fees(&db), (300_000_000, 300_000_000));
+        push(&db, "mac", vec![], t);
         // Two plans on one device are two purchases; a second device does not buy them again.
         let mut extra = keyed(snap("claude_code", "5h", 1.0, Some(t + HOUR_MS)), "v1:b", t);
         extra.plan_id = "extra".to_string();

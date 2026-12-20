@@ -645,7 +645,7 @@ fn fallback_remote_window_status(
     now_ms: i64,
 ) -> CoreResult<(Option<String>, Option<f64>)> {
     if device_id.is_none() {
-        let busiest = load_remote_account_groups(conn, now_ms)?
+        let busiest = load_synced_account_groups(conn, now_ms)?
             .into_iter()
             .flat_map(|g| g.rows)
             .map(|r| r.snapshot)

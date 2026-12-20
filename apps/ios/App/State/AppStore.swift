@@ -503,7 +503,7 @@ public final class AppStore {
             await seedDemoDataIntoEngine()
         }
         await reloadAllData()
-        pinnedWatchKeys = LiveActivityManager.shared.activeWatchKeys()
+        pinnedWatchKeys = LiveActivityManager.shared.watchedRowIds(in: bootstrap?.mergedSubscriptions ?? [])
         if stageDemoPairing && pendingPairing == nil {
             _ = stagePairing(
                 raw: "tokenvane://pair?v=1&url=https%3A%2F%2Fuitest-sync.tokenvane.local&token=uitest-pairing-token&e2ee=0"
@@ -634,7 +634,7 @@ public final class AppStore {
                     subscriptions: boot.mergedSubscriptions,
                     snapshot: snapshot
                 )
-                pinnedWatchKeys = LiveActivityManager.shared.activeWatchKeys()
+                pinnedWatchKeys = LiveActivityManager.shared.watchedRowIds(in: bootstrap?.mergedSubscriptions ?? [])
                 await processResetNotifications()
             }
         } catch {
@@ -1287,7 +1287,7 @@ public final class AppStore {
     }
 
     public func isLiveActivityPinned(_ sub: RemoteSubscriptionSnapshotDTO) -> Bool {
-        accountRow(for: sub).isPinned(in: pinnedWatchKeys)
+        pinnedWatchKeys.contains(accountRow(for: sub).id)
     }
 
     public func toggleLiveActivityWatch(for sub: RemoteSubscriptionSnapshotDTO) async {
@@ -1300,10 +1300,11 @@ public final class AppStore {
         do {
             _ = try await LiveActivityManager.shared.toggleWatch(
                 subscription: accountRow(for: sub),
+                among: bootstrap?.mergedSubscriptions ?? [],
                 todayCostFormatted: todayCost,
                 latestTps: overview?.latestOutputTps
             )
-            pinnedWatchKeys = LiveActivityManager.shared.activeWatchKeys()
+            pinnedWatchKeys = LiveActivityManager.shared.watchedRowIds(in: bootstrap?.mergedSubscriptions ?? [])
         } catch let err as LiveActivityError {
             liveActivityFeedback = LiveActivityFeedback(
                 message: err.localizedDescription,
