@@ -157,7 +157,7 @@ public struct QuotasAndModelsView: View {
 
     /// The synced list already shows the quota of an account that other devices use too.
     private func isListedAbove(_ status: SubscriptionPlanStatusDTO) -> Bool {
-        store.selectedDeviceId == nil && status.isShared
+        status.isListed(onDevice: store.selectedDeviceId)
     }
 
     private var filteredRemotePayg: [RemotePaygSnapshotDTO] {

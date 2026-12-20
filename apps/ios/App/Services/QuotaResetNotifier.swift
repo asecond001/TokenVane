@@ -444,11 +444,13 @@ public enum QuotaResetDetector {
             guard isChronological else { continue }
 
             let resetToken = "\(sub.resetsAtMs ?? 0):\(Int(currentPct.rounded()))"
-            // The device with the latest reading left the account. What remains is an older reading, not a reset.
+            // The device with the latest reading left the account. What remains may be an older reading, so only a
+            // later cycle proves a reset.
             let hasLostDevice = !Set(prev.memberIds ?? []).isSubset(of: sub.memberIds + [sub.id])
-            let isSameCycle = prev.resetsAtMs.flatMap { end in sub.resetsAtMs.map { abs($0 - end) } }
-                .map { $0 <= coveredResetToleranceMs } ?? false
-            let isReset = !(hasLostDevice && isSameCycle) && (significantDrop || zeroedAfterUse || cycleRolledOver)
+            let isLaterCycle = prev.resetsAtMs.map { end in
+                sub.resetsAtMs.map { $0 > end + coveredResetToleranceMs } ?? (end <= nowMs)
+            } ?? false
+            let isReset = (!hasLostDevice || isLaterCycle) && (significantDrop || zeroedAfterUse || cycleRolledOver)
                 && prev.lastNotifiedResetToken != resetToken
             // Once the armed alert's fire time has passed, the system has already told the user about this
             // reset, no matter how much later the phone syncs it. Before that moment the alert has not been

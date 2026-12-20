@@ -3589,6 +3589,57 @@ async fn stale_in_flight_refresh_does_not_overwrite_newer_auth_epoch() {
     );
 }
 
+/// A Kimi coding key is replaced by an ordinary Moonshot key, which has a balance but no plan.
+#[tokio::test]
+async fn kimi_plan_ends_with_its_key() {
+    struct Kimi;
+    impl AuthHttpFetcher for Kimi {
+        fn fetch_bearer_get<'a>(
+            &'a self,
+            url: &'a str,
+            _bearer_token: &'a str,
+        ) -> tokvane_collectors::providers::official_api::BoxFuture<
+            'a,
+            Result<(u16, String), String>,
+        > {
+            let body = if url.ends_with("/me") {
+                serde_json::json!({ "user_level_name": "Allegro" })
+            } else if url.contains("/coding/") {
+                serde_json::json!({ "usage": { "limit": "100", "used": "10" }, "limits": [] })
+            } else {
+                serde_json::json!({ "code": 0, "data": { "available_balance": 12.5, "voucher_balance": 0, "cash_balance": 12.5 } })
+            };
+            Box::pin(async move { Ok((200, body.to_string())) })
+        }
+    }
+
+    let storage = Storage::open_in_memory().expect("db");
+    let creds = MemoryCredentialStore::new();
+    let endpoints = BalanceApiEndpoints::default();
+    let now_ms = chrono::Utc::now().timestamp_millis() - 60_000;
+    let mut fees = Vec::new();
+    for (key, at) in [("sk-kimi-a", now_ms), ("sk-moonshot-b", now_ms + 1_000), ("sk-kimi-a", now_ms + 2_000)] {
+        creds.set_api_key(provider_ids::KIMI_CODE, key).expect("key");
+        tokvane_collectors::providers::official_api::refresh_provider_balance_with_fetcher_inner(
+            &storage,
+            provider_ids::KIMI_CODE,
+            &creds,
+            &Kimi,
+            &endpoints,
+            at,
+            true,
+        )
+        .await
+        .expect("refresh");
+        let plans = storage.list_subscription_plans().expect("plans");
+        fees.push(plans.iter().map(|p| p.monthly_fee_micro_usd).sum::<i64>());
+        let sent = storage.build_sync_envelope_v1(0, at).expect("envelope").subscription_snapshots;
+        assert_eq!(sent.is_empty(), key == "sk-moonshot-b");
+    }
+    assert!(fees[0] > 0);
+    assert_eq!(fees, [fees[0], 0, fees[0]]);
+}
+
 /// Credential store that refuses one value, like a keychain prompt the user denied.
 struct FailingPassphraseStore {
     inner: Arc<MemoryCredentialStore>,

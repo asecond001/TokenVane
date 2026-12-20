@@ -256,46 +256,22 @@ impl Storage {
             &parsed,
             now_ms,
         )?;
-        self.upsert_provider_balance(&snapshot)?;
-        let observed_windows_updated = rate_limits.len();
-        self.store_api_rate_limits(provider_id, account_key, &rate_limits)?;
+        if !self.store_api_reading(&snapshot, account_key, &rate_limits, None, false)? {
+            return Ok(crate::pricing::OfficialBalanceApplyResult {
+                balance: self.get_provider_balance(provider_id)?.unwrap_or(snapshot),
+                observed_windows_updated: 0,
+            });
+        }
         Ok(crate::pricing::OfficialBalanceApplyResult {
             balance: snapshot,
-            observed_windows_updated,
+            observed_windows_updated: rate_limits.len(),
         })
     }
 
     pub fn upsert_provider_balance(&self, balance: &ProviderBalanceSnapshot) -> CoreResult<()> {
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                r#"
-                INSERT INTO provider_balances (
-                    provider_id, currency, total_balance_micro, granted_balance_micro,
-                    topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
-                    fetched_at_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                ON CONFLICT(provider_id) DO UPDATE SET
-                    currency = excluded.currency,
-                    total_balance_micro = excluded.total_balance_micro,
-                    granted_balance_micro = excluded.granted_balance_micro,
-                    topped_up_balance_micro = excluded.topped_up_balance_micro,
-                    daily_quota_used_micro = excluded.daily_quota_used_micro,
-                    daily_quota_limit_micro = excluded.daily_quota_limit_micro,
-                    fetched_at_ms = excluded.fetched_at_ms
-                "#,
-                params![
-                    balance.provider_id,
-                    balance.currency,
-                    balance.total_balance_micro,
-                    balance.granted_balance_micro,
-                    balance.topped_up_balance_micro,
-                    balance.daily_quota_used_micro,
-                    balance.daily_quota_limit_micro,
-                    balance.fetched_at_ms,
-                ],
-            )?;
-            sync_auto_payg_for_balance_conn(&tx, balance)?;
+            upsert_provider_balance_conn(&tx, balance)?;
             tx.commit()?;
             Ok(())
         })
@@ -490,4 +466,39 @@ impl Storage {
             Ok(())
         })
     }
+}
+
+pub(super) fn upsert_provider_balance_conn(
+    conn: &Connection,
+    balance: &ProviderBalanceSnapshot,
+) -> CoreResult<()> {
+    conn.execute(
+        r#"
+        INSERT INTO provider_balances (
+            provider_id, currency, total_balance_micro, granted_balance_micro,
+            topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
+            fetched_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(provider_id) DO UPDATE SET
+            currency = excluded.currency,
+            total_balance_micro = excluded.total_balance_micro,
+            granted_balance_micro = excluded.granted_balance_micro,
+            topped_up_balance_micro = excluded.topped_up_balance_micro,
+            daily_quota_used_micro = excluded.daily_quota_used_micro,
+            daily_quota_limit_micro = excluded.daily_quota_limit_micro,
+            fetched_at_ms = excluded.fetched_at_ms
+        "#,
+        params![
+            balance.provider_id,
+            balance.currency,
+            balance.total_balance_micro,
+            balance.granted_balance_micro,
+            balance.topped_up_balance_micro,
+            balance.daily_quota_used_micro,
+            balance.daily_quota_limit_micro,
+            balance.fetched_at_ms,
+        ],
+    )?;
+    sync_auto_payg_for_balance_conn(conn, balance)?;
+    Ok(())
 }

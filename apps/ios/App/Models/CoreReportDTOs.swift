@@ -1683,9 +1683,14 @@ public struct SubscriptionPlanStatusDTO: Codable, Equatable, Identifiable, Senda
     public let monthTokens: Int64
     /// Other devices on the same account; the synced list already shows this account's quota.
     public let sharedDevices: [String]?
+    public let sharedDeviceIds: [String]?
 
     public var id: String { plan.planId }
-    public var isShared: Bool { plan.enabled && !(sharedDevices ?? []).isEmpty }
+    /// Whether the synced quotas of `deviceId` (`nil`: of all devices) already contain this account.
+    public func isListed(onDevice deviceId: String?) -> Bool {
+        guard plan.enabled, let sharedDeviceIds, !sharedDeviceIds.isEmpty else { return false }
+        return deviceId.map(sharedDeviceIds.contains) ?? true
+    }
 
     enum CodingKeys: String, CodingKey {
         case plan
@@ -1695,6 +1700,7 @@ public struct SubscriptionPlanStatusDTO: Codable, Equatable, Identifiable, Senda
         case monthCostMicroUsd = "month_cost_micro_usd"
         case monthTokens = "month_tokens"
         case sharedDevices = "shared_devices"
+        case sharedDeviceIds = "shared_device_ids"
     }
 }
 

@@ -632,12 +632,12 @@ pub(crate) fn apply_shared_account_readings(
         statuses.iter().any(|s| s.plan.enabled && s.plan.plan_id == n.plan_id)
     }));
     for group in group_nodes(nodes, &load_links(conn)?, now_ms) {
-        let others: Vec<String> = group
+        let (others, other_ids): (Vec<String>, Vec<String>) = group
             .devices
             .iter()
             .filter(|d| d.device_id != local_id)
-            .map(|d| d.device_display_name.clone())
-            .collect();
+            .map(|d| (d.device_display_name.clone(), d.device_id.clone()))
+            .unzip();
         if others.is_empty() {
             continue;
         }
@@ -648,6 +648,7 @@ pub(crate) fn apply_shared_account_readings(
                 .any(|(dev, plan)| *dev == local_id && *plan == s.plan.plan_id)
         }) {
             status.shared_devices = others.clone();
+            status.shared_device_ids = other_ids.clone();
             for row in group.rows.iter().filter(|r| r.reported_by_device_id != local_id) {
                 apply_reading(&mut status.windows, &row.snapshot, now_ms);
             }
@@ -942,7 +943,8 @@ mod tests {
         let rows = merged(&db, t);
         assert_eq!((rows.len(), rows[0].snapshot.used_percent, rows[0].devices.len()), (1, 100.0, 2));
         assert_eq!(rows[0].reported_by_device_id, own(&db));
-        assert_eq!(db.query_subscriptions(t).expect("plans")[0].shared_devices, ["PC"]);
+        let plans = db.query_subscriptions(t).expect("plans");
+        assert_eq!((&plans[0].shared_devices[..], &plans[0].shared_device_ids[..]), (&["PC".to_string()][..], &["pc".to_string()][..]));
         // An account only this device uses is not part of the synced list.
         push(&db, "pc", vec![], t);
         assert!(merged(&db, t).is_empty());
@@ -962,6 +964,51 @@ mod tests {
         assert_eq!(sent(&db).len(), 1);
         db.apply_official_balance_payload("qcode", url, without, Some("v1:b"), t).expect("b");
         assert!(sent(&db).is_empty());
+        assert!(db.list_subscription_plans().expect("plans").is_empty(), "its plan belonged to the old account");
+    }
+
+    #[test]
+    fn a_late_api_answer_changes_nothing() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now() - 60 * MIN);
+        let url = "https://api.qcode.cc/api/v1/usage";
+        let quota = |used: f64| format!(r#"{{"data":{{"balance":{used},"daily_used":{used},"daily_limit":10.0,"currency":"USD"}}}}"#);
+        let state = |db: &Storage| {
+            (
+                db.list_observed_rate_limits().expect("windows"),
+                db.get_provider_balance("qcode").expect("balance"),
+                db.list_subscription_plans().expect("plans"),
+            )
+        };
+        db.apply_official_balance_payload("qcode", url, &quota(9.0), Some("v1:b"), t).expect("b");
+        let before = state(&db);
+        assert_eq!((before.0.len(), before.0[0].used_percent), (1, 90.0));
+        let late = db.apply_official_balance_payload("qcode", url, &quota(1.0), Some("v1:a"), t - 5_000).expect("a");
+        assert_eq!((late.observed_windows_updated, Some(late.balance)), (0, before.1.clone()));
+        let without = r#"{"data":{"balance":10.0,"currency":"USD"}}"#;
+        db.apply_official_balance_payload("qcode", url, without, Some("v1:c"), t - 10_000).expect("c");
+        assert_eq!(state(&db), before);
+    }
+
+    #[test]
+    fn a_changed_account_keeps_plans_the_user_set_up() {
+        let t = now() - 60 * MIN;
+        let url = "https://api.qcode.cc/api/v1/usage";
+        let quota = r#"{"data":{"balance":5.0,"daily_used":9.0,"daily_limit":10.0,"currency":"USD"}}"#;
+        let without = r#"{"data":{"balance":10.0,"currency":"USD"}}"#;
+        for is_paused in [false, true] {
+            let db = Storage::open_in_memory().expect("db");
+            db.apply_official_balance_payload("qcode", url, quota, Some("v1:a"), t).expect("a");
+            let mut plan = db.list_subscription_plans().expect("plans").remove(0);
+            if is_paused {
+                db.set_subscription_plan_enabled(&plan.plan_id, false).expect("pause");
+            } else {
+                plan.monthly_fee_micro_usd = 30_000_000;
+                db.upsert_subscription_plan(&plan).expect("customize");
+            }
+            db.apply_official_balance_payload("qcode", url, without, Some("v1:b"), t + MIN).expect("b");
+            let plans = db.list_subscription_plans().expect("plans");
+            assert_eq!((plans.len(), plans[0].enabled), (1, !is_paused));
+        }
     }
 
     #[test]

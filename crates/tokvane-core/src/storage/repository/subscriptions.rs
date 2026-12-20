@@ -570,18 +570,44 @@ impl Storage {
         })
     }
 
-    /// Store the windows an official API reported for the account behind `account_key`. The answer may leave
-    /// windows out, or have none at all; what is known about another account goes either way.
-    pub fn store_api_rate_limits(
+    /// Store what an official API reported for the account behind `account_key`, all or nothing. The answer may
+    /// leave windows out, or have none at all; what is known about another account goes either way.
+    /// `is_complete`: windows missing from the answer no longer exist.
+    ///
+    /// Returns `false` if a request made later has been answered already; nothing is stored then.
+    pub fn store_api_reading(
         &self,
-        provider_id: &str,
+        balance: &ProviderBalanceSnapshot,
         account_key: Option<&str>,
         rate_limits: &[ObservedRateLimitWindow],
-    ) -> CoreResult<()> {
+        tier_hint: Option<&ObservedRateLimitWindow>,
+        is_complete: bool,
+    ) -> CoreResult<bool> {
         let now_ms = Utc::now().timestamp_millis();
+        let provider_id = balance.provider_id.as_str();
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // A time in the future stems from a clock that has been set back since.
+            let is_outdated: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM provider_balances WHERE provider_id = ?1 AND fetched_at_ms > ?2 AND fetched_at_ms <= ?3)",
+                params![provider_id, balance.fetched_at_ms, now_ms],
+                |r| r.get(0),
+            )?;
+            if is_outdated {
+                return Ok(false);
+            }
+            super::providers::upsert_provider_balance_conn(&tx, balance)?;
             if account_key.is_some() {
+                let has_changed_account: bool = tx.query_row(
+                    r#"
+                    SELECT EXISTS (
+                        SELECT 1 FROM observed_rate_limits
+                        WHERE provider_id = ?1 AND (source = 'official_api' OR window_name = 'tier_hint') AND account_key != ?2
+                    )
+                    "#,
+                    params![provider_id, account_key],
+                    |r| r.get(0),
+                )?;
                 tx.execute(
                     "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = 'official_api' AND account_key IS NOT ?2",
                     params![provider_id, account_key],
@@ -591,15 +617,32 @@ impl Storage {
                     "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND window_name = 'tier_hint' AND account_key != ?2",
                     params![provider_id, account_key],
                 )?;
+                if has_changed_account {
+                    // The plan and its fee were read off the previous account. If this one has a plan, it is
+                    // discovered below.
+                    tx.execute(
+                        r#"
+                        DELETE FROM subscription_plans
+                        WHERE plan_id = 'auto_' || ?1 AND enabled = 1 AND user_customized = 0 AND user_dismissed = 0
+                        "#,
+                        params![provider_id],
+                    )?;
+                }
             }
-            for obs in rate_limits {
+            if is_complete {
+                tx.execute(
+                    "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = 'official_api'",
+                    params![provider_id],
+                )?;
+            }
+            for obs in rate_limits.iter().chain(tier_hint) {
                 let mut obs = obs.clone();
                 obs.account_key = account_key.map(str::to_string);
                 upsert_rate_limit_conn(&tx, &obs)?;
             }
             sync_auto_subscription_for_provider_conn(&tx, provider_id, now_ms)?;
             tx.commit()?;
-            Ok(())
+            Ok(true)
         })
     }
 

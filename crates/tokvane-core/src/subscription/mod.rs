@@ -36,6 +36,8 @@ pub struct SubscriptionPlanStatus {
     /// Names of other devices signed in to the same account.
     #[serde(default)]
     pub shared_devices: Vec<String>,
+    #[serde(default)]
+    pub shared_device_ids: Vec<String>,
 }
 
 fn standard_two_windows(limit_5h_micro_usd: i64, limit_7d_micro_usd: i64) -> Vec<SubscriptionWindowRule> {
@@ -772,6 +774,7 @@ pub fn evaluate_subscription_plan(
         month_cost_micro_usd: 0,
         month_tokens: 0,
         shared_devices: Vec::new(),
+        shared_device_ids: Vec::new(),
     }
 }
 

@@ -1974,6 +1974,22 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertTrue(QuotaResetDetector.detectResets(previous: before, current: [alone], nowMs: now + 1_000).events.isEmpty)
     }
 
+    /// The same for a window without a reset time, where the remaining row also changes its id.
+    @MainActor
+    func testFallingBackToAnOlderReadingWithoutResetTimeIsNotAReset() {
+        let now: Int64 = 1_763_265_600_000
+        let shared = keyedSub("a", members: ["a", "b"], key: "v1:old", used: 90, resetsAt: nil, updatedAt: now - 60_000)
+        let before = QuotaResetDetector.detectResets(previous: [:], current: [shared], nowMs: now - 60_000).baselines
+        let left = keyedSub("b", members: ["b"], key: "v1:old", used: 30, resetsAt: nil, updatedAt: now - 120_000)
+        let moved = keyedSub("a", members: ["a"], key: "v1:new", used: 5, resetsAt: nil, updatedAt: now)
+        let parted = QuotaResetDetector.detectResets(previous: before, current: [left, moved], nowMs: now)
+        XCTAssertTrue(parted.events.isEmpty)
+        // From here on the remaining device counts on its own again.
+        let next = keyedSub("b", members: ["b"], key: "v1:old", used: 0, resetsAt: nil, updatedAt: now + 60_000)
+        let outcome = QuotaResetDetector.detectResets(previous: parted.baselines, current: [next, moved], nowMs: now + 60_000)
+        XCTAssertEqual(outcome.events.map(\.id), [next.id])
+    }
+
     @MainActor
     func testPinnedRowFollowsItsAccount() {
         let reset: Int64 = 1_763_265_600_000
@@ -2031,14 +2047,17 @@ final class TokenVaneTests: XCTestCase {
         var boot = try await core.getBootstrap()
         var plans = try await core.queryLocalSubscriptions(nowMs: nowMs)
         XCTAssertEqual(boot.mergedSubscriptions.map(\.usedPercent), [90])
-        XCTAssertFalse(try XCTUnwrap(plans.first).isShared)
+        XCTAssertFalse(try XCTUnwrap(plans.first).isListed(onDevice: nil))
 
         try await read(apiKey: "sk-shared")
         boot = try await core.getBootstrap()
         plans = try await core.queryLocalSubscriptions(nowMs: nowMs)
         XCTAssertEqual(boot.mergedSubscriptions.map(\.usedPercent), [100])
         XCTAssertEqual(boot.remoteSubscriptions.map(\.usedPercent), [90])
-        XCTAssertTrue(try XCTUnwrap(plans.first).isShared)
+        let plan = try XCTUnwrap(plans.first)
+        XCTAssertTrue(plan.isListed(onDevice: nil))
+        XCTAssertTrue(plan.isListed(onDevice: "pc"))
+        XCTAssertFalse(plan.isListed(onDevice: "mac"))
     }
 
     /// Permission was revoked seconds before the reset: the alert never shows, so it must not count as shown.

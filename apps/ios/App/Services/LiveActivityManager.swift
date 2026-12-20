@@ -18,7 +18,7 @@ public final class LiveActivityManager {
 
     private static let lineagesKey = "tokenvane.live_activity_lineages_v1"
 
-    /// The account each activity follows, by watch key. An activity's attributes are fixed, and the device they
+    /// The account each activity follows, by activity id. An activity's attributes are fixed, and the device they
     /// name may sign out or switch accounts.
     private var lineages: [String: QuotaLineage] {
         didSet {
@@ -36,8 +36,7 @@ public final class LiveActivityManager {
         followedBy activity: Activity<CodingSessionAttributes>,
         in rows: [RemoteSubscriptionSnapshotDTO]
     ) -> RemoteSubscriptionSnapshotDTO? {
-        let key = Self.watchKey(activity.attributes)
-        return (lineages[key] ?? QuotaLineage(rowId: key)).successor(in: rows)
+        (lineages[activity.id] ?? QuotaLineage(rowId: Self.watchKey(activity.attributes))).successor(in: rows)
     }
 
     public static func computeStaleDate(resetsAtMs: Int64?, now: Date = Date()) -> Date {
@@ -90,8 +89,8 @@ public final class LiveActivityManager {
         )
         let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
         let content = ActivityContent(state: state, staleDate: staleDate)
-        _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
-        lineages[Self.watchKey(attributes)] = QuotaLineage(subscription)
+        let activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        lineages[activity.id] = QuotaLineage(subscription)
         return true
     }
 
@@ -111,11 +110,11 @@ public final class LiveActivityManager {
         }
 
         let now = Date()
-        let active = Set(Activity<CodingSessionAttributes>.activities.map { Self.watchKey($0.attributes) })
+        let active = Set(Activity<CodingSessionAttributes>.activities.map(\.id))
         lineages = lineages.filter { active.contains($0.key) }
         for activity in Activity<CodingSessionAttributes>.activities {
             guard let match = row(followedBy: activity, in: subscriptions) else { continue }
-            lineages[Self.watchKey(activity.attributes)] = QuotaLineage(match)
+            lineages[activity.id] = QuotaLineage(match)
             let normalizedResetMs = match.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
             let updatedState = CodingSessionAttributes.ContentState(
                 usedPercent: match.usedPercent,

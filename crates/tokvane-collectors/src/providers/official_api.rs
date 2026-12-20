@@ -700,25 +700,26 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
     // The same API key on two devices reads the same quota.
     let account_key = compute_account_key(provider_id, &[&api_key]);
 
-    storage.upsert_provider_balance(&snapshot)?;
+    // The Kimi usages response is the canonical window list: when the coding plan lapses it returns no
+    // windows, and the windows of the expired plan must not linger.
+    let is_complete = provider_id == provider_ids::KIMI_CODE && selected_endpoint == endpoints.kimi_coding_url;
+    let is_stored = storage.store_api_reading(
+        &snapshot,
+        account_key.as_deref(),
+        &rate_limits,
+        kimi_tier_hint.as_ref(),
+        is_complete,
+    )?;
+    if !is_stored {
+        return Ok(BalanceRefreshOutcome {
+            snapshot: storage.get_provider_balance(provider_id)?.unwrap_or(snapshot),
+            rate_limits_updated: 0,
+            endpoint: selected_endpoint,
+            from_cache: true,
+            cooldown_remaining_secs: 0,
+        });
+    }
     let rate_limits_updated = rate_limits.len();
-    if provider_id == provider_ids::KIMI_CODE && selected_endpoint == endpoints.kimi_coding_url {
-        // The usages response is the canonical window list: when the coding plan lapses it
-        // returns no windows, and the windows of the expired plan must not linger.
-        storage.replace_provider_source_rate_limits(
-            provider_ids::KIMI_CODE,
-            "official_api",
-            &[],
-        )?;
-        storage.store_api_rate_limits(provider_id, account_key.as_deref(), &rate_limits)?;
-    } else {
-        storage.store_api_rate_limits(provider_id, account_key.as_deref(), &rate_limits)?;
-    }
-    if let Some(mut hint) = kimi_tier_hint {
-        hint.account_key = account_key;
-        // Best effort by design (see doc comment): persisted only after epoch check succeeds.
-        let _ = storage.upsert_observed_rate_limits(&[hint]);
-    }
     let _ = storage.set_cli_auth_paused_reason(provider_id, None);
     let _ = storage.set_provider_sync_status(provider_id, Some(now_ms), None);
 
