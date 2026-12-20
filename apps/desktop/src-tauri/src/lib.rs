@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod commands;
+#[cfg(target_os = "macos")]
+mod refresh_rate;
 pub mod state;
 pub mod tray;
 
@@ -134,6 +136,10 @@ pub fn run() {
             if let Err(err) = setup_tray(app.handle()) {
                 log_startup_error("TokenVane tray setup failed", &err);
                 return Err(err.into());
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(main) = app.get_webview_window("main") {
+                refresh_rate::use_native_refresh_rate(&main);
             }
             let state = app.state::<AppState>();
             if let Ok(prefs) = state.storage.get_preferences() {

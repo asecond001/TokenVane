@@ -48,6 +48,8 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 uniffi = "0.28"
+objc2 = "0.6"
+objc2-foundation = "0.3"
 
 [profile.dev]
 debug = "line-tables-only"

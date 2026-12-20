@@ -10,6 +10,7 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { EChartsOption } from 'echarts';
+import { coalesceMouseMoves, withHoverDefaults } from '../lib/chartInteraction';
 
 // Register only the charts/components the workspace actually renders so Vite
 // can tree-shake the rest of ECharts out of the bundle.
@@ -62,6 +63,13 @@ export function EChartBox({
     const chart = echarts.init(el, undefined, { renderer: 'canvas' });
     chartRef.current = chart;
 
+    // Only WebKit (macOS) feeds ECharts raw mouse moves; WebView2 uses frame-aligned pointer events.
+    const stopCoalescing = echarts.env.pointerEventsSupported
+      ? null
+      : coalesceMouseMoves(el, () => {
+          if (!chart.isDisposed()) chart.getZr().flush();
+        });
+
     let rafId: number | null = null;
     const scheduleResize = () => {
       if (typeof requestAnimationFrame !== 'function') {
@@ -96,6 +104,7 @@ export function EChartBox({
     }
 
     return () => {
+      stopCoalescing?.();
       if (rafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
       }
@@ -116,9 +125,10 @@ export function EChartBox({
     if (!chart || chart.isDisposed()) return;
 
     const reducedMotion = prefersReducedMotion();
+    const hoverOption = withHoverDefaults(option);
     const nextOption: EChartsOption = reducedMotion
       ? {
-          ...option,
+          ...hoverOption,
           animation: false,
           animationDuration: 0,
           animationDurationUpdate: 0,
@@ -128,7 +138,7 @@ export function EChartBox({
           animationDurationUpdate: 260,
           animationEasing: 'cubicOut',
           animationEasingUpdate: 'cubicOut',
-          ...option,
+          ...hoverOption,
         };
 
     chart.setOption(nextOption, {
