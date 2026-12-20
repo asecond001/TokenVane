@@ -231,26 +231,25 @@ pub(super) fn load_remote_paid_plans(
         .filter(|p| p.enabled && p.is_user_configured && p.monthly_fee_micro_usd > 0)
         .filter_map(|p| group_of(local_device_id, &p.plan_id).copied())
         .collect();
+    // Several plans on one device are separate purchases, but another device on the same account reports
+    // the same purchases again: count the device that knows the most of them.
     let mut out: Vec<RemotePaidPlan> = Vec::new();
-    let mut listed: HashMap<usize, usize> = HashMap::new();
+    let mut shared: BTreeMap<usize, BTreeMap<String, Vec<RemotePaidPlan>>> = BTreeMap::new();
     for plan in plans {
-        let Some(&group) = group_of(&plan.device_id, &plan.plan_id) else {
-            out.push(plan);
-            continue;
-        };
-        if paid_locally.contains(&group) {
-            continue;
+        match group_of(&plan.device_id, &plan.plan_id) {
+            None => out.push(plan),
+            Some(group) if paid_locally.contains(group) => {}
+            Some(&group) => shared
+                .entry(group)
+                .or_default()
+                .entry(plan.device_id.clone())
+                .or_default()
+                .push(plan),
         }
-        match listed.get(&group) {
-            Some(&idx) if out[idx].monthly_fee_micro_usd < plan.monthly_fee_micro_usd => {
-                out[idx] = plan;
-            }
-            Some(_) => {}
-            None => {
-                listed.insert(group, out.len());
-                out.push(plan);
-            }
-        }
+    }
+    let total = |plans: &[RemotePaidPlan]| plans.iter().map(|p| p.monthly_fee_micro_usd).sum::<i64>();
+    for devices in shared.into_values() {
+        out.extend(devices.into_values().max_by_key(|p| total(p)).unwrap_or_default());
     }
     Ok(out)
 }
@@ -265,7 +264,6 @@ fn build_subscription_allocations(
     let providers: BTreeSet<&str> = rows.iter().map(|r| r.provider_id.as_str()).collect();
     let mut out = Vec::new();
     for provider_id in providers {
-        let mut covered_plan_ids = HashSet::new();
         let mut plan_names = Vec::new();
         let mut monthly_fee_micro_usd: i64 = 0;
 
@@ -275,7 +273,6 @@ fn build_subscription_allocations(
                 && p.monthly_fee_micro_usd > 0
                 && p.provider_id.eq_ignore_ascii_case(provider_id)
         }) {
-            covered_plan_ids.insert(p.plan_id.to_ascii_lowercase());
             plan_names.push(p.plan_name.clone());
             monthly_fee_micro_usd = monthly_fee_micro_usd.saturating_add(p.monthly_fee_micro_usd);
         }
@@ -283,7 +280,6 @@ fn build_subscription_allocations(
         for rp in remote_plans.iter().filter(|rp| {
             rp.monthly_fee_micro_usd > 0
                 && rp.provider_id.eq_ignore_ascii_case(provider_id)
-                && !covered_plan_ids.contains(&rp.plan_id.to_ascii_lowercase())
         }) {
             plan_names.push(rp.plan_name.clone());
             monthly_fee_micro_usd = monthly_fee_micro_usd.saturating_add(rp.monthly_fee_micro_usd);

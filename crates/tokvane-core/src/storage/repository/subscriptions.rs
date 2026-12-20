@@ -556,37 +556,14 @@ impl Storage {
             let mut rate_limit_providers: BTreeSet<String> = BTreeSet::new();
             for obs in rate_limits {
                 rate_limit_providers.insert(obs.provider_id.clone());
-                tx.execute(
-                    r#"
-                    INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                    ON CONFLICT(provider_id, window_name) DO UPDATE SET
-                        used_percent = excluded.used_percent,
-                        window_minutes = excluded.window_minutes,
-                        resets_at_ms = excluded.resets_at_ms,
-                        observed_at_ms = excluded.observed_at_ms,
-                        source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
-                        account_key = excluded.account_key
-                    WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
-                    "#,
-                    params![
-                        obs.provider_id,
-                        obs.window_name,
-                        obs.used_percent,
-                        obs.window_minutes,
-                        obs.resets_at_ms,
-                        obs.observed_at_ms,
-                        obs.source,
-                        obs.plan_hint,
-                        obs.account_key,
-                    ],
-                )?;
+                upsert_rate_limit_conn(&tx, obs)?;
             }
 
-            for pid in rate_limit_providers {
-                sync_auto_subscription_for_provider_conn(&tx, &pid, now_ms)?;
+            for pid in &rate_limit_providers {
+                sync_auto_subscription_for_provider_conn(&tx, pid, now_ms)?;
+            }
+            if rate_limit_providers.iter().any(|p| is_matched_by_cycle(p)) {
+                refresh_inferred_account_links(&tx, now_ms)?;
             }
             tx.commit()?;
             Ok(())
@@ -615,39 +592,63 @@ impl Storage {
                 params![trimmed_provider, trimmed_source],
             )?;
             for obs in rate_limits {
-                tx.execute(
-                    r#"
-                    INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                    ON CONFLICT(provider_id, window_name) DO UPDATE SET
-                        used_percent = excluded.used_percent,
-                        window_minutes = excluded.window_minutes,
-                        resets_at_ms = excluded.resets_at_ms,
-                        observed_at_ms = excluded.observed_at_ms,
-                        source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
-                        account_key = excluded.account_key
-                    WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
-                    "#,
-                    params![
-                        trimmed_provider,
-                        obs.window_name,
-                        obs.used_percent,
-                        obs.window_minutes,
-                        obs.resets_at_ms,
-                        obs.observed_at_ms,
-                        obs.source.as_deref().unwrap_or(trimmed_source),
-                        obs.plan_hint,
-                        obs.account_key,
-                    ],
-                )?;
+                let mut obs = obs.clone();
+                obs.provider_id = trimmed_provider.to_string();
+                obs.source.get_or_insert_with(|| trimmed_source.to_string());
+                upsert_rate_limit_conn(&tx, &obs)?;
             }
             sync_auto_subscription_for_provider_conn(&tx, trimmed_provider, now_ms)?;
+            if is_matched_by_cycle(trimmed_provider) {
+                refresh_inferred_account_links(&tx, now_ms)?;
+            }
             tx.commit()?;
             Ok(())
         })
     }
+}
+
+/// Store one observed window unless a newer reading of it is already there.
+pub(super) fn upsert_rate_limit_conn(
+    conn: &Connection,
+    obs: &ObservedRateLimitWindow,
+) -> CoreResult<()> {
+    // After signing in to another account, windows only the old account has would otherwise linger and
+    // pass for windows of the new one.
+    conn.prepare_cached(
+        r#"
+        DELETE FROM observed_rate_limits
+        WHERE provider_id = ?1 AND source IS ?2 AND account_key IS NOT ?3 AND observed_at_ms <= ?4
+        "#,
+    )?
+    .execute(params![obs.provider_id, obs.source, obs.account_key, obs.observed_at_ms])?;
+    conn.prepare_cached(
+        r#"
+        INSERT INTO observed_rate_limits
+            (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT(provider_id, window_name) DO UPDATE SET
+            used_percent = excluded.used_percent,
+            window_minutes = excluded.window_minutes,
+            resets_at_ms = excluded.resets_at_ms,
+            observed_at_ms = excluded.observed_at_ms,
+            source = COALESCE(excluded.source, observed_rate_limits.source),
+            plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
+            account_key = excluded.account_key
+        WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
+        "#,
+    )?
+    .execute(params![
+        obs.provider_id,
+        obs.window_name,
+        obs.used_percent,
+        obs.window_minutes,
+        obs.resets_at_ms,
+        obs.observed_at_ms,
+        obs.source,
+        obs.plan_hint,
+        obs.account_key,
+    ])?;
+    Ok(())
 }
 
 pub(crate) fn load_subscription_plans(conn: &Connection) -> CoreResult<Vec<SubscriptionPlan>> {

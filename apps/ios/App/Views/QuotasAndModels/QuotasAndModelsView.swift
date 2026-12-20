@@ -82,7 +82,7 @@ public struct QuotasAndModelsView: View {
                             }
                             .buttonStyle(.plain)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                let isPinned = sub.isPinned(in: store.pinnedWatchKeys)
+                                let isPinned = store.isLiveActivityPinned(sub)
                                 Button {
                                     Task { await store.toggleLiveActivityWatch(for: sub) }
                                 } label: {
@@ -328,7 +328,7 @@ public struct QuotasAndModelsView: View {
     }
 
     private func subscriptionWindowRow(_ sub: RemoteSubscriptionSnapshotDTO) -> some View {
-        let isPinned = sub.isPinned(in: store.pinnedWatchKeys)
+        let isPinned = store.isLiveActivityPinned(sub)
         let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent)
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -861,7 +861,7 @@ private struct QuotaWindowDetailSheet: View {
     let subscription: RemoteSubscriptionSnapshotDTO
 
     var body: some View {
-        let isPinned = subscription.isPinned(in: store.pinnedWatchKeys)
+        let isPinned = store.isLiveActivityPinned(subscription)
         let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: subscription.usedPercent)
 
         NavigationStack {

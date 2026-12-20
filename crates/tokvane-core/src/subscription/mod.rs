@@ -961,10 +961,12 @@ pub fn evaluate_window(
     };
     let mut source = "local_estimation".to_string();
     let mut observed_at_ms = None;
+    let mut account_key = None;
 
     if let Some(obs) = match_observed_snapshot(provider_id, rule, observed_snapshots, now_ms) {
         used_percent = obs.used_percent.max(0.0);
         observed_at_ms = Some(obs.observed_at_ms);
+        account_key = obs.account_key.clone();
         source = match obs.source.as_deref() {
             Some("official_api") => "official_api".to_string(),
             Some("official_cli") => "official_cli".to_string(),
@@ -1021,6 +1023,7 @@ pub fn evaluate_window(
         source,
         alert_level,
         observed_at_ms,
+        account_key,
     }
 }
 

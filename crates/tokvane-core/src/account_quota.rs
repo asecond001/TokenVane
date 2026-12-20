@@ -94,15 +94,21 @@ impl AccountQuotaGroup {
     }
 }
 
-/// `(provider, smaller device id, larger device id)`.
-type LinkKey = (String, String, String);
+/// `(device_id, plan_id)` of a plan as one device reports it.
+type PlanRef = (String, String);
+
+/// `(provider, smaller plan ref, larger plan ref)`. Links name the plan, not just the device: what one
+/// plan's cycle proves says nothing about a second plan on the same device.
+type LinkKey = (String, PlanRef, PlanRef);
 
 fn link_key(a: &QuotaNode, b: &QuotaNode) -> LinkKey {
+    let plan_ref = |n: &QuotaNode| (n.device_id.clone(), n.plan_id.clone());
+    let (x, y) = (plan_ref(a), plan_ref(b));
     let provider = a.provider_id.to_ascii_lowercase();
-    if a.device_id <= b.device_id {
-        (provider, a.device_id.clone(), b.device_id.clone())
+    if x <= y {
+        (provider, x, y)
     } else {
-        (provider, b.device_id.clone(), a.device_id.clone())
+        (provider, y, x)
     }
 }
 
@@ -118,7 +124,7 @@ enum CycleEvidence {
     None,
 }
 
-/// Compare the running long cycles of two devices that know no account identity.
+/// Compare the running long cycles of two plans whose readings name no account.
 fn compare_cycles(a: &QuotaNode, b: &QuotaNode, now_ms: i64) -> CycleEvidence {
     // An unused window reports "now + 7 days", which says nothing about the account.
     let running = |node: &QuotaNode| -> Vec<(String, i64)> {
@@ -135,20 +141,25 @@ fn compare_cycles(a: &QuotaNode, b: &QuotaNode, now_ms: i64) -> CycleEvidence {
     let mut evidence = CycleEvidence::None;
     for (window_id, reset_a) in &left {
         for (_, reset_b) in right.iter().filter(|(id, _)| id == window_id) {
+            // One window that disagrees outweighs any number that happen to line up.
             if (reset_a - reset_b).abs() > RESET_TOLERANCE_MS {
-                if evidence == CycleEvidence::None {
-                    evidence = CycleEvidence::Different;
-                }
-                continue;
+                return CycleEvidence::Different;
             }
             // A cycle ending on the hour may follow the calendar, which every account shares.
             let past_hour = reset_a.rem_euclid(HOUR_MS);
             if past_hour > RESET_TOLERANCE_MS && past_hour < HOUR_MS - RESET_TOLERANCE_MS {
-                return CycleEvidence::Same;
+                evidence = CycleEvidence::Same;
             }
         }
     }
     evidence
+}
+
+/// Providers whose readings name no account, so devices are matched by their cycles.
+pub(crate) fn is_matched_by_cycle(provider_id: &str) -> bool {
+    [provider_ids::CODEX, provider_ids::ANTIGRAVITY]
+        .iter()
+        .any(|p| provider_id.eq_ignore_ascii_case(p))
 }
 
 /// Whether two plans may only be matched by evidence, because neither reading names its account.
@@ -157,48 +168,75 @@ fn needs_evidence(a: &QuotaNode, b: &QuotaNode) -> bool {
         && a.account_key.is_none()
         && b.account_key.is_none()
         && a.provider_id.eq_ignore_ascii_case(&b.provider_id)
-        && [provider_ids::CODEX, provider_ids::ANTIGRAVITY]
-            .iter()
-            .any(|p| a.provider_id.eq_ignore_ascii_case(p))
+        && is_matched_by_cycle(&a.provider_id)
 }
 
+/// Whether two plans may end up in one group through plans they are both matched with.
 fn may_share_account(a: &QuotaNode, b: &QuotaNode, now_ms: i64) -> bool {
-    match (&a.account_key, &b.account_key) {
-        (Some(x), Some(y)) => x == y,
-        _ => !needs_evidence(a, b) || compare_cycles(a, b, now_ms) != CycleEvidence::Different,
+    if a.account_key.is_some() || b.account_key.is_some() {
+        return a.account_key == b.account_key;
+    }
+    match compare_cycles(a, b, now_ms) {
+        CycleEvidence::Same => true,
+        CycleEvidence::Different => false,
+        // Two plans on one device are usually there because they are two accounts.
+        CycleEvidence::None => a.device_id != b.device_id,
     }
 }
 
-/// Order two readings of the same window from stale to fresh.
-fn compare_freshness(
-    a: &RemoteSubscriptionSnapshot,
-    b: &RemoteSubscriptionSnapshot,
-    now_ms: i64,
-) -> Ordering {
-    let by_usage = || {
-        a.used_percent
-            .partial_cmp(&b.used_percent)
-            .unwrap_or(Ordering::Equal)
-    };
-    if let (Some(x), Some(y)) = (a.observed_at_ms, b.observed_at_ms) {
-        return x.cmp(&y).then_with(by_usage);
+/// When a reading stops describing the current cycle.
+fn expires_at(row: &RemoteSubscriptionSnapshot) -> Option<i64> {
+    row.resets_at_ms.or_else(|| {
+        let observed = row.observed_at_ms?;
+        Some(observed.saturating_add(window_hours(&row.window_id) * HOUR_MS))
+    })
+}
+
+fn is_expired(row: &RemoteSubscriptionSnapshot, now_ms: i64) -> bool {
+    expires_at(row).is_some_and(|ts| ts <= now_ms)
+}
+
+type Reading<'a> = (&'a QuotaNode, &'a RemoteSubscriptionSnapshot);
+
+/// The freshest of several readings of one window.
+fn freshest<'a>(readings: &[Reading<'a>], now_ms: i64) -> Option<Reading<'a>> {
+    // However recent, a reading of a finished cycle must not hide the running one.
+    let running: Vec<Reading> = readings
+        .iter()
+        .copied()
+        .filter(|(_, r)| !is_expired(r, now_ms))
+        .collect();
+    let pool = if running.is_empty() { readings } else { &running };
+    let (timed, untimed): (Vec<Reading>, Vec<Reading>) =
+        pool.iter().copied().partition(|(_, r)| r.observed_at_ms.is_some());
+    let newest = timed.into_iter().max_by(|(_, a), (_, b)| {
+        a.observed_at_ms
+            .cmp(&b.observed_at_ms)
+            .then_with(|| a.used_percent.total_cmp(&b.used_percent))
+    });
+    match (newest, furthest_along(&untimed)) {
+        (Some(a), Some(b)) => furthest_along(&[a, b]),
+        (a, b) => a.or(b),
     }
-    // Without both observation times, use what a quota can do: cycles move forward, and usage only
-    // grows within a cycle. The sync time would not help; it moves even when the reading is old.
-    let cycle_rank = |r: &RemoteSubscriptionSnapshot| match r.resets_at_ms {
-        Some(ts) if ts > now_ms => 2,
-        None => 1,
-        Some(_) => 0,
-    };
-    let by_cycle_end = match (a.resets_at_ms, b.resets_at_ms) {
-        (Some(x), Some(y)) if (x - y).abs() > RESET_TOLERANCE_MS => x.cmp(&y),
-        _ => Ordering::Equal,
-    };
-    cycle_rank(a)
-        .cmp(&cycle_rank(b))
-        .then(by_cycle_end)
-        .then_with(by_usage)
-        .then(a.updated_at_ms.cmp(&b.updated_at_ms))
+}
+
+/// Without observation times, use what a quota can do: cycles move forward, and usage only grows within
+/// a cycle. The sync time would not help; it moves even when the reading is old.
+fn furthest_along<'a>(readings: &[Reading<'a>]) -> Option<Reading<'a>> {
+    let last_end = readings.iter().filter_map(|(_, r)| r.resets_at_ms).max();
+    readings
+        .iter()
+        .copied()
+        .filter(|(_, r)| {
+            last_end.is_none_or(|end| {
+                r.resets_at_ms.is_some_and(|ts| ts >= end.saturating_sub(RESET_TOLERANCE_MS))
+            })
+        })
+        .max_by(|(_, a), (_, b)| {
+            a.used_percent
+                .total_cmp(&b.used_percent)
+                .then(a.updated_at_ms.cmp(&b.updated_at_ms))
+        })
 }
 
 fn row_id(device_id: &str, plan_id: &str, window_id: &str) -> String {
@@ -284,8 +322,7 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
         .max_by_key(|n| n.monthly_fee_micro_usd)
         .unwrap_or(anchor);
 
-    let mut by_window: BTreeMap<String, Vec<(&QuotaNode, &RemoteSubscriptionSnapshot)>> =
-        BTreeMap::new();
+    let mut by_window: BTreeMap<String, Vec<Reading>> = BTreeMap::new();
     for node in &nodes {
         for row in &node.rows {
             by_window
@@ -298,18 +335,18 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
     let rows = by_window
         .into_values()
         .filter_map(|readings| {
-            let (reporter, best) = readings
-                .iter()
-                .copied()
-                .max_by(|(_, a), (_, b)| compare_freshness(a, b, now_ms))?;
+            let (reporter, best) = freshest(&readings, now_ms)?;
             // Only a device that has been away still reports this window; the others no longer do.
-            let long_gone = best.resets_at_ms.is_some_and(|ts| ts > 0 && ts + DAY_MS < now_ms);
+            let long_gone = expires_at(best).is_some_and(|ts| ts + DAY_MS < now_ms);
             if nodes.len() > 1 && long_gone {
                 return None;
             }
             let window_id = readings[0].1.window_id.clone();
-            let mut member_ids =
-                BTreeSet::from([row_id(&anchor.device_id, &anchor.plan_id, &window_id)]);
+            // Every member counts, even one that does not report this window right now.
+            let mut member_ids: BTreeSet<String> = nodes
+                .iter()
+                .map(|n| row_id(&n.device_id, &n.plan_id, &window_id))
+                .collect();
             member_ids.extend(
                 readings
                     .iter()
@@ -362,14 +399,25 @@ fn remote_nodes(conn: &Connection) -> CoreResult<Vec<QuotaNode>> {
                 account_key: None,
                 rows: Vec::new(),
             });
-        node.account_key = node.account_key.take().or_else(|| row.account_key.clone());
         node.rows.push(row);
     }
-    Ok(nodes.into_values().collect())
+    Ok(nodes
+        .into_values()
+        .map(|mut node| {
+            node.account_key = common_account_key(node.rows.iter().map(|r| r.account_key.as_ref()));
+            node
+        })
+        .collect())
+}
+
+/// The account all readings agree on. Readings of two accounts under one plan prove neither.
+fn common_account_key<'a>(mut keys: impl Iterator<Item = Option<&'a String>>) -> Option<String> {
+    let first = keys.next()??;
+    keys.all(|k| k == Some(first)).then(|| first.clone())
 }
 
 /// Account of the provider's latest reading on this device.
-pub(crate) fn latest_account_key(
+fn latest_account_key(
     observed: &[ObservedRateLimitWindow],
     provider_id: &str,
 ) -> Option<String> {
@@ -384,18 +432,22 @@ pub(crate) fn latest_account_key(
         .and_then(|o| o.account_key.clone())
 }
 
-/// Enabled plans of this device. `statuses` must hold its own readings, not merged ones.
+/// Plans of this device. `statuses` must hold its own readings, not merged ones.
 fn local_nodes(conn: &Connection, statuses: &[SubscriptionPlanStatus]) -> CoreResult<Vec<QuotaNode>> {
     let device = query_local_device(conn)?;
     let device_display_name = load_preferences(conn)?.device_display_name;
     let observed = load_observed_rate_limits(conn)?;
     Ok(statuses
         .iter()
-        .filter(|s| s.plan.enabled && s.plan.is_user_configured)
+        .filter(|s| s.plan.is_user_configured)
         .map(|status| {
             let plan = &status.plan;
-            // The account is still known once all of its windows have run out.
-            let account_key = latest_account_key(&observed, &plan.provider_id);
+            let account_key = if status.windows.is_empty() {
+                // The account is still known once all of its windows have run out.
+                latest_account_key(&observed, &plan.provider_id)
+            } else {
+                common_account_key(status.windows.iter().map(|w| w.account_key.as_ref()))
+            };
             let rows = status
                 .windows
                 .iter()
@@ -412,7 +464,7 @@ fn local_nodes(conn: &Connection, statuses: &[SubscriptionPlanStatus]) -> CoreRe
                     source: w.source.clone(),
                     monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
                     updated_at_ms: w.observed_at_ms.unwrap_or(0),
-                    account_key: account_key.clone(),
+                    account_key: w.account_key.clone(),
                     observed_at_ms: w.observed_at_ms,
                 })
                 .collect();
@@ -434,38 +486,53 @@ fn own_plan_statuses(conn: &Connection, now_ms: i64) -> CoreResult<Vec<Subscript
     let observed = load_observed_rate_limits(conn)?;
     Ok(load_subscription_plans(conn)?
         .iter()
-        .filter(|p| p.enabled && p.is_user_configured)
         .map(|p| evaluate_subscription_plan(p, &[], &observed, now_ms))
         .collect())
 }
 
 fn load_links(conn: &Connection) -> CoreResult<HashSet<LinkKey>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT provider_id, device_a, device_b FROM inferred_account_links")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT provider_id, device_a, plan_a, device_b, plan_b FROM inferred_account_links",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get(0)?, (r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
+    })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Remember which devices were seen in the same cycle. Right after a reset only one of them has
-/// reported the new cycle; without the memory the account would fall apart until the other follows.
+/// Remember which plans were seen in the same cycle. Right after a reset only one device has reported
+/// the new cycle; without the memory the account would fall apart until the other follows.
+///
+/// Must run whenever readings change, here or on another device: a contradiction may only be visible
+/// until the older of the two cycles ends.
 pub(crate) fn refresh_inferred_account_links(conn: &Connection, now_ms: i64) -> CoreResult<()> {
     let mut nodes = remote_nodes(conn)?;
+    // Paused plans count too: their account can change while they are paused.
     nodes.extend(local_nodes(conn, &own_plan_statuses(conn, now_ms)?)?);
+    let known = load_links(conn)?;
+    let mut links = HashSet::new();
     for (i, a) in nodes.iter().enumerate() {
         for b in nodes[i + 1..].iter().filter(|b| needs_evidence(a, b)) {
-            let (provider, device_a, device_b) = link_key(a, b);
+            let key = link_key(a, b);
             match compare_cycles(a, b, now_ms) {
-                CycleEvidence::Same => conn.execute(
-                    "INSERT OR IGNORE INTO inferred_account_links (provider_id, device_a, device_b, linked_at_ms) VALUES (?1, ?2, ?3, ?4)",
-                    params![provider, device_a, device_b, now_ms],
-                )?,
-                CycleEvidence::Different => conn.execute(
-                    "DELETE FROM inferred_account_links WHERE provider_id = ?1 AND device_a = ?2 AND device_b = ?3",
-                    params![provider, device_a, device_b],
-                )?,
-                CycleEvidence::None => 0,
+                CycleEvidence::Same => links.insert(key),
+                CycleEvidence::None if known.contains(&key) => links.insert(key),
+                _ => false,
             };
         }
+    }
+    // Also drops links of plans that are gone; they would have to prove themselves again.
+    for (provider, a, b) in known.difference(&links) {
+        conn.execute(
+            "DELETE FROM inferred_account_links WHERE provider_id = ?1 AND device_a = ?2 AND plan_a = ?3 AND device_b = ?4 AND plan_b = ?5",
+            params![provider, a.0, a.1, b.0, b.1],
+        )?;
+    }
+    for (provider, a, b) in links.difference(&known) {
+        conn.execute(
+            "INSERT INTO inferred_account_links (provider_id, device_a, plan_a, device_b, plan_b, linked_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![provider, a.0, a.1, b.0, b.1, now_ms],
+        )?;
     }
     Ok(())
 }
@@ -485,7 +552,9 @@ pub(crate) fn load_all_account_groups(
 ) -> CoreResult<Vec<AccountQuotaGroup>> {
     let mut nodes = remote_nodes(conn)?;
     if !nodes.is_empty() {
-        nodes.extend(local_nodes(conn, &own_plan_statuses(conn, now_ms)?)?);
+        let mut own = own_plan_statuses(conn, now_ms)?;
+        own.retain(|s| s.plan.enabled);
+        nodes.extend(local_nodes(conn, &own)?);
     }
     Ok(group_nodes(nodes, &load_links(conn)?, now_ms))
 }
@@ -517,17 +586,26 @@ pub(crate) fn account_group_index(
         .collect())
 }
 
+/// Length of a window, read off its id ("5h", "gemini-weekly", "30d").
 fn window_hours(window_id: &str) -> i64 {
     let id = window_id.to_ascii_lowercase();
-    if id.contains("month") || id.contains("30d") {
+    let spelled_out = id.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|token| {
+        let (number, unit) = if let Some(n) = token.strip_suffix('h') {
+            (n, 1)
+        } else {
+            (token.strip_suffix('d')?, 24)
+        };
+        number.parse::<i64>().ok().filter(|n| (1..=10_000).contains(n)).map(|n| n * unit)
+    });
+    spelled_out.unwrap_or(if id.contains("month") {
         720
-    } else if is_long_window(&id) {
+    } else if id.contains("week") {
         168
-    } else if id.contains("24h") || id.contains("daily") {
+    } else if id.contains("daily") {
         24
     } else {
         5
-    }
+    })
 }
 
 /// Let this device's plans show a fresher reading another device took of the same account.
@@ -542,7 +620,9 @@ pub(crate) fn apply_shared_account_readings(
         return Ok(());
     }
     let local_id = query_local_device(conn)?.device_id;
-    nodes.extend(local_nodes(conn, statuses)?);
+    nodes.extend(local_nodes(conn, statuses)?.into_iter().filter(|n| {
+        statuses.iter().any(|s| s.plan.enabled && s.plan.plan_id == n.plan_id)
+    }));
     for group in group_nodes(nodes, &load_links(conn)?, now_ms) {
         let others: Vec<String> = group
             .devices
@@ -573,7 +653,7 @@ fn apply_reading(
     reading: &RemoteSubscriptionSnapshot,
     now_ms: i64,
 ) {
-    if !reading.used_percent.is_finite() || reading.resets_at_ms.is_some_and(|ts| ts <= now_ms) {
+    if !reading.used_percent.is_finite() || is_expired(reading, now_ms) {
         return;
     }
     let idx = match windows
@@ -601,6 +681,7 @@ fn apply_reading(
                 source: String::new(),
                 alert_level: String::new(),
                 observed_at_ms: None,
+                account_key: None,
             });
             windows.len() - 1
         }
@@ -625,6 +706,7 @@ fn apply_reading(
             .to_string();
     window.source = reading.source.clone();
     window.observed_at_ms = reading.observed_at_ms;
+    window.account_key = reading.account_key.clone();
 }
 
 #[cfg(test)]
@@ -901,6 +983,223 @@ mod tests {
         // "max" on this device is the $100 tier of account a.
         observe(&db, "claude_code", 1.0, reset, t, Some("v1:a"));
         assert_eq!(fee(&db, None), 200_000_000);
+    }
+
+    #[test]
+    fn one_disagreeing_window_outweighs_a_matching_one() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        let windows = |gemini: i64| {
+            vec![
+                snap("antigravity", "3p-weekly", 20.0, Some(reset)),
+                snap("antigravity", "gemini-weekly", 30.0, Some(gemini)),
+            ]
+        };
+        push(&db, "a", windows(reset), t);
+        push(&db, "b", windows(reset), t);
+        assert_eq!(merged(&db, t).len(), 2);
+        // One pool still lines up, the other does not: the link has to go as well.
+        push(&db, "b", windows(reset + DAY_MS), t);
+        assert_eq!(merged(&db, t).len(), 4);
+        assert_eq!(merged(&db, reset + MIN).len(), 4, "not revived once one cycle is over");
+    }
+
+    #[test]
+    fn switching_accounts_here_ends_a_remembered_match_for_good() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 1);
+        observe(&db, "codex", 40.0, reset, t - MIN, None);
+        push(&db, "pc", vec![snap("codex", "7d", 50.0, Some(reset))], t);
+        let shared = |at: i64| db.query_subscriptions(at).expect("plans")[0].shared_devices.clone();
+        assert_eq!(shared(t), ["PC"]);
+        // The PC is offline from here on.
+        observe(&db, "codex", 5.0, cycle_end(t, 5), t + MIN, None);
+        assert!(shared(t + MIN).is_empty());
+        assert!(shared(reset + HOUR_MS).is_empty());
+    }
+
+    #[test]
+    fn switching_accounts_while_paused_is_noticed_too() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 1);
+        observe(&db, "codex", 40.0, reset, t - MIN, None);
+        push(&db, "pc", vec![snap("codex", "7d", 50.0, Some(reset))], t);
+        db.set_subscription_plan_enabled("auto_codex", false).expect("pause");
+        observe(&db, "codex", 5.0, cycle_end(t, 5), t + MIN, None);
+        db.set_subscription_plan_enabled("auto_codex", true).expect("resume");
+        let plans = db.query_subscriptions(reset + HOUR_MS).expect("plans");
+        assert!(plans[0].shared_devices.is_empty());
+    }
+
+    #[test]
+    fn a_second_plan_on_the_device_needs_its_own_evidence() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        let week = snap("codex", "7d", 20.0, Some(reset));
+        push(&db, "a", vec![week.clone()], t);
+        push(&db, "b", vec![week.clone()], t);
+        let mut other = snap("codex", "5h", 80.0, Some(t + HOUR_MS));
+        other.plan_id = "other".to_string();
+        push(&db, "a", vec![week, other], t);
+        let rows = merged(&db, t);
+        assert_eq!(rows.len(), 2);
+        let other = rows.iter().find(|r| r.snapshot.plan_id == "other").expect("other");
+        assert_eq!((other.devices.len(), other.member_ids.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_finished_cycle_never_hides_the_running_one() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        push(&db, "a", vec![keyed(snap("claude_code", "5h", 99.0, Some(t - 5_000)), "v1:a", t - 10_000)], t);
+        // Slow clock: the reading looks older than it is.
+        push(&db, "b", vec![keyed(snap("claude_code", "5h", 2.0, Some(t + 5 * HOUR_MS)), "v1:a", t - MIN)], t);
+        let rows = merged(&db, t);
+        assert_eq!((rows.len(), rows[0].snapshot.used_percent), (1, 2.0));
+    }
+
+    #[test]
+    fn a_reading_without_reset_time_expires_with_its_window() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        observe(&db, "claude_code", 40.0, reset, t, Some("v1:a"));
+        push(&db, "pc", vec![
+            keyed(snap("claude_code", "5h", 96.0, None), "v1:a", t - 5 * DAY_MS),
+            keyed(snap("claude_code", "24h", 30.0, None), "v1:a", t - 5 * HOUR_MS),
+        ], t);
+        let plan = db.query_subscriptions(t).expect("plans").remove(0);
+        let ids: Vec<_> = plan.windows.iter().map(|w| w.window_id.as_str()).collect();
+        assert_eq!(ids, ["7d", "24h"]);
+        assert!(plan.windows.iter().all(|w| w.alert_level == "normal"));
+    }
+
+    #[test]
+    fn the_chosen_reading_does_not_depend_on_device_ids() {
+        let t = now();
+        let reset = cycle_end(t, 3);
+        let readings = [(80.0, Some(t - 2 * MIN)), (10.0, Some(t - MIN)), (50.0, None)];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let db = Storage::open_in_memory().expect("db");
+            for (device, idx) in ["a", "b", "c"].iter().zip(order) {
+                let (used, observed) = readings[idx];
+                let mut s = snap("codex", "7d", used, Some(reset));
+                s.observed_at_ms = observed;
+                push(&db, device, vec![s], t);
+            }
+            let rows = merged(&db, t);
+            assert_eq!((rows.len(), rows[0].snapshot.used_percent), (1, 50.0), "{order:?}");
+        }
+    }
+
+    #[test]
+    fn every_member_is_listed_even_without_the_window() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        push(&db, "a", vec![
+            keyed(snap("claude_code", "7d", 20.0, Some(reset)), "v1:a", t),
+            keyed(snap("claude_code", "5h", 20.0, Some(t + HOUR_MS)), "v1:a", t),
+        ], t);
+        push(&db, "b", vec![keyed(snap("claude_code", "7d", 20.0, Some(reset)), "v1:a", t)], t);
+        let rows = merged(&db, t);
+        let session = rows.iter().find(|r| r.snapshot.window_id == "5h").expect("5h");
+        assert_eq!(session.member_ids, ["a::auto_claude_code::5h", "b::auto_claude_code::5h"]);
+    }
+
+    #[test]
+    fn windows_of_the_previous_api_key_are_dropped() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let window = |name: &str, key: &str, at: i64| ObservedRateLimitWindow {
+            provider_id: "minimax_code".to_string(),
+            window_name: name.to_string(),
+            used_percent: 30.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(t + HOUR_MS),
+            observed_at_ms: at,
+            source: Some("official_api".to_string()),
+            plan_hint: None,
+            account_key: Some(key.to_string()),
+        };
+        db.upsert_observed_rate_limits(&[window("5h · A", "v1:a", t - MIN), window("5h · C", "v1:a", t - MIN)])
+            .expect("a");
+        // The same key may leave a window out.
+        db.upsert_observed_rate_limits(&[window("5h · A", "v1:a", t)]).expect("a again");
+        let sent = |db: &Storage| {
+            db.build_sync_envelope_v1(0, t)
+                .expect("envelope")
+                .subscription_snapshots
+                .into_iter()
+                .map(|s| (s.window_id, s.account_key.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sent(&db).len(), 2);
+        db.upsert_observed_rate_limits(&[window("5h · B", "v1:b", t)]).expect("b");
+        assert_eq!(sent(&db), [("5h · B".to_string(), "v1:b".to_string())]);
+    }
+
+    #[test]
+    fn a_plan_with_readings_of_two_accounts_is_not_merged() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        push(&db, "a", vec![
+            keyed(snap("claude_code", "7d", 20.0, Some(reset)), "v1:a", t),
+            keyed(snap("claude_code", "5h", 20.0, Some(t + HOUR_MS)), "v1:b", t),
+        ], t);
+        push(&db, "b", vec![keyed(snap("claude_code", "7d", 20.0, Some(reset)), "v1:a", t)], t);
+        assert_eq!(merged(&db, t).len(), 3);
+    }
+
+    #[test]
+    fn model_costs_and_monthly_report_charge_the_same_fees() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let reset = cycle_end(t, 3);
+        let device = db.local_device().expect("device").device_id;
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO usage_hourly_rollups (device_id, provider_id, model_id, bucket_start_ms, request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd, total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms)
+                 VALUES (?1, 'claude_code', 'claude-opus-5-5', ?2, 1, 1000, 100, 0, 0, 0, 5000, 0, 0, 0, 0, ?3)",
+                params![device, t.div_euclid(HOUR_MS) * HOUR_MS, t],
+            )?;
+            Ok(())
+        })
+        .expect("usage");
+        let fees = |db: &Storage| {
+            let monthly = db
+                .query_monthly(&MonthlyQuery {
+                    year: 2026,
+                    month: 12,
+                    provider_id: None,
+                    device_id: None,
+                    tz_offset_minutes: 0,
+                    start_ms: None,
+                    end_ms: None,
+                })
+                .expect("monthly")
+                .subscription_monthly_fee_micro_usd;
+            let models = db
+                .query_models_pricing(&crate::analytics::AnalyticsFilter {
+                    start_ms: t - DAY_MS,
+                    end_ms: t + HOUR_MS,
+                    provider_id: None,
+                    device_id: None,
+                    tz_offset_minutes: 0,
+                    all_time: false,
+                })
+                .expect("models");
+            (monthly, models.subscription_allocations[0].monthly_fee_micro_usd)
+        };
+        observe(&db, "claude_code", 1.0, reset, t, Some("v1:a"));
+        push(&db, "mac", vec![keyed(snap("claude_code", "7d", 1.0, Some(reset)), "v1:a", t)], t);
+        assert_eq!(fees(&db), (100_000_000, 100_000_000));
+        // Another account under the same plan id is another subscription.
+        push(&db, "work", vec![keyed(snap("claude_code", "7d", 1.0, Some(reset)), "v1:b", t)], t);
+        assert_eq!(fees(&db), (200_000_000, 200_000_000));
+        // Two plans on one device are two purchases; a second device does not buy them again.
+        let mut extra = keyed(snap("claude_code", "5h", 1.0, Some(t + HOUR_MS)), "v1:b", t);
+        extra.plan_id = "extra".to_string();
+        extra.monthly_fee_micro_usd = 20_000_000;
+        let both = vec![keyed(snap("claude_code", "7d", 1.0, Some(reset)), "v1:b", t), extra];
+        push(&db, "work", both.clone(), t);
+        push(&db, "work2", both, t);
+        assert_eq!(fees(&db), (220_000_000, 220_000_000));
     }
 
     #[test]

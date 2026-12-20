@@ -1499,6 +1499,49 @@ fn v9_fixes_session_title_lock_antigravity_false_pro_and_payg_accounts() {
     );
 }
 
+/// Older migrations read quota rows with today's code, which expects the columns added in v22.
+#[test]
+fn account_merge_columns_are_added_from_every_older_version() {
+    let dir = tempdir().expect("tempdir");
+    for version in 4..=21i64 {
+        let db_path = dir.path().join(format!("v{version}.sqlite"));
+        let storage = Storage::open_file(&db_path).expect("seed");
+        storage
+            .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                window_name: "gemini-weekly".to_string(),
+                used_percent: 12.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: None,
+                observed_at_ms: chrono::Utc::now().timestamp_millis(),
+                source: Some("official_cli".to_string()),
+                plan_hint: None,
+                account_key: None,
+            }])
+            .expect("reading");
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "ALTER TABLE observed_rate_limits DROP COLUMN account_key;
+                     ALTER TABLE remote_subscription_snapshots DROP COLUMN account_key;
+                     ALTER TABLE remote_subscription_snapshots DROP COLUMN observed_at_ms;
+                     DROP TABLE inferred_account_links;",
+                )?;
+                conn.execute("DELETE FROM schema_migrations WHERE version > ?1", params![version])?;
+                Ok(())
+            })
+            .expect("downgrade");
+        drop(storage);
+        for pass in ["upgrade", "reopen"] {
+            let storage = Storage::open_file(&db_path)
+                .unwrap_or_else(|e| panic!("{pass} from v{version}: {e}"));
+            storage
+                .list_merged_remote_subscriptions(0)
+                .unwrap_or_else(|e| panic!("{pass} from v{version}: {e}"));
+        }
+    }
+}
+
 #[test]
 fn v10_migration_and_subscription_catalog_sync_work_end_to_end() {
     let dir = tempdir().expect("tempdir");

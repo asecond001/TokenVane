@@ -319,6 +319,9 @@ pub struct SubscriptionWindowStatus {
     /// When the provider was asked, `None` for `"local_estimation"`.
     #[serde(default)]
     pub observed_at_ms: Option<i64>,
+    /// Account the reading belongs to, if the source names it.
+    #[serde(skip)]
+    pub account_key: Option<String>,
 }
 
 /// User-configurable or auto-discovered subscription plan definition.

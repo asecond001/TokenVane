@@ -535,7 +535,6 @@ impl Storage {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let eval = evaluate_subscription_plan(plan, samples, &observed, now_ms);
-                let account_key = latest_account_key(&observed, &plan.provider_id);
                 for win in eval.windows {
                     subscription_snapshots.push(SyncSubscriptionSnapshot {
                         plan_id: plan.plan_id.clone(),
@@ -547,7 +546,7 @@ impl Storage {
                         resets_at_ms: win.resets_at_ms,
                         source: win.source,
                         monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
-                        account_key: account_key.clone(),
+                        account_key: win.account_key,
                         observed_at_ms: win.observed_at_ms,
                     });
                 }
@@ -610,7 +609,7 @@ impl Storage {
                     resets_at_ms: win.resets_at_ms,
                     source: win.source,
                     monthly_fee_micro_usd: 0,
-                    account_key: latest_account_key(&observed, &obs.provider_id),
+                    account_key: win.account_key,
                     observed_at_ms: win.observed_at_ms,
                 });
             }

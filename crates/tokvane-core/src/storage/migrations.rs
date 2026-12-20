@@ -728,6 +728,8 @@ fn migrate_v6_to_v7(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     )?;
 
     crate::storage::repository::rebuild_local_rollups_conn(&tx, now_ms)?;
+    // Introduced in v22, but the backfill below already reads it.
+    add_column_if_missing(&tx, "observed_rate_limits", "account_key", "TEXT")?;
     crate::storage::repository::sync_auto_subscription_for_provider_conn(
         &tx,
         provider_ids::ANTIGRAVITY,
@@ -810,6 +812,8 @@ fn migrate_v7_to_v8(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
         }
     }
 
+    // Introduced in v22, but the backfill below already reads it.
+    add_column_if_missing(&tx, "observed_rate_limits", "account_key", "TEXT")?;
     for pid in [provider_ids::ANTIGRAVITY, provider_ids::KIMI_CODE] {
         crate::storage::repository::sync_auto_subscription_for_provider_conn(&tx, pid, now_ms)?;
     }
@@ -1438,9 +1442,11 @@ fn migrate_v21_to_v22(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
         CREATE TABLE IF NOT EXISTS inferred_account_links (
             provider_id TEXT NOT NULL,
             device_a TEXT NOT NULL,
+            plan_a TEXT NOT NULL,
             device_b TEXT NOT NULL,
+            plan_b TEXT NOT NULL,
             linked_at_ms INTEGER NOT NULL,
-            PRIMARY KEY (provider_id, device_a, device_b)
+            PRIMARY KEY (provider_id, device_a, plan_a, device_b, plan_b)
         );
         "#,
     )?;

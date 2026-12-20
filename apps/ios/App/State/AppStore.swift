@@ -1281,6 +1281,15 @@ public final class AppStore {
         }
     }
 
+    /// Live Activities follow the account, also when the list shows the row of a single device.
+    private func accountRow(for sub: RemoteSubscriptionSnapshotDTO) -> RemoteSubscriptionSnapshotDTO {
+        bootstrap?.mergedSubscriptions.first { $0.covers(sub.id) } ?? sub
+    }
+
+    public func isLiveActivityPinned(_ sub: RemoteSubscriptionSnapshotDTO) -> Bool {
+        accountRow(for: sub).isPinned(in: pinnedWatchKeys)
+    }
+
     public func toggleLiveActivityWatch(for sub: RemoteSubscriptionSnapshotDTO) async {
         liveActivityFeedback = nil
         let todayCost = TokenVaneFormatters.formatCurrency(
@@ -1290,7 +1299,7 @@ public final class AppStore {
         )
         do {
             _ = try await LiveActivityManager.shared.toggleWatch(
-                subscription: sub,
+                subscription: accountRow(for: sub),
                 todayCostFormatted: todayCost,
                 latestTps: overview?.latestOutputTps
             )

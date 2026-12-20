@@ -1849,6 +1849,75 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(QuotaResetDetector.reconcilePlan(for: [sub], baselines: outcome.baselines, nowMs: now).keepPending, [sub.id])
     }
 
+    private func accountSub(_ device: String, members: [String], used: Double, resetsAt: Int64?, updatedAt: Int64) -> RemoteSubscriptionSnapshotDTO {
+        RemoteSubscriptionSnapshotDTO(
+            deviceId: device, deviceDisplayName: device, planId: "claude", windowId: "5h",
+            providerId: "claude_code", planName: "Claude Max", windowLabel: "5h", usedPercent: used,
+            resetsAtMs: resetsAt, source: "official_cli", updatedAtMs: updatedAt,
+            memberIds: members.map { "\($0)::claude::5h" }
+        )
+    }
+
+    /// Seconds before the reset a device with a smaller id joins the account. Its row cannot be armed in time,
+    /// so the alert armed under the old row has to stay.
+    @MainActor
+    func testDeviceJoiningRightBeforeTheResetKeepsThePendingAlert() async {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 3_000
+        let alone = accountSub("b", members: ["b"], used: 80, resetsAt: reset, updatedAt: now - 60_000)
+        let before = [alone.id: QuotaBaseline(usedPercent: 80, resetsAtMs: reset, updatedAtMs: now - 60_000, scheduledResetAtMs: reset)]
+        let joined = accountSub("a", members: ["a", "b"], used: 80, resetsAt: reset, updatedAt: now)
+
+        let outcome = QuotaResetDetector.detectResets(previous: before, current: [joined], nowMs: now)
+        XCTAssertTrue(outcome.events.isEmpty)
+        XCTAssertEqual(Set(outcome.baselines.keys), [joined.id])
+        XCTAssertEqual(outcome.baselines[joined.id]?.pendingAlertSubscriptionId, alone.id)
+        let plan = QuotaResetDetector.reconcilePlan(for: [joined], baselines: outcome.baselines, nowMs: now)
+        XCTAssertEqual(plan.keepPending, [joined.id])
+        XCTAssertTrue(plan.toArm.isEmpty)
+
+        // The old alert fired, so the new cycle is not announced a second time.
+        let later = reset + 60_000
+        let next = accountSub("a", members: ["a", "b"], used: 1, resetsAt: reset + 5 * 3_600_000, updatedAt: later)
+        let after = QuotaResetDetector.detectResets(previous: outcome.baselines, current: [next], nowMs: later)
+        XCTAssertTrue(after.events.isEmpty)
+    }
+
+    /// With more time left the alert moves to the merged row; only that one is armed.
+    @MainActor
+    func testDeviceJoiningEarlyRearmsTheAlertUnderTheMergedRow() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([accountSub("b", members: ["b"], used: 80, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        let joined = accountSub("a", members: ["a", "b"], used: 80, resetsAt: reset, updatedAt: t0 + 1_000)
+        _ = await notifier.processSubscriptions([joined], nowMs: t0 + 1_000)
+        XCTAssertEqual(capture.plans.last?.map(\.subscriptionId), [joined.id])
+        let next = accountSub("a", members: ["a", "b"], used: 1, resetsAt: reset + 5 * 3_600_000, updatedAt: reset + 60_000)
+        _ = await notifier.processSubscriptions([next], nowMs: reset + 60_000)
+        XCTAssertTrue(capture.delivered.isEmpty)
+    }
+
+    /// The device joins in the very sync that shows the reset, and no alert was armed: announce it, once.
+    @MainActor
+    func testResetSeenWhileADeviceJoinsIsAnnouncedOnce() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset + 60_000
+        let old = QuotaBaseline(usedPercent: 80, resetsAtMs: reset, updatedAtMs: now - 600_000)
+        let joined = accountSub("a", members: ["a", "b"], used: 2, resetsAt: reset + 5 * 3_600_000, updatedAt: now)
+        let outcome = QuotaResetDetector.detectResets(previous: ["b::claude::5h": old], current: [joined], nowMs: now)
+        XCTAssertEqual(outcome.events.map(\.id), [joined.id])
+
+        // If "a" had already shown the new cycle by itself, there is nothing left to announce.
+        let seen = QuotaBaseline(usedPercent: 2, resetsAtMs: reset + 5 * 3_600_000, updatedAtMs: now - 1_000)
+        let quiet = QuotaResetDetector.detectResets(
+            previous: ["a::claude::5h": seen, "b::claude::5h": old], current: [joined], nowMs: now
+        )
+        XCTAssertTrue(quiet.events.isEmpty)
+    }
+
     /// Permission was revoked seconds before the reset: the alert never shows, so it must not count as shown.
     @MainActor
     func testAlertLostWithPermissionDoesNotSwallowTheReset() async {
