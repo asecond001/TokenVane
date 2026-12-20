@@ -477,6 +477,8 @@ mod tests {
                         resets_at_ms: Some(base_ms + 3_600_000),
                         source: "local_estimation".to_string(),
                         monthly_fee_micro_usd: 200_000_000,
+                        account_key: None,
+                        observed_at_ms: None,
                     }],
                     payg_snapshots: vec![tokvane_core::domain::SyncPaygSnapshot {
                         account_id: "auto_deepseek_harness".to_string(),

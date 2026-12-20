@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 pub mod worker_bundle;
 pub use worker_bundle::{build_cloudflare_worker_upload_bundle, CloudflareWorkerUploadBundle};
 
+use crate::account_quota::{
+    load_remote_account_groups, merged_rows, MergedSubscriptionSnapshot,
+};
 use crate::analytics::{
     date_key_from_ms, local_day_bounds_ms, local_offset, query_provider_shares,
     query_recent_rollup_live_speeds,
@@ -91,6 +94,9 @@ pub struct MobileBootstrapState {
     pub sync_config: SyncConfigState,
     pub synced_devices: Vec<SyncedDevicePulse>,
     pub remote_subscriptions: Vec<RemoteSubscriptionSnapshot>,
+    /// `remote_subscriptions` with devices on the same account merged.
+    #[serde(default)]
+    pub merged_subscriptions: Vec<MergedSubscriptionSnapshot>,
     #[serde(default)]
     pub remote_payg_accounts: Vec<RemotePaygSnapshot>,
 }
@@ -323,6 +329,7 @@ impl Storage {
         let preferences = self.get_preferences()?;
         let sync_config = self.get_sync_config_state()?;
         let remote_subscriptions = self.list_remote_subscription_snapshots()?;
+        let merged_subscriptions = self.list_merged_remote_subscriptions(now_ms)?;
         let remote_payg_accounts = self.list_remote_payg_snapshots()?;
         let (today_start_ms, _) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let today_aligned_start = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
@@ -398,6 +405,7 @@ impl Storage {
             sync_config,
             synced_devices,
             remote_subscriptions,
+            merged_subscriptions,
             remote_payg_accounts,
         })
     }
@@ -523,33 +531,23 @@ impl Storage {
                 })
                 .collect();
 
-            let mut quota_stmt = conn.prepare(
-                r#"
-                SELECT device_id, device_display_name, plan_id, provider_id,
-                       plan_name, window_id, window_label, used_percent, resets_at_ms, updated_at_ms
-                FROM remote_subscription_snapshots
-                ORDER BY used_percent DESC, updated_at_ms DESC, provider_id ASC
-                LIMIT 6
-                "#,
-            )?;
-            let mut primary_quotas = Vec::new();
-            let quota_rows = quota_stmt.query_map([], |row| {
-                Ok(WidgetQuotaWindowItem {
-                    device_id: row.get(0)?,
-                    device_display_name: row.get(1)?,
-                    plan_id: row.get(2)?,
-                    provider_id: row.get(3)?,
-                    plan_name: row.get(4)?,
-                    window_id: row.get(5)?,
-                    window_label: row.get(6)?,
-                    used_percent: row.get(7)?,
-                    resets_at_ms: row.get::<_, Option<i64>>(8)?.filter(|&ts| ts > 0),
-                    updated_at_ms: row.get(9)?,
+            let primary_quotas = merged_rows(load_remote_account_groups(conn, now_ms)?)
+                .into_iter()
+                .take(6)
+                .map(|row| row.snapshot)
+                .map(|row| WidgetQuotaWindowItem {
+                    device_id: row.device_id,
+                    device_display_name: row.device_display_name,
+                    plan_id: row.plan_id,
+                    provider_id: row.provider_id,
+                    plan_name: row.plan_name,
+                    window_id: row.window_id,
+                    window_label: row.window_label,
+                    used_percent: row.used_percent,
+                    resets_at_ms: row.resets_at_ms,
+                    updated_at_ms: row.updated_at_ms,
                 })
-            })?;
-            for row in quota_rows {
-                primary_quotas.push(row?);
-            }
+                .collect();
 
             let mut payg_stmt = conn.prepare(
                 r#"
@@ -748,6 +746,7 @@ impl Storage {
                 params![local_dev.device_id],
             )?;
             tx.execute("DELETE FROM remote_subscription_snapshots", [])?;
+            tx.execute("DELETE FROM inferred_account_links", [])?;
             tx.execute("DELETE FROM remote_payg_snapshots", [])?;
             tx.execute(
                 "DELETE FROM devices WHERE device_id != ?1",
@@ -828,6 +827,8 @@ mod tests {
                 resets_at_ms: Some(base_ms + 3 * HOUR_MS),
                 source: "local_estimation".to_string(),
                 monthly_fee_micro_usd: 100_000_000,
+                account_key: None,
+                observed_at_ms: None,
             }],
             payg_snapshots: vec![crate::domain::SyncPaygSnapshot {
                 account_id: "auto_deepseek_harness".to_string(),
@@ -1130,6 +1131,8 @@ mod tests {
                         resets_at_ms: Some(0),
                         source: "official_cli".to_string(),
                         monthly_fee_micro_usd: 0,
+                        account_key: None,
+                        observed_at_ms: None,
                     }],
                     payg_snapshots: vec![],
                     deleted_hourly_buckets: Vec::new(),

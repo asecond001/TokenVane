@@ -1849,6 +1849,75 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(QuotaResetDetector.reconcilePlan(for: [sub], baselines: outcome.baselines, nowMs: now).keepPending, [sub.id])
     }
 
+    private func accountSub(_ device: String, members: [String], used: Double, resetsAt: Int64?, updatedAt: Int64) -> RemoteSubscriptionSnapshotDTO {
+        RemoteSubscriptionSnapshotDTO(
+            deviceId: device, deviceDisplayName: device, planId: "claude", windowId: "5h",
+            providerId: "claude_code", planName: "Claude Max", windowLabel: "5h", usedPercent: used,
+            resetsAtMs: resetsAt, source: "official_cli", updatedAtMs: updatedAt,
+            memberIds: members.map { "\($0)::claude::5h" }
+        )
+    }
+
+    /// Seconds before the reset a device with a smaller id joins the account. Its row cannot be armed in time,
+    /// so the alert armed under the old row has to stay.
+    @MainActor
+    func testDeviceJoiningRightBeforeTheResetKeepsThePendingAlert() async {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset - 3_000
+        let alone = accountSub("b", members: ["b"], used: 80, resetsAt: reset, updatedAt: now - 60_000)
+        let before = [alone.id: QuotaBaseline(usedPercent: 80, resetsAtMs: reset, updatedAtMs: now - 60_000, scheduledResetAtMs: reset)]
+        let joined = accountSub("a", members: ["a", "b"], used: 80, resetsAt: reset, updatedAt: now)
+
+        let outcome = QuotaResetDetector.detectResets(previous: before, current: [joined], nowMs: now)
+        XCTAssertTrue(outcome.events.isEmpty)
+        XCTAssertEqual(Set(outcome.baselines.keys), [joined.id])
+        XCTAssertEqual(outcome.baselines[joined.id]?.pendingAlertSubscriptionId, alone.id)
+        let plan = QuotaResetDetector.reconcilePlan(for: [joined], baselines: outcome.baselines, nowMs: now)
+        XCTAssertEqual(plan.keepPending, [joined.id])
+        XCTAssertTrue(plan.toArm.isEmpty)
+
+        // The old alert fired, so the new cycle is not announced a second time.
+        let later = reset + 60_000
+        let next = accountSub("a", members: ["a", "b"], used: 1, resetsAt: reset + 5 * 3_600_000, updatedAt: later)
+        let after = QuotaResetDetector.detectResets(previous: outcome.baselines, current: [next], nowMs: later)
+        XCTAssertTrue(after.events.isEmpty)
+    }
+
+    /// With more time left the alert moves to the merged row; only that one is armed.
+    @MainActor
+    func testDeviceJoiningEarlyRearmsTheAlertUnderTheMergedRow() async {
+        let t0: Int64 = 1_763_265_600_000
+        let reset = t0 + 3_600_000
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+        _ = await notifier.processSubscriptions([accountSub("b", members: ["b"], used: 80, resetsAt: reset, updatedAt: t0)], nowMs: t0)
+        let joined = accountSub("a", members: ["a", "b"], used: 80, resetsAt: reset, updatedAt: t0 + 1_000)
+        _ = await notifier.processSubscriptions([joined], nowMs: t0 + 1_000)
+        XCTAssertEqual(capture.plans.last?.map(\.subscriptionId), [joined.id])
+        let next = accountSub("a", members: ["a", "b"], used: 1, resetsAt: reset + 5 * 3_600_000, updatedAt: reset + 60_000)
+        _ = await notifier.processSubscriptions([next], nowMs: reset + 60_000)
+        XCTAssertTrue(capture.delivered.isEmpty)
+    }
+
+    /// The device joins in the very sync that shows the reset, and no alert was armed: announce it, once.
+    @MainActor
+    func testResetSeenWhileADeviceJoinsIsAnnouncedOnce() {
+        let reset: Int64 = 1_763_265_600_000
+        let now = reset + 60_000
+        let old = QuotaBaseline(usedPercent: 80, resetsAtMs: reset, updatedAtMs: now - 600_000)
+        let joined = accountSub("a", members: ["a", "b"], used: 2, resetsAt: reset + 5 * 3_600_000, updatedAt: now)
+        let outcome = QuotaResetDetector.detectResets(previous: ["b::claude::5h": old], current: [joined], nowMs: now)
+        XCTAssertEqual(outcome.events.map(\.id), [joined.id])
+
+        // If "a" had already shown the new cycle by itself, there is nothing left to announce.
+        let seen = QuotaBaseline(usedPercent: 2, resetsAtMs: reset + 5 * 3_600_000, updatedAtMs: now - 1_000)
+        let quiet = QuotaResetDetector.detectResets(
+            previous: ["a::claude::5h": seen, "b::claude::5h": old], current: [joined], nowMs: now
+        )
+        XCTAssertTrue(quiet.events.isEmpty)
+    }
+
     /// Permission was revoked seconds before the reset: the alert never shows, so it must not count as shown.
     @MainActor
     func testAlertLostWithPermissionDoesNotSwallowTheReset() async {
@@ -2554,6 +2623,73 @@ final class TokenVaneTests: XCTestCase {
         let widgetSnap = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
         XCTAssertEqual(widgetSnap.primaryQuotas.count, 1)
         XCTAssertNil(widgetSnap.primaryQuotas.first?.resetsAtMs)
+    }
+
+    /// Two computers signed in to one Claude account: one row, the freshest reading, one reset alert.
+    func testDevicesOnTheSameAccountShareOneQuotaRow() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("merged.sqlite").path,
+            localDeviceName: "iPhone",
+            snapshotURL: tempDir.appendingPathComponent("widget.json")
+        )
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let resetsAtMs = nowMs + 86_400_000
+        func item(device: String, account: String, used: Double, observedAgoMs: Int64) -> [String: Any] {
+            [
+                "mode": "plaintext",
+                "seq_ms": nowMs,
+                "device_id": device,
+                "envelope": [
+                    "schema_version": 1,
+                    "device_id": device,
+                    "device_display_name": device.uppercased(),
+                    "generated_at_ms": nowMs,
+                    "since_watermark_ms": 0,
+                    "hourly_deltas": [[String: Any]](),
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_claude_code",
+                        "provider_id": "claude_code",
+                        "plan_name": "Claude Max",
+                        "window_id": "7d",
+                        "window_label": "7d",
+                        "used_percent": used,
+                        "resets_at_ms": resetsAtMs,
+                        "source": "official_cli",
+                        "account_key": account,
+                        "observed_at_ms": nowMs - observedAgoMs
+                    ]]
+                ] as [String: Any]
+            ]
+        }
+        let pull: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs, "next_since_ms": nowMs, "has_more": false,
+            "items": [
+                item(device: "mac", account: "v1:home", used: 30, observedAgoMs: 3_600_000),
+                item(device: "pc", account: "v1:home", used: 72, observedAgoMs: 60_000),
+                item(device: "work", account: "v1:work", used: 10, observedAgoMs: 0)
+            ]
+        ]
+        let body = String(data: try JSONSerialization.data(withJSONObject: pull), encoding: .utf8)!
+        _ = try await actor.ingestPullResponse(bodyJSON: body, e2eePassphrase: nil)
+
+        let boot = try await actor.getBootstrap()
+        XCTAssertEqual(boot.remoteSubscriptions.count, 3)
+        XCTAssertEqual(boot.mergedSubscriptions.count, 2)
+        let shared = try XCTUnwrap(boot.mergedSubscriptions.first { $0.usedPercent == 72 })
+        XCTAssertEqual(shared.deviceDisplayName, "MAC + PC")
+
+        // A Live Activity pinned on either computer still belongs to the merged row.
+        XCTAssertTrue(shared.isPinned(in: ["mac::auto_claude_code::7d"]))
+        XCTAssertTrue(shared.isPinned(in: ["pc::auto_claude_code::7d"]))
+        XCTAssertFalse(shared.isPinned(in: ["work::auto_claude_code::7d"]))
+
+        let alerts = QuotaResetDetector.planScheduledNotifications(for: boot.mergedSubscriptions, nowMs: nowMs)
+        XCTAssertEqual(alerts.count, 2)
+
+        let widget = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
+        XCTAssertEqual(widget.primaryQuotas.map(\.usedPercent), [72, 10])
     }
 
     private func encryptEnvelopeForTest(

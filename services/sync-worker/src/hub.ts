@@ -35,6 +35,8 @@ export interface SyncSubscriptionSnapshot {
   resets_at_ms: number | null;
   source: string;
   monthly_fee_micro_usd?: number;
+  account_key?: string | null;
+  observed_at_ms?: number | null;
 }
 
 export interface SyncPaygSnapshot {
@@ -278,6 +280,8 @@ export class SyncHubCore {
         resets_at_ms INTEGER,
         source TEXT NOT NULL,
         monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0,
+        account_key TEXT,
+        observed_at_ms INTEGER,
         server_seq_ms INTEGER NOT NULL,
         PRIMARY KEY (device_id, plan_id, window_id)
       );
@@ -321,6 +325,14 @@ export class SyncHubCore {
       this.sql.exec(
         'ALTER TABLE device_subscriptions ADD COLUMN monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0'
       );
+    }
+    for (const [name, type] of [
+      ['account_key', 'TEXT'],
+      ['observed_at_ms', 'INTEGER'],
+    ]) {
+      if (!subCols.some((c) => c.name.toLowerCase() === name)) {
+        this.sql.exec(`ALTER TABLE device_subscriptions ADD COLUMN ${name} ${type}`);
+      }
     }
     this.initialized = true;
   }
@@ -508,8 +520,9 @@ export class SyncHubCore {
         this.sql.exec(
           `INSERT INTO device_subscriptions (
              device_id, plan_id, window_id, provider_id, plan_name,
-             window_label, used_percent, resets_at_ms, source, monthly_fee_micro_usd, server_seq_ms
-           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+             window_label, used_percent, resets_at_ms, source, monthly_fee_micro_usd,
+             account_key, observed_at_ms, server_seq_ms
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
           deviceId,
           snap.plan_id,
           snap.window_id,
@@ -520,6 +533,8 @@ export class SyncHubCore {
           snap.resets_at_ms ?? null,
           snap.source,
           monthlyFee,
+          snap.account_key ?? null,
+          snap.observed_at_ms ?? null,
           serverSeqMs
         );
       }
@@ -738,9 +753,12 @@ export class SyncHubCore {
         resets_at_ms: number | null;
         source: string;
         monthly_fee_micro_usd: number;
+        account_key: string | null;
+        observed_at_ms: number | null;
       }>(
         `SELECT plan_id, provider_id, plan_name, window_id, window_label,
-                used_percent, resets_at_ms, source, monthly_fee_micro_usd
+                used_percent, resets_at_ms, source, monthly_fee_micro_usd,
+                account_key, observed_at_ms
          FROM device_subscriptions
          WHERE device_id = ?1
          ORDER BY provider_id ASC, window_id ASC`,
@@ -823,6 +841,8 @@ export class SyncHubCore {
             resets_at_ms: s.resets_at_ms === null ? null : Number(s.resets_at_ms),
             source: s.source,
             monthly_fee_micro_usd: Number(s.monthly_fee_micro_usd ?? 0),
+            ...(s.account_key === null ? {} : { account_key: s.account_key }),
+            ...(s.observed_at_ms === null ? {} : { observed_at_ms: Number(s.observed_at_ms) }),
           })),
           payg_snapshots: paygRows.map((p) => ({
             account_id: p.account_id,

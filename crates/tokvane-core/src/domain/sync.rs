@@ -36,6 +36,12 @@ pub struct SyncSubscriptionSnapshot {
     pub source: String,
     #[serde(default)]
     pub monthly_fee_micro_usd: i64,
+    /// One-way account fingerprint. `None` from older versions and for providers without an identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    /// When the device read this value, as opposed to when it was synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
 }
 
 /// Desensitized pay-as-you-go account balance & spend snapshot for multi-device sync.
@@ -130,6 +136,10 @@ pub struct RemoteSubscriptionSnapshot {
     #[serde(default)]
     pub monthly_fee_micro_usd: i64,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub account_key: Option<String>,
+    #[serde(default)]
+    pub observed_at_ms: Option<i64>,
 }
 
 /// Remote device pay-as-you-go account balance snapshot synced via `SyncEnvelopeV1`.

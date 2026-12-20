@@ -952,6 +952,7 @@ fn extract_rate_limits(payload: &Value, observed_at_ms: i64) -> Vec<ObservedRate
             observed_at_ms,
             source: Some("local_log".to_string()),
             plan_hint: plan_hint.clone(),
+            account_key: None,
         });
     }
     out

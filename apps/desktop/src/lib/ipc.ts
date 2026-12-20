@@ -26,6 +26,7 @@ import type {
   PaygAccountStatus,
   ProviderBalanceSnapshot,
   ProviderConfig,
+  MergedSubscriptionSnapshot,
   RemoteSubscriptionSnapshot,
   ScanReport,
   SpeedLatencyReport,
@@ -846,6 +847,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
         synced_at_ms: now,
       } as T;
     case 'get_remote_subscription_snapshots':
+    case 'get_other_account_subscriptions':
     case 'get_payg_accounts':
       return [] as T;
     case 'upsert_payg_account':
@@ -1184,6 +1186,8 @@ export const ipc = {
 
   getRemoteSubscriptionSnapshots: (): Promise<RemoteSubscriptionSnapshot[]> =>
     callIpc('get_remote_subscription_snapshots'),
+  getOtherAccountSubscriptions: (): Promise<MergedSubscriptionSnapshot[]> =>
+    callIpc('get_other_account_subscriptions'),
 
   openMainWorkspace: (page?: string, providerId?: string | null): Promise<void> =>
     callIpc('open_main_workspace', {

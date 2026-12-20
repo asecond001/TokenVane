@@ -356,33 +356,9 @@ impl Storage {
 
             let mut rate_limit_providers: BTreeSet<String> = BTreeSet::new();
             if !rate_limits.is_empty() {
-                let mut rl_stmt = tx.prepare_cached(
-                    r#"
-                    INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                    ON CONFLICT(provider_id, window_name) DO UPDATE SET
-                        used_percent = excluded.used_percent,
-                        window_minutes = excluded.window_minutes,
-                        resets_at_ms = excluded.resets_at_ms,
-                        observed_at_ms = excluded.observed_at_ms,
-                        source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint)
-                    WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
-                    "#,
-                )?;
                 for obs in rate_limits {
                     rate_limit_providers.insert(obs.provider_id.clone());
-                    rl_stmt.execute(params![
-                        obs.provider_id,
-                        obs.window_name,
-                        obs.used_percent,
-                        obs.window_minutes,
-                        obs.resets_at_ms,
-                        obs.observed_at_ms,
-                        obs.source,
-                        obs.plan_hint,
-                    ])?;
+                    upsert_rate_limit_conn(&tx, obs)?;
                 }
             }
 
@@ -390,8 +366,13 @@ impl Storage {
                 rate_limit_providers.insert(provider_ids::ANTIGRAVITY.to_string());
             }
 
-            for pid in rate_limit_providers {
-                sync_auto_subscription_for_provider_conn(&tx, &pid, now_ms)?;
+            for pid in &rate_limit_providers {
+                sync_auto_subscription_for_provider_conn(&tx, pid, now_ms)?;
+            }
+            if !rate_limits.is_empty()
+                && rate_limit_providers.iter().any(|p| is_matched_by_cycle(p))
+            {
+                refresh_inferred_account_links(&tx, now_ms)?;
             }
 
             if !touched_providers.is_empty() {

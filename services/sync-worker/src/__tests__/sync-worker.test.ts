@@ -870,6 +870,24 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
     expect(pullBody.items[0].envelope?.payg_snapshots).toHaveLength(1);
   });
 
+  it('round-trips account fingerprints and observation times', () => {
+    const db = new DatabaseSync(':memory:');
+    const hub = new SyncHubCore(new NodeSqliteAdapter(db));
+    const envelope = makeEnvelope('dev-a', 'Mac', 100);
+    const [plain] = envelope.subscription_snapshots;
+    envelope.subscription_snapshots = [
+      { ...plain, account_key: 'v1:abc', observed_at_ms: 1_776_000_000_000 },
+      { ...plain, window_id: '7d' },
+    ];
+    hub.push({ mode: 'plaintext', envelope });
+
+    const [keyed, legacy] = hub.pull(0, null, 10).items[0].envelope!.subscription_snapshots;
+    expect(keyed).toMatchObject({ account_key: 'v1:abc', observed_at_ms: 1_776_000_000_000 });
+    expect(legacy).not.toHaveProperty('account_key');
+    expect(legacy).not.toHaveProperty('observed_at_ms');
+    db.close();
+  });
+
   it('migrates legacy device_subscriptions table without monthly_fee_micro_usd cleanly', () => {
     const legacyDb = new DatabaseSync(':memory:');
     legacyDb.exec(`

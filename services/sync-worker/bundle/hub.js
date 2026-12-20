@@ -147,6 +147,8 @@ export class SyncHubCore {
         resets_at_ms INTEGER,
         source TEXT NOT NULL,
         monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0,
+        account_key TEXT,
+        observed_at_ms INTEGER,
         server_seq_ms INTEGER NOT NULL,
         PRIMARY KEY (device_id, plan_id, window_id)
       );
@@ -186,6 +188,14 @@ export class SyncHubCore {
         const subCols = this.sql.exec('PRAGMA table_info(device_subscriptions)');
         if (!subCols.some((c) => c.name.toLowerCase() === 'monthly_fee_micro_usd')) {
             this.sql.exec('ALTER TABLE device_subscriptions ADD COLUMN monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0');
+        }
+        for (const [name, type] of [
+            ['account_key', 'TEXT'],
+            ['observed_at_ms', 'INTEGER'],
+        ]) {
+            if (!subCols.some((c) => c.name.toLowerCase() === name)) {
+                this.sql.exec(`ALTER TABLE device_subscriptions ADD COLUMN ${name} ${type}`);
+            }
         }
         this.initialized = true;
     }
@@ -303,8 +313,9 @@ export class SyncHubCore {
                     : 0;
                 this.sql.exec(`INSERT INTO device_subscriptions (
              device_id, plan_id, window_id, provider_id, plan_name,
-             window_label, used_percent, resets_at_ms, source, monthly_fee_micro_usd, server_seq_ms
-           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`, deviceId, snap.plan_id, snap.window_id, snap.provider_id, snap.plan_name, snap.window_label, snap.used_percent, snap.resets_at_ms ?? null, snap.source, monthlyFee, serverSeqMs);
+             window_label, used_percent, resets_at_ms, source, monthly_fee_micro_usd,
+             account_key, observed_at_ms, server_seq_ms
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`, deviceId, snap.plan_id, snap.window_id, snap.provider_id, snap.plan_name, snap.window_label, snap.used_percent, snap.resets_at_ms ?? null, snap.source, monthlyFee, snap.account_key ?? null, snap.observed_at_ms ?? null, serverSeqMs);
             }
             this.sql.exec('DELETE FROM device_payg_snapshots WHERE device_id = ?1', deviceId);
             for (const payg of env.payg_snapshots ?? []) {
@@ -422,7 +433,8 @@ export class SyncHubCore {
              WHERE device_id = ?1 AND server_seq_ms > ?2
              ORDER BY bucket_start_ms ASC`, dev.device_id, safeSince);
             const subRows = this.sql.exec(`SELECT plan_id, provider_id, plan_name, window_id, window_label,
-                used_percent, resets_at_ms, source, monthly_fee_micro_usd
+                used_percent, resets_at_ms, source, monthly_fee_micro_usd,
+                account_key, observed_at_ms
          FROM device_subscriptions
          WHERE device_id = ?1
          ORDER BY provider_id ASC, window_id ASC`, dev.device_id);
@@ -483,6 +495,8 @@ export class SyncHubCore {
                         resets_at_ms: s.resets_at_ms === null ? null : Number(s.resets_at_ms),
                         source: s.source,
                         monthly_fee_micro_usd: Number(s.monthly_fee_micro_usd ?? 0),
+                        ...(s.account_key === null ? {} : { account_key: s.account_key }),
+                        ...(s.observed_at_ms === null ? {} : { observed_at_ms: Number(s.observed_at_ms) }),
                     })),
                     payg_snapshots: paygRows.map((p) => ({
                         account_id: p.account_id,

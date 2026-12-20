@@ -684,6 +684,8 @@ fn apply_remote_sync_envelope_is_idempotent_and_multi_device_safe() {
             resets_at_ms: Some(ts + 3_600_000),
             source: "estimated".to_string(),
             monthly_fee_micro_usd: 0,
+            account_key: None,
+            observed_at_ms: None,
         }],
         deleted_hourly_buckets: Vec::new(),
         replace_all_rollups: false,
@@ -752,6 +754,7 @@ fn auto_subscription_discovery_respects_user_edits_dismissal_and_resets() {
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: Some("LEVEL_INTERMEDIATE".to_string()),
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::KIMI_CODE.to_string(),
@@ -762,6 +765,7 @@ fn auto_subscription_discovery_respects_user_edits_dismissal_and_resets() {
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: Some("LEVEL_INTERMEDIATE".to_string()),
+                account_key: None,
             },
         ])
         .expect("upsert kimi observed");
@@ -800,6 +804,7 @@ fn auto_subscription_discovery_respects_user_edits_dismissal_and_resets() {
             observed_at_ms: now_ms + 5_000,
             source: Some("official_api".to_string()),
             plan_hint: Some("LEVEL_INTERMEDIATE".to_string()),
+            account_key: None,
         }])
         .expect("poll while dismissed");
     assert!(storage
@@ -821,6 +826,7 @@ fn auto_subscription_discovery_respects_user_edits_dismissal_and_resets() {
             observed_at_ms: now_ms + 10_000,
             source: Some("official_api".to_string()),
             plan_hint: Some("LEVEL_MAX".to_string()),
+            account_key: None,
         }])
         .expect("poll after reset");
     let revived = storage
@@ -847,6 +853,7 @@ fn auto_subscription_discovery_respects_user_edits_dismissal_and_resets() {
             observed_at_ms: now_ms + 20_000,
             source: Some("official_api".to_string()),
             plan_hint: Some("LEVEL_MAX".to_string()),
+            account_key: None,
         }])
         .expect("poll after customize");
     let after_edit = storage
@@ -871,6 +878,7 @@ fn kimi_auto_plan_without_level_keeps_zero_fee_and_toggle_keeps_it_auto() {
             observed_at_ms,
             source: Some("official_api".to_string()),
             plan_hint: hint.map(ToString::to_string),
+            account_key: None,
         }
     };
 
@@ -945,6 +953,7 @@ fn lapsed_kimi_plan_drops_stale_windows_and_shows_free_tier() {
             observed_at_ms: now_ms - 10_000,
             source: Some("official_api".to_string()),
             plan_hint: None,
+            account_key: None,
         }])
         .expect("paid window");
 
@@ -985,6 +994,7 @@ fn removing_an_observed_only_provider_hides_its_windows() {
             observed_at_ms: now_ms,
             source: Some("official_api".to_string()),
             plan_hint: None,
+            account_key: None,
         }])
         .expect("observe");
     storage
@@ -1006,6 +1016,7 @@ fn removing_an_observed_only_provider_hides_its_windows() {
             observed_at_ms: now_ms + 1_000,
             source: Some("official_api".to_string()),
             plan_hint: None,
+            account_key: None,
         }])
         .expect("observe again");
     assert!(storage
@@ -1033,6 +1044,7 @@ fn kimi_profile_level_overrides_manual_tier_and_detects_free_accounts() {
             observed_at_ms: now_ms,
             source: Some("official_api".to_string()),
             plan_hint: None,
+            account_key: None,
         }])
         .expect("observe window");
 
@@ -1254,6 +1266,7 @@ fn antigravity_auto_subscription_monitors_5h_and_7d_rolling_windows() {
         observed_at_ms: now_ms - 60_000,
         source: Some("local_log_hint".to_string()),
         plan_hint: Some("ultra_5x".to_string()),
+        account_key: None,
     };
 
     storage
@@ -1486,6 +1499,49 @@ fn v9_fixes_session_title_lock_antigravity_false_pro_and_payg_accounts() {
     );
 }
 
+/// Older migrations read quota rows with today's code, which expects the columns added in v22.
+#[test]
+fn account_merge_columns_are_added_from_every_older_version() {
+    let dir = tempdir().expect("tempdir");
+    for version in 4..=21i64 {
+        let db_path = dir.path().join(format!("v{version}.sqlite"));
+        let storage = Storage::open_file(&db_path).expect("seed");
+        storage
+            .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                window_name: "gemini-weekly".to_string(),
+                used_percent: 12.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: None,
+                observed_at_ms: chrono::Utc::now().timestamp_millis(),
+                source: Some("official_cli".to_string()),
+                plan_hint: None,
+                account_key: None,
+            }])
+            .expect("reading");
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "ALTER TABLE observed_rate_limits DROP COLUMN account_key;
+                     ALTER TABLE remote_subscription_snapshots DROP COLUMN account_key;
+                     ALTER TABLE remote_subscription_snapshots DROP COLUMN observed_at_ms;
+                     DROP TABLE inferred_account_links;",
+                )?;
+                conn.execute("DELETE FROM schema_migrations WHERE version > ?1", params![version])?;
+                Ok(())
+            })
+            .expect("downgrade");
+        drop(storage);
+        for pass in ["upgrade", "reopen"] {
+            let storage = Storage::open_file(&db_path)
+                .unwrap_or_else(|e| panic!("{pass} from v{version}: {e}"));
+            storage
+                .list_merged_remote_subscriptions(0)
+                .unwrap_or_else(|e| panic!("{pass} from v{version}: {e}"));
+        }
+    }
+}
+
 #[test]
 fn v10_migration_and_subscription_catalog_sync_work_end_to_end() {
     let dir = tempdir().expect("tempdir");
@@ -1607,6 +1663,7 @@ fn claude_code_official_cli_usage_auto_seeds_pro_plan_with_live_windows() {
         observed_at_ms: now_ms,
         source: Some("official_cli".to_string()),
         plan_hint: Some("pro".to_string()),
+        account_key: None,
     };
 
     storage
@@ -1655,6 +1712,7 @@ fn antigravity_official_cli_rate_limits_auto_seed_and_upgrade_with_carbon_usage(
             observed_at_ms: now_ms,
             source: Some("official_cli".to_string()),
             plan_hint: None,
+            account_key: None,
         },
         ObservedRateLimitWindow {
             provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1665,6 +1723,7 @@ fn antigravity_official_cli_rate_limits_auto_seed_and_upgrade_with_carbon_usage(
             observed_at_ms: now_ms,
             source: Some("official_cli".to_string()),
             plan_hint: None,
+            account_key: None,
         },
         ObservedRateLimitWindow {
             provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1675,6 +1734,7 @@ fn antigravity_official_cli_rate_limits_auto_seed_and_upgrade_with_carbon_usage(
             observed_at_ms: now_ms,
             source: Some("official_cli".to_string()),
             plan_hint: None,
+            account_key: None,
         },
         ObservedRateLimitWindow {
             provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1685,6 +1745,7 @@ fn antigravity_official_cli_rate_limits_auto_seed_and_upgrade_with_carbon_usage(
             observed_at_ms: now_ms,
             source: Some("official_cli".to_string()),
             plan_hint: None,
+            account_key: None,
         },
     ];
 
@@ -1779,6 +1840,7 @@ fn v11_migration_purges_manual_subscriptions_and_keeps_authoritative_auto_plans(
             observed_at_ms: now_ms,
             source: Some("official_api".to_string()),
             plan_hint: Some("LEVEL_MAX".to_string()),
+            account_key: None,
         }])
         .expect("seed auto kimi plan");
     storage
@@ -2382,6 +2444,7 @@ fn schema_v18_creates_composite_session_index_and_skips_unneeded_window_sample_s
                 observed_at_ms: now_ms - 1_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             }];
             let auth_samples = load_window_samples_map_for_plans(
                 conn,
@@ -3005,6 +3068,8 @@ fn split_sync_envelope_batches_chunks_deltas_and_tombstones_preserving_snapshots
             resets_at_ms: None,
             source: "official_api".to_string(),
             monthly_fee_micro_usd: 20_000_000,
+            account_key: None,
+            observed_at_ms: None,
         }],
         payg_snapshots: vec![SyncPaygSnapshot {
             account_id: "payg-1".to_string(),
