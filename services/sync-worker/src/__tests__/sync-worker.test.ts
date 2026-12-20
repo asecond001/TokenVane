@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  LiveRelay,
   SyncHubCore,
+  type LiveSocket,
   type SqlAdapter,
   type SyncEnvelopeV1,
   type SyncPullResponseV1,
@@ -801,6 +803,9 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
             }),
           },
         },
+        acceptWebSocket: () => {},
+        getWebSockets: () => [],
+        setWebSocketAutoResponse: () => {},
       },
       {} as WorkerEnv
     );
@@ -919,5 +924,289 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
       'auto_deepseek_harness'
     );
     legacyDb.close();
+  });
+
+  it('reads only new hourly buckets on an incremental pull, however long the history is', () => {
+    const queries: Array<[string, Array<string | number | null>]> = [];
+    const inner = new NodeSqliteAdapter(db);
+    const recording = new SyncHubCore({
+      exec: (query, ...bindings) => {
+        queries.push([query, bindings]);
+        return inner.exec(query, ...bindings);
+      },
+    });
+    const envelope = makeEnvelope('dev-a', 'Workstation A', 100);
+    const [delta] = envelope.hourly_deltas;
+    const bucket = (i: number) => ({ ...delta, bucket_start_ms: i * 3_600_000 });
+    recording.push({
+      mode: 'plaintext',
+      envelope: { ...envelope, hourly_deltas: Array.from({ length: 300 }, (_, i) => bucket(i)) },
+    });
+    const { server_seq_ms: seq } = recording.push({
+      mode: 'plaintext',
+      envelope: { ...envelope, hourly_deltas: [bucket(300)] },
+    });
+
+    queries.length = 0;
+    const pulled = recording.pull(seq - 1, 'dev-b');
+    expect(pulled.items[0].envelope?.hourly_deltas.map((d) => d.bucket_start_ms)).toEqual([
+      300 * 3_600_000,
+    ]);
+    const [query, bindings] = queries.find(([q]) => q.includes('FROM device_hourly_rollups'))!;
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...bindings) as Array<{
+      detail: string;
+    }>;
+    expect(plan.map((p) => p.detail).join('\n')).toContain('idx_hub_rollups_seq (server_seq_ms>?)');
+
+    expect(recording.pull(0, 'dev-b').items[0].envelope?.hourly_deltas).toHaveLength(301);
+  });
+
+  it('writes only quota rows that changed', () => {
+    const base = makeEnvelope('dev-a', 'Workstation A', 100);
+    const [sub] = base.subscription_snapshots;
+    const windows = (percents: Record<string, number>) =>
+      Object.entries(percents).map(([window_id, used_percent]) => ({
+        ...sub,
+        window_id,
+        used_percent,
+      }));
+    const push = (percents: Record<string, number>) =>
+      hub.push({
+        mode: 'plaintext',
+        envelope: { ...base, hourly_deltas: [], subscription_snapshots: windows(percents) },
+      }).server_seq_ms;
+    const storedSeqs = () =>
+      Object.fromEntries(
+        (
+          db.prepare('SELECT window_id, server_seq_ms FROM device_subscriptions').all() as Array<{
+            window_id: string;
+            server_seq_ms: number;
+          }>
+        ).map((r) => [r.window_id, r.server_seq_ms])
+      );
+
+    const first = push({ '5h': 10, '7d': 20, opus: 30 });
+    const second = push({ '5h': 11, '7d': 20 });
+    expect(second).toBeGreaterThan(first);
+    expect(storedSeqs()).toEqual({ '5h': second, '7d': first });
+    const payg = db.prepare('SELECT server_seq_ms FROM device_payg_snapshots').all()[0];
+    expect(payg).toEqual({ server_seq_ms: first });
+
+    // A device that pulls after the change still receives the complete set.
+    const snapshots = hub.pull(first, 'dev-b').items[0].envelope!.subscription_snapshots;
+    expect(snapshots.map((s) => [s.window_id, s.used_percent])).toEqual([
+      ['5h', 11],
+      ['7d', 20],
+    ]);
+  });
+
+  it('ignores an upload without changes instead of writing and announcing it', async () => {
+    const envelope = { ...makeEnvelope('dev-a', 'Workstation A', 100), hourly_deltas: [] };
+    const first = hub.push({ mode: 'plaintext', envelope });
+
+    const reader = hub.createSseResponse().body!.getReader();
+    await reader.read(); // ": connected"
+    const changesBefore = db.prepare('SELECT total_changes() AS n').all()[0];
+    const repeat = hub.push({ mode: 'plaintext', envelope });
+    expect(repeat).toEqual(first);
+    expect(db.prepare('SELECT total_changes() AS n').all()[0]).toEqual(changesBefore);
+    expect(hub.pull(first.server_seq_ms, 'dev-b').items).toHaveLength(0);
+
+    // The next frame subscribers see belongs to the rename, not to the repeated upload.
+    const renamed = hub.push({
+      mode: 'plaintext',
+      envelope: { ...envelope, device_display_name: 'Renamed' },
+    });
+    const frame = new TextDecoder().decode((await reader.read()).value);
+    expect(frame).toContain(`"seq_ms":${renamed.server_seq_ms}`);
+    await reader.cancel();
+  });
+
+  it('ignores buckets and deletions it already stored, as after a lost answer', () => {
+    const base = makeEnvelope('dev-a', 'Workstation A', 100);
+    const [delta] = base.hourly_deltas;
+    const envelope = {
+      ...base,
+      hourly_deltas: [delta],
+      deleted_hourly_buckets: [
+        {
+          provider_id: delta.provider_id,
+          model_id: 'gone',
+          bucket_start_ms: delta.bucket_start_ms,
+          deleted_at_ms: 5,
+        },
+      ],
+    };
+    const first = hub.push({ mode: 'plaintext', envelope });
+    const changes = () => db.prepare('SELECT total_changes() AS n').all()[0].n;
+    const before = changes();
+    expect(hub.push({ mode: 'plaintext', envelope })).toEqual(first);
+    expect(changes()).toBe(before);
+
+    const updated = hub.push({
+      mode: 'plaintext',
+      envelope: { ...envelope, hourly_deltas: [{ ...delta, input_tokens: 101 }] },
+    });
+    expect(updated.server_seq_ms).toBeGreaterThan(first.server_seq_ms);
+  });
+
+  it('keeps the newest 500 encrypted envelopes per device', () => {
+    const push = (device_id: string, seq_ms: number) =>
+      hub.push({
+        mode: 'e2ee',
+        encrypted_envelope: {
+          schema_version: 1,
+          device_id,
+          seq_ms,
+          kdf_salt_hex: '00',
+          nonce_hex: '00',
+          ciphertext_b64: 'AA==',
+        },
+      });
+    push('dev-b', 1);
+    for (let i = 1; i <= 503; i++) push('dev-a', i);
+    const rows = db
+      .prepare('SELECT device_id, payload_json FROM e2ee_envelopes ORDER BY id')
+      .all() as Array<{ device_id: string; payload_json: string }>;
+    const ofA = rows.filter((r) => r.device_id === 'dev-a');
+    expect(rows).toHaveLength(501);
+    expect(JSON.parse(ofA[0].payload_json).seq_ms).toBe(4);
+    expect(JSON.parse(ofA[499].payload_json).seq_ms).toBe(503);
+  });
+});
+
+describe('live relay', () => {
+  class FakeSocket implements LiveSocket {
+    received: Array<Record<string, unknown>> = [];
+    closed = false;
+    private attachment: unknown = null;
+
+    send(data: string): void {
+      this.received.push(JSON.parse(data));
+    }
+    close(): void {
+      this.closed = true;
+    }
+    serializeAttachment(value: unknown): void {
+      this.attachment = structuredClone(value);
+    }
+    deserializeAttachment(): unknown {
+      return structuredClone(this.attachment);
+    }
+    take(): Array<Record<string, unknown>> {
+      return this.received.splice(0);
+    }
+  }
+
+  let sockets: FakeSocket[];
+  let relay: LiveRelay;
+  const join = (deviceId: string) => {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    relay.join(socket, deviceId);
+    return socket;
+  };
+  const watch = (socket: FakeSocket, on: boolean) =>
+    relay.message(socket, JSON.stringify({ type: 'watch', on }));
+  const usage = (deviceId: string, extra: object = {}) =>
+    JSON.stringify({
+      type: 'usage',
+      payload: {
+        mode: 'plaintext',
+        envelope: { ...makeEnvelope(deviceId, deviceId, 1234), ...extra },
+      },
+    });
+
+  beforeEach(() => {
+    sockets = [];
+    relay = new LiveRelay(() => sockets);
+  });
+
+  it('tells devices how many others are watching and relays usage only to those', () => {
+    const [mac, pc, phone] = ['mac', 'pc', 'phone'].map(join);
+    sockets.forEach((s) => s.take());
+
+    watch(phone, true);
+    expect(mac.take()).toEqual([{ type: 'viewers', count: 1 }]);
+    expect(phone.take()).toEqual([{ type: 'viewers', count: 0 }]);
+    pc.take();
+
+    relay.message(mac, usage('mac'));
+    expect(mac.take()).toEqual([]);
+    expect(pc.take()).toEqual([]);
+    const [frame] = phone.take() as Array<{ type: string; item: SyncPullResponseV1['items'][0] }>;
+    expect(frame.type).toBe('usage');
+    expect(frame.item).toMatchObject({ mode: 'plaintext', device_id: 'mac' });
+    expect(frame.item.envelope?.hourly_deltas[0].input_tokens).toBe(1234);
+
+    watch(phone, false);
+    expect(mac.take()).toEqual([{ type: 'viewers', count: 0 }]);
+  });
+
+  it('counts a watching device once across a reconnect and forgets it when it leaves', () => {
+    const mac = join('mac');
+    const stale = join('phone');
+    watch(stale, true);
+    const phone = join('phone');
+    expect(stale.closed).toBe(true);
+    watch(phone, true);
+    expect(mac.take().at(-1)).toEqual({ type: 'viewers', count: 1 });
+
+    relay.leave(stale); // The close event of the replaced connection arrives late.
+    expect(mac.take()).toEqual([]);
+    relay.leave(phone);
+    expect(mac.take()).toEqual([{ type: 'viewers', count: 0 }]);
+  });
+
+  it('drops malformed, foreign and sensitive messages', () => {
+    const mac = join('mac');
+    const phone = join('phone');
+    watch(phone, true);
+    sockets.forEach((s) => s.take());
+    for (const raw of [
+      'not json',
+      'null',
+      new ArrayBuffer(4),
+      usage('pc'),
+      usage('mac', { session_id: 'secret' }),
+      usage('mac', { replace_all_rollups: true }),
+      usage('mac', { device_display_name: 'x'.repeat(300_000) }),
+      JSON.stringify({ type: 'usage', payload: { mode: 'other' } }),
+    ]) {
+      relay.message(mac, raw);
+    }
+    expect(phone.take()).toEqual([]);
+  });
+
+  it('stores an unchanged upload again when other devices may have seen other numbers live', () => {
+    const db = new DatabaseSync(':memory:');
+    const hub = new SyncHubCore(new NodeSqliteAdapter(db));
+    const upload = { mode: 'plaintext' as const, envelope: makeEnvelope('mac', 'Mac', 1) };
+    const first = hub.push(upload).server_seq_ms;
+    expect(hub.push(upload).server_seq_ms).toBe(first);
+
+    const envelope = { ...upload.envelope, generated_at_ms: upload.envelope.generated_at_ms + 5 };
+    const again = hub.push({ ...upload, envelope, refresh_snapshots: true }).server_seq_ms;
+    expect(again).toBeGreaterThan(first);
+    const [item] = hub.pull(first, null).items;
+    expect(item.envelope?.hourly_deltas).toEqual([]);
+    expect(item.envelope?.subscription_snapshots).toHaveLength(1);
+    expect(item.envelope?.generated_at_ms).toBe(envelope.generated_at_ms);
+    db.close();
+  });
+
+  it('announces stored uploads to every connected device', () => {
+    const db = new DatabaseSync(':memory:');
+    const hub = new SyncHubCore(new NodeSqliteAdapter(db), (event) => relay.announce(event));
+    const phone = join('phone');
+    phone.take();
+    const { server_seq_ms } = hub.push({
+      mode: 'plaintext',
+      envelope: makeEnvelope('mac', 'Mac', 1),
+    });
+    expect(phone.take()).toEqual([
+      { type: 'sync_update', seq_ms: server_seq_ms, device_id: 'mac', mode: 'plaintext' },
+    ]);
+    db.close();
   });
 });

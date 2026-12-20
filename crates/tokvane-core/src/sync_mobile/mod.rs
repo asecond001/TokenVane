@@ -16,12 +16,12 @@ use crate::analytics::{
 };
 use crate::domain::{
     provider_ids, AppPreferences, CurrencyCode, EncryptedSyncEnvelopeV1, RemotePaygSnapshot,
-    RemoteSubscriptionSnapshot, SyncConfigState, SyncEnvelopeV1,
+    RemoteSubscriptionSnapshot, RemoteSyncApplyResult, SyncConfigState, SyncEnvelopeV1,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::pricing::remote_sync::{format_exchange_rate, parse_remote_exchange_rate_json};
 use crate::storage::repository::{
-    merge_remote_envelope_tx, query_local_device, rebuild_remote_daily_rollups_tx, HOUR_MS,
+    query_local_device, rebuild_remote_daily_rollups_tx, HOUR_MS,
 };
 use crate::storage::Storage;
 use crate::sync_crypto::{clear_key_cache, decrypt_sync_envelope_v1_cached};
@@ -245,60 +245,61 @@ fn query_hourly_totals(
     }
 }
 
+fn decode_sync_item(
+    item: &SyncPullItemV1,
+    e2ee_passphrase: Option<&str>,
+    key_cache: &mut HashMap<String, [u8; 32]>,
+) -> CoreResult<SyncEnvelopeV1> {
+    let env = match item.mode.trim() {
+        "plaintext" => item.envelope.clone().ok_or_else(|| {
+            CoreError::Validation(format!(
+                "Plaintext sync pull item for device '{}' missing envelope",
+                item.device_id
+            ))
+        })?,
+        "e2ee" => {
+            let encrypted = item.encrypted_envelope.as_ref().ok_or_else(|| {
+                CoreError::Validation(format!(
+                    "E2EE sync pull item for device '{}' missing encrypted_envelope",
+                    item.device_id
+                ))
+            })?;
+            let pass = e2ee_passphrase
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    CoreError::Validation(
+                        "E2EE sync envelope received but no passphrase is configured".to_string(),
+                    )
+                })?;
+            decrypt_sync_envelope_v1_cached(encrypted, pass, key_cache)?
+        }
+        other => {
+            return Err(CoreError::Validation(format!(
+                "Unsupported sync pull item mode '{other}'"
+            )));
+        }
+    };
+    if !item.device_id.trim().is_empty() && env.device_id.trim() != item.device_id.trim() {
+        return Err(CoreError::Validation(format!(
+            "Sync pull device_id '{}' does not match envelope device_id '{}'",
+            item.device_id, env.device_id
+        )));
+    }
+    Ok(env)
+}
+
 fn decode_pull_envelopes(
     items: &[SyncPullItemV1],
     e2ee_passphrase: Option<&str>,
 ) -> CoreResult<Vec<SyncEnvelopeV1>> {
-    let mut envelopes = Vec::with_capacity(items.len());
     let mut key_cache: HashMap<String, [u8; 32]> = HashMap::new();
-    let passphrase_clean = e2ee_passphrase.map(str::trim).filter(|s| !s.is_empty());
-
-    let res: CoreResult<()> = (|| {
-        for item in items {
-            let env = match item.mode.trim() {
-                "plaintext" => item.envelope.clone().ok_or_else(|| {
-                    CoreError::Validation(format!(
-                        "Plaintext sync pull item for device '{}' missing envelope",
-                        item.device_id
-                    ))
-                })?,
-                "e2ee" => {
-                    let encrypted = item.encrypted_envelope.as_ref().ok_or_else(|| {
-                        CoreError::Validation(format!(
-                            "E2EE sync pull item for device '{}' missing encrypted_envelope",
-                            item.device_id
-                        ))
-                    })?;
-                    let pass = passphrase_clean.ok_or_else(|| {
-                        CoreError::Validation(
-                            "E2EE sync envelope received but no passphrase is configured"
-                                .to_string(),
-                        )
-                    })?;
-                    decrypt_sync_envelope_v1_cached(encrypted, pass, &mut key_cache)?
-                }
-                other => {
-                    return Err(CoreError::Validation(format!(
-                        "Unsupported sync pull item mode '{other}'"
-                    )));
-                }
-            };
-            if !item.device_id.trim().is_empty()
-                && env.device_id.trim() != item.device_id.trim()
-            {
-                return Err(CoreError::Validation(format!(
-                    "Sync pull device_id '{}' does not match envelope device_id '{}'",
-                    item.device_id, env.device_id
-                )));
-            }
-            envelopes.push(env);
-        }
-        Ok(())
-    })();
-
+    let envelopes = items
+        .iter()
+        .map(|item| decode_sync_item(item, e2ee_passphrase, &mut key_cache))
+        .collect();
     clear_key_cache(&mut key_cache);
-    res?;
-    Ok(envelopes)
+    envelopes
 }
 
 impl Storage {
@@ -410,6 +411,19 @@ impl Storage {
         })
     }
 
+    /// Decrypt and merge one item received over the live channel. Leaves the pull position and the
+    /// sync status alone. `None` if the item was outdated.
+    pub fn ingest_live_item(
+        &self,
+        item: &SyncPullItemV1,
+        e2ee_passphrase: Option<&str>,
+        now_ms: i64,
+    ) -> CoreResult<Option<RemoteSyncApplyResult>> {
+        let envelope =
+            decode_sync_item(item, e2ee_passphrase, &mut self.live_numbers()?.keys)?;
+        self.apply_live_envelope_v1(envelope, now_ms)
+    }
+
     /// Decrypt and merge a `GET /v1/sync/pull` JSON payload inside a single immediate transaction.
     pub fn ingest_sync_pull_payload(
         &self,
@@ -428,7 +442,8 @@ impl Storage {
         let envelopes = decode_pull_envelopes(&pull.items, e2ee_passphrase)?;
         let items_received = pull.items.len();
 
-        self.with_conn_mut(|conn| {
+        let mut live = self.live_numbers()?;
+        let report = self.with_conn_mut(|conn| {
             let local_dev = query_local_device(conn)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut affected_days: BTreeSet<(String, i64)> = BTreeSet::new();
@@ -440,7 +455,7 @@ impl Storage {
             let mut applied_devices: BTreeMap<String, ()> = BTreeMap::new();
 
             for envelope in &envelopes {
-                let outcome = merge_remote_envelope_tx(
+                let outcome = live.merge_stored_tx(
                     &tx,
                     &local_dev.device_id,
                     envelope,
@@ -484,7 +499,11 @@ impl Storage {
                 has_more: pull.has_more,
                 applied_device_ids: applied_devices.into_keys().collect(),
             })
-        })
+        })?;
+        for envelope in &envelopes {
+            live.note_stored(envelope);
+        }
+        Ok(report)
     }
 
     /// Build a compact `< 8 KB` dashboard snapshot for `WidgetKit` and Live Activities.
@@ -765,6 +784,7 @@ impl Storage {
             tx.commit()?;
             Ok(())
         })?;
+        self.forget_live_numbers()?;
         self.get_sync_config_state()
     }
 

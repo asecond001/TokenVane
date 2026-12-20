@@ -356,7 +356,7 @@ public struct QuotasAndModelsView: View {
 
                 Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: sub.usedPercent, decimals: 1))
                     .font(.subheadline.weight(.semibold))
-                    .tabularMetrics()
+                    .rollingMetrics(sub.usedPercent)
                     .foregroundStyle(severityColor)
             }
 
@@ -528,7 +528,7 @@ public struct QuotasAndModelsView: View {
                                 Spacer()
                                 Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: win.usedPercent, decimals: 1))
                                     .font(.caption.weight(.semibold))
-                                    .tabularMetrics()
+                                    .rollingMetrics(win.usedPercent)
                                     .foregroundStyle(color)
                             }
                             LinearProgressStrip(
@@ -895,7 +895,7 @@ private struct QuotaWindowDetailSheet: View {
                             Spacer()
                             Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: subscription.usedPercent, decimals: 1))
                                 .font(.title3.weight(.bold))
-                                .tabularMetrics()
+                                .rollingMetrics(subscription.usedPercent)
                                 .foregroundStyle(severityColor)
                         }
 

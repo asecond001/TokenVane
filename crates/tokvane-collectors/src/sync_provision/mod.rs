@@ -10,7 +10,7 @@ use tokvane_core::sync_crypto::generate_kdf_salt_hex;
 use crate::credentials::CredentialManager;
 use crate::error::{CollectorError, CollectorResult};
 use crate::sync_client::{
-    normalize_worker_url, set_sync_credentials, SyncBoxFuture, SYNC_BEARER_TOKEN_KEY,
+    normalize_worker_url, SyncBoxFuture, SYNC_BEARER_TOKEN_KEY,
     SYNC_CF_API_TOKEN_KEY, SYNC_E2EE_PASSPHRASE_KEY,
 };
 
@@ -1084,13 +1084,6 @@ pub async fn provision_worker_with_progress(
         }
     };
     progress(ProvisionStep::Saving);
-
-    set_sync_credentials(
-        credentials,
-        Some(&bearer_token),
-        e2ee_passphrase.as_deref(),
-    )?;
-
     Ok(ProvisionedWorkerArtifacts {
         mode: mode.as_str().to_string(),
         worker_name,
@@ -1318,14 +1311,13 @@ mod tests {
         assert_eq!(res.bearer_token.len(), 48);
         assert_eq!(res.e2ee_passphrase.as_ref().map(String::len), Some(32));
         assert_eq!(*put_attempts.lock().unwrap(), 1);
-        assert_eq!(
-            creds.get_api_key(SYNC_BEARER_TOKEN_KEY).unwrap().as_deref(),
-            Some(res.bearer_token.as_str())
-        );
-        assert_eq!(
-            creds.get_api_key(SYNC_E2EE_PASSPHRASE_KEY).unwrap().as_deref(),
-            res.e2ee_passphrase.as_deref()
-        );
+        // Saving them together with the address is up to the caller.
+        assert_eq!(creds.get_api_key(SYNC_BEARER_TOKEN_KEY).unwrap(), None);
+        assert_eq!(creds.get_api_key(SYNC_E2EE_PASSPHRASE_KEY).unwrap(), None);
+        creds.set_api_key(SYNC_BEARER_TOKEN_KEY, &res.bearer_token).unwrap();
+        creds
+            .set_api_key(SYNC_E2EE_PASSPHRASE_KEY, res.e2ee_passphrase.as_deref().unwrap())
+            .unwrap();
         assert_eq!(
             creds.get_api_key(SYNC_CF_API_TOKEN_KEY).unwrap().as_deref(),
             Some("cf-api-secret-token")
@@ -1609,9 +1601,6 @@ mod tests {
         assert_eq!(recorded[2].args, vec!["deploy"]);
         assert_eq!(recorded[3].args, vec!["secret", "put", "SYNC_TOKEN"]);
         assert_eq!(recorded[3].stdin_data.as_deref(), Some(b"custom-bearer-secret".as_slice()));
-        assert_eq!(
-            creds.get_api_key(SYNC_BEARER_TOKEN_KEY).unwrap().as_deref(),
-            Some("custom-bearer-secret")
-        );
+        assert_eq!(res.bearer_token, "custom-bearer-secret");
     }
 }

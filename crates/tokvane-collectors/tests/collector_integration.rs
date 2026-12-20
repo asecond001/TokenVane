@@ -1128,6 +1128,7 @@ async fn official_balance_api_parses_all_vendors_and_enforces_60s_cooldown() {
 struct MockPlaintextDeviceState {
     display_name: String,
     last_seq_ms: i64,
+    generated_at_ms: i64,
     full_replace_seq_ms: i64,
     hourly: BTreeMap<(String, String, i64), (i64, serde_json::Value)>,
     deleted: BTreeMap<(String, String, i64), (i64, serde_json::Value)>,
@@ -1143,7 +1144,70 @@ struct MockWorkerTransportState {
     records: Mutex<Vec<(i64, String, serde_json::Value)>>,
     plaintext_devices: Mutex<BTreeMap<String, MockPlaintextDeviceState>>,
     raw_push_bodies: Mutex<Vec<String>>,
-    sse_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    /// Uploads that are stored but answered with HTTP 502, as if the answer got lost.
+    lost_answers: AtomicUsize,
+    /// Every event stream ends right after it opened.
+    flapping_stream: AtomicBool,
+    sse_txs: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    /// Offers the live channel, like a current Worker.
+    live_channel: AtomicBool,
+    live_peers: Mutex<Vec<MockLivePeer>>,
+    live_urls: Mutex<Vec<String>>,
+    /// Every address that was contacted, with the token it received.
+    contacts: Mutex<Vec<(String, String)>>,
+    /// Attempts to open the live channel that are still answered with HTTP 503.
+    refused_live: AtomicUsize,
+    failing_pulls: AtomicBool,
+    /// How long the answer to a pull takes after its content was read.
+    pull_delay_secs: AtomicUsize,
+    /// Every `usage` message devices sent over the live channel.
+    live_usage: Mutex<Vec<String>>,
+}
+
+struct MockLivePeer {
+    device_id: String,
+    watching: bool,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl MockWorkerTransportState {
+    fn record_contact(&self, url: &str, token: &str) {
+        let host = reqwest::Url::parse(url).expect("url").host_str().expect("host").to_string();
+        self.contacts.lock().expect("contacts").push((host, token.to_string()));
+    }
+
+    fn receive_live(&self, device_id: &str, text: &str) {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        let mut peers = self.live_peers.lock().expect("peers lock");
+        if message["type"] == "usage" {
+            self.live_usage.lock().expect("usage lock").push(text.to_string());
+            let payload = &message["payload"];
+            let frame = serde_json::json!({ "type": "usage", "item": {
+                "mode": payload["mode"],
+                "seq_ms": 1,
+                "device_id": device_id,
+                "envelope": payload["envelope"],
+                "encrypted_envelope": payload["encrypted_envelope"],
+            }});
+            for peer in peers.iter().filter(|p| p.watching && p.device_id != device_id) {
+                let _ = peer.tx.send(frame.to_string());
+            }
+        } else if message["type"] == "watch" {
+            for peer in peers.iter_mut().filter(|p| p.device_id == device_id) {
+                peer.watching = message["on"] == true;
+            }
+            for peer in peers.iter() {
+                let count = peers
+                    .iter()
+                    .filter(|p| p.watching && p.device_id != peer.device_id)
+                    .count();
+                let frame = serde_json::json!({ "type": "viewers", "count": count });
+                let _ = peer.tx.send(frame.to_string());
+            }
+        }
+    }
 }
 
 struct MockWorkerTransport {
@@ -1172,6 +1236,7 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
     ) -> tokvane_collectors::SyncBoxFuture<'a, tokvane_collectors::CollectorResult<(u16, String)>>
     {
         let body_text = json_body.to_string();
+        self.state.record_contact(url, bearer_token);
         Box::pin(async move {
             if bearer_token.trim() != self.state.expected_token {
                 return Ok((
@@ -1180,6 +1245,8 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 ));
             }
             assert!(url.ends_with("/v1/sync/push"));
+            // Lets paused test time advance even if uploads were to trigger each other forever.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
             for forbidden in [
                 "\"session_id\"",
@@ -1246,6 +1313,11 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 }
                 records_guard.push((seq, device_id.clone(), item));
             } else {
+                self.state
+                    .records
+                    .lock()
+                    .expect("records lock")
+                    .retain(|(_, dev, item)| dev != &device_id || item["mode"] != "e2ee");
                 let env = &parsed["envelope"];
                 let replace_all = !is_legacy
                     && env
@@ -1263,7 +1335,31 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 {
                     let mut pt_guard = self.state.plaintext_devices.lock().expect("pt lock");
                     let dev = pt_guard.entry(device_id.clone()).or_default();
+                    let values = |snapshots: &serde_json::Value| {
+                        let mut snapshots = snapshots.clone();
+                        for snapshot in snapshots.as_array_mut().into_iter().flatten() {
+                            snapshot["updated_at_ms"] = serde_json::Value::Null;
+                            snapshot["observed_at_ms"] = serde_json::Value::Null;
+                        }
+                        snapshots
+                    };
+                    let is_empty = |key: &str| env[key].as_array().is_none_or(Vec::is_empty);
+                    if !is_legacy
+                        && !replace_all
+                        && parsed["refresh_snapshots"] != true
+                        && is_empty("hourly_deltas")
+                        && is_empty("deleted_hourly_buckets")
+                        && values(&dev.subs) == values(&env["subscription_snapshots"])
+                        && values(&dev.payg) == values(&env["payg_snapshots"])
+                    {
+                        let unchanged = serde_json::json!({
+                            "ok": true, "server_seq_ms": dev.last_seq_ms, "mode": mode,
+                            "rollup_replace_supported": true
+                        });
+                        return Ok((200, unchanged.to_string()));
+                    }
                     dev.display_name = display_name;
+                    dev.generated_at_ms = env["generated_at_ms"].as_i64().unwrap_or(0);
                     dev.last_seq_ms = seq;
                     if replace_all {
                         dev.full_replace_seq_ms = seq;
@@ -1336,11 +1432,28 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                     .push((seq, device_id.clone(), marker));
             }
 
-            if let Some(tx) = self.state.sse_tx.lock().expect("sse lock").as_ref() {
-                let frame = format!(
-                    "event: sync_update\ndata: {{\"seq_ms\":{seq},\"device_id\":\"{device_id}\",\"mode\":\"{mode}\"}}\n\n"
-                );
-                let _ = tx.send(frame.into_bytes());
+            let frame = format!(
+                "event: sync_update\ndata: {{\"seq_ms\":{seq},\"device_id\":\"{device_id}\",\"mode\":\"{mode}\"}}\n\n"
+            );
+            self.state
+                .sse_txs
+                .lock()
+                .expect("sse lock")
+                .retain(|tx| tx.send(frame.clone().into_bytes()).is_ok());
+
+            let live_frame = serde_json::json!({
+                "type": "sync_update", "seq_ms": seq, "device_id": device_id, "mode": mode
+            });
+            for peer in self.state.live_peers.lock().expect("peers lock").iter() {
+                let _ = peer.tx.send(live_frame.to_string());
+            }
+
+            let lost = self
+                .state
+                .lost_answers
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            if lost.is_ok() {
+                return Ok((502, "bad gateway".to_string()));
             }
 
             let mut resp_obj = serde_json::json!({
@@ -1361,12 +1474,16 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
         bearer_token: &'a str,
     ) -> tokvane_collectors::SyncBoxFuture<'a, tokvane_collectors::CollectorResult<(u16, String)>>
     {
+        self.state.record_contact(url, bearer_token);
         Box::pin(async move {
             if bearer_token.trim() != self.state.expected_token {
                 return Ok((
                     401,
                     serde_json::json!({ "ok": false, "message": "Unauthorized" }).to_string(),
                 ));
+            }
+            if self.state.failing_pulls.load(Ordering::SeqCst) {
+                return Ok((502, "bad gateway".to_string()));
             }
             let parsed_url = reqwest::Url::parse(url).expect("valid pull url");
             let params: HashMap<String, String> = parsed_url
@@ -1412,7 +1529,7 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                         "schema_version": 1,
                         "device_id": dev_id,
                         "device_display_name": dev.display_name,
-                        "generated_at_ms": dev.last_seq_ms,
+                        "generated_at_ms": dev.generated_at_ms,
                         "since_watermark_ms": since,
                         "hourly_deltas": hourly_deltas,
                         "subscription_snapshots": dev.subs,
@@ -1446,6 +1563,10 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
             }
 
             items.sort_by_key(|v| v["seq_ms"].as_i64().unwrap_or(0));
+            let delay = self.state.pull_delay_secs.load(Ordering::SeqCst) as u64;
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
 
             Ok((
                 200,
@@ -1469,6 +1590,7 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
         'a,
         tokvane_collectors::CollectorResult<(u16, Box<dyn tokvane_collectors::SseByteStream>)>,
     > {
+        self.state.record_contact(url, bearer_token);
         Box::pin(async move {
             assert!(url.ends_with("/v1/sync/events"));
             if bearer_token.trim() != self.state.expected_token {
@@ -1480,11 +1602,60 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
             }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let _ = tx.send(b": connected\n\n".to_vec());
-            *self.state.sse_tx.lock().expect("sse lock") = Some(tx);
+            if !self.state.flapping_stream.load(Ordering::SeqCst) {
+                self.state.sse_txs.lock().expect("sse lock").push(tx);
+            }
             Ok((
                 200,
                 Box::new(ChannelSseStream { rx }) as Box<dyn tokvane_collectors::SseByteStream>,
             ))
+        })
+    }
+
+    fn open_live<'a>(
+        &'a self,
+        url: &'a str,
+        bearer_token: &'a str,
+    ) -> tokvane_collectors::SyncBoxFuture<
+        'a,
+        tokvane_collectors::CollectorResult<(u16, Option<tokvane_collectors::LiveConnection>)>,
+    > {
+        self.state.record_contact(url, bearer_token);
+        Box::pin(async move {
+            if !self.state.live_channel.load(Ordering::SeqCst) {
+                return Ok((404, None));
+            }
+            if bearer_token != self.state.expected_token {
+                return Ok((401, None));
+            }
+            let refused = self
+                .state
+                .refused_live
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            if refused.is_ok() {
+                return Ok((503, None));
+            }
+            let (_, device_id) = url.split_once("/v1/sync/live?device_id=").expect("live url");
+            let device_id = device_id.to_string();
+            self.state.live_urls.lock().expect("urls lock").push(url.to_string());
+            let (outgoing, mut from_client) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let (tx, incoming) = tokio::sync::mpsc::unbounded_channel();
+            self.state.live_peers.lock().expect("peers lock").push(MockLivePeer {
+                device_id: device_id.clone(),
+                watching: false,
+                tx: tx.clone(),
+            });
+            let state = Arc::clone(&self.state);
+            tokio::spawn(async move {
+                while let Some(text) = from_client.recv().await {
+                    if text == "ping" {
+                        let _ = tx.send("pong".to_string());
+                    } else {
+                        state.receive_live(&device_id, &text);
+                    }
+                }
+            });
+            Ok((101, Some(tokvane_collectors::LiveConnection { outgoing, incoming })))
         })
     }
 }
@@ -1746,6 +1917,291 @@ async fn cloud_sync_client_supports_plaintext_e2ee_and_realtime_sse() {
         .expect("SSE sync_update must trigger remote pull within 5s");
 
     sse_handle.shutdown();
+}
+
+fn observe_quota(storage: &Storage, used_percent: f64, resets_at_ms: i64, observed_at_ms: i64) {
+    storage
+        .upsert_observed_rate_limits(&[tokvane_core::domain::ObservedRateLimitWindow {
+            provider_id: provider_ids::CLAUDE_CODE.to_string(),
+            window_name: "5h".to_string(),
+            used_percent,
+            window_minutes: Some(300),
+            resets_at_ms: Some(resets_at_ms),
+            observed_at_ms,
+            source: Some("official_api".to_string()),
+            plan_hint: None,
+            account_key: None,
+        }])
+        .expect("quota reading");
+}
+
+/// A desktop with one official quota reading, running its background sync against `hub`.
+fn start_syncing_desktop(
+    hub: &Arc<MockWorkerTransportState>,
+) -> (Storage, tokvane_collectors::SyncClientHandle) {
+    start_syncing_desktop_with(hub, None)
+}
+
+fn start_syncing_desktop_with(
+    hub: &Arc<MockWorkerTransportState>,
+    passphrase: Option<&str>,
+) -> (Storage, tokvane_collectors::SyncClientHandle) {
+    let storage = Storage::open_in_memory().expect("db");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    observe_quota(&storage, 32.0, now_ms + 3_600_000, now_ms);
+    let creds = Arc::new(MemoryCredentialStore::new());
+    tokvane_collectors::set_sync_credentials(creds.as_ref(), Some(&hub.expected_token), passphrase)
+        .expect("creds");
+    storage
+        .update_sync_config_state(
+            true,
+            Some("https://sync.example.workers.dev"),
+            passphrase.is_some(),
+            None,
+        )
+        .expect("sync cfg");
+    let client = tokvane_collectors::SyncClientHandle::with_transport(
+        storage.clone(),
+        creds,
+        Arc::new(MockWorkerTransport {
+            state: Arc::clone(hub),
+        }),
+    );
+    client.start_background(|_| {});
+    (storage, client)
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktops_do_not_answer_each_others_uploads() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "loop-secret".to_string(),
+        ..Default::default()
+    });
+    let uploads = || hub.raw_push_bodies.lock().expect("raw bodies").len();
+    let ten_minutes = std::time::Duration::from_secs(600);
+    let (storage_a, client_a) = start_syncing_desktop(&hub);
+    let (storage_b, client_b) = start_syncing_desktop(&hub);
+
+    // Each uploads once; the event stream reconnects many times meanwhile without more uploads.
+    tokio::time::sleep(ten_minutes).await;
+    assert_eq!(uploads(), 2);
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    seed_device_usage_event(&storage_a, "ev-loop", 2_000, now_ms - 1_000);
+    client_a.notify_local_change();
+    tokio::time::sleep(ten_minutes).await;
+    assert_eq!(uploads(), 3, "one change must cause exactly one upload");
+    assert_eq!(
+        storage_b.list_remote_subscription_snapshots().expect("subs")[0].used_percent,
+        32.0
+    );
+    let device_a = storage_a.local_device().expect("device a").device_id;
+    assert!(storage_b
+        .list_devices()
+        .expect("devices")
+        .iter()
+        .any(|d| d.device_id == device_a));
+
+    // A wake-up without any change uploads nothing.
+    client_a.notify_local_change();
+    tokio::time::sleep(ten_minutes).await;
+    assert_eq!(uploads(), 3);
+
+    client_a.shutdown();
+    client_b.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_uploads_are_a_minute_apart_while_manual_sync_is_immediate() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "pace-secret".to_string(),
+        ..Default::default()
+    });
+    let uploads = || hub.raw_push_bodies.lock().expect("raw bodies").len();
+    let seconds = std::time::Duration::from_secs;
+    let (storage, client) = start_syncing_desktop(&hub);
+    tokio::time::sleep(seconds(120)).await;
+    assert_eq!(uploads(), 1);
+
+    // Busy for ten minutes: a change every five seconds.
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for i in 0..120 {
+        seed_device_usage_event(&storage, &format!("ev-{i}"), 100, now_ms - 1_000);
+        client.notify_local_change();
+        tokio::time::sleep(seconds(5)).await;
+    }
+    let busy = uploads() - 1;
+    assert!((9..=11).contains(&busy), "{busy} uploads in ten minutes");
+
+    // Nothing is lost: the last changes follow once the minute is over.
+    tokio::time::sleep(seconds(120)).await;
+    let last: serde_json::Value =
+        serde_json::from_str(hub.raw_push_bodies.lock().expect("raw").last().expect("push"))
+            .expect("json");
+    let requests: i64 = last["envelope"]["hourly_deltas"]
+        .as_array()
+        .expect("deltas")
+        .iter()
+        .filter_map(|d| d["request_count"].as_i64())
+        .sum();
+    assert!(requests >= 120, "{requests} of 120 requests uploaded");
+
+    // Two manual syncs and a rename right after each other all go out at once.
+    let before = uploads();
+    client.trigger_now().await.expect("manual sync");
+    client.trigger_now().await.expect("manual sync");
+    assert_eq!(uploads(), before + 2);
+    client.notify_force_push();
+    tokio::time::sleep(seconds(5)).await;
+    assert_eq!(uploads(), before + 3);
+
+    client.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn uploads_survive_a_stream_that_keeps_dropping_and_constant_changes() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "flap-secret".to_string(),
+        flapping_stream: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let uploads = || hub.raw_push_bodies.lock().expect("raw bodies").len();
+    let (storage, client) = start_syncing_desktop(&hub);
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(uploads(), 1);
+
+    // Notified more often than the debounce window, without a pause.
+    for _ in 0..600 {
+        client.notify_local_change();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(uploads(), 1, "nothing changed");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    seed_device_usage_event(&storage, "ev-flap", 100, now_ms - 1_000);
+    for _ in 0..120 {
+        client.notify_local_change();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(uploads(), 2);
+    client.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_whose_answer_got_lost_is_repeated() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "lost-secret".to_string(),
+        ..Default::default()
+    });
+    let uploaded_percent = || {
+        let bodies = hub.raw_push_bodies.lock().expect("raw bodies");
+        let body: serde_json::Value =
+            serde_json::from_str(bodies.last().expect("upload")).expect("json");
+        let percent = body["envelope"]["subscription_snapshots"][0]["used_percent"].as_f64();
+        (bodies.len(), percent)
+    };
+    let seconds = std::time::Duration::from_secs;
+    let (storage, client) = start_syncing_desktop(&hub);
+    let reset = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    observe_quota(&storage, 32.0, reset, reset - 3_600_000);
+    tokio::time::sleep(seconds(120)).await;
+    assert_eq!(uploaded_percent(), (1, Some(32.0)));
+
+    // The Worker stores 40 % but its answer is lost; meanwhile the value is back at 32 %.
+    hub.lost_answers.store(1, Ordering::SeqCst);
+    observe_quota(&storage, 40.0, reset, reset - 3_599_000);
+    client.notify_local_change();
+    tokio::time::sleep(seconds(10)).await;
+    assert_eq!(uploaded_percent(), (2, Some(40.0)));
+    let error = || storage.get_sync_config_state().expect("cfg").last_sync_error;
+    assert!(error().is_some());
+    observe_quota(&storage, 32.0, reset, reset - 3_598_000);
+
+    // Retried without any further change, and only once.
+    tokio::time::sleep(seconds(600)).await;
+    assert_eq!(uploaded_percent(), (3, Some(32.0)));
+    assert_eq!(error(), None);
+    client.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_reading_time_alone_is_uploaded_rarely() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "time-secret".to_string(),
+        ..Default::default()
+    });
+    let uploads = || hub.raw_push_bodies.lock().expect("raw bodies").len();
+    let (storage, client) = start_syncing_desktop(&hub);
+    let observed = chrono::Utc::now().timestamp_millis();
+    let reset = observed + 3_600_000;
+    observe_quota(&storage, 32.0, reset, observed);
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert_eq!(uploads(), 1);
+
+    // One hour of readings a minute apart that all show the same value.
+    for i in 1..=60 {
+        observe_quota(&storage, 32.0, reset, observed + i);
+        client.notify_local_change();
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+    assert!((4..=5).contains(&uploads()), "{} uploads", uploads());
+    client.shutdown();
+}
+
+#[tokio::test]
+async fn switching_encryption_uploads_the_whole_history_again() {
+    use tokvane_collectors::{
+        run_sync_cycle_with_transport, save_sync_connection, set_sync_credentials, SyncConnection,
+        SyncHttpTransport,
+    };
+
+    let url = Some("https://sync.example.workers.dev");
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "mode-secret".to_string(),
+        ..Default::default()
+    });
+    let transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+        state: Arc::clone(&hub),
+    });
+    let storage = Storage::open_in_memory().expect("db");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    seed_device_usage_event(&storage, "ev-mode", 1_000, now_ms - 60_000);
+    let creds = MemoryCredentialStore::new();
+
+    let steps = [(false, "first"), (true, "first"), (true, "second"), (false, "second")];
+    for (encrypted, passphrase) in steps {
+        let connection = SyncConnection {
+            enabled: true,
+            worker_url: url.map(ToString::to_string),
+            bearer_token: Some("mode-secret".to_string()),
+            e2ee_enabled: encrypted,
+            e2ee_passphrase: Some(passphrase.to_string()),
+        };
+        save_sync_connection(&storage, &creds, &connection).expect("save");
+        run_sync_cycle_with_transport(&storage, &creds, transport.as_ref(), false)
+            .await
+            .expect("push");
+
+        // A device that joins now gets everything.
+        let joining = Storage::open_in_memory().expect("joining db");
+        let joining_creds = MemoryCredentialStore::new();
+        set_sync_credentials(&joining_creds, Some("mode-secret"), Some(passphrase))
+            .expect("joining creds");
+        joining
+            .update_sync_config_state(true, url, encrypted, None)
+            .expect("joining cfg");
+        let report = run_sync_cycle_with_transport(
+            &joining,
+            &joining_creds,
+            transport.as_ref(),
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("encrypted={encrypted} {passphrase}: {e}"));
+        assert_eq!(report.applied_hourly_buckets, 1, "encrypted={encrypted} {passphrase}");
+        let joined_id = joining.local_device().expect("device").device_id;
+        hub.plaintext_devices.lock().expect("pt").remove(&joined_id);
+        hub.records.lock().expect("records").retain(|(_, id, _)| *id != joined_id);
+    }
 }
 
 #[tokio::test]
@@ -3844,4 +4300,538 @@ async fn pairing_link_connects_a_device_that_previously_used_another_worker() {
         storage_b.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
         before
     );
+}
+
+/// Requests `viewer` currently shows for the device behind `source`.
+fn requests_seen(viewer: &Storage, source: &Storage) -> i64 {
+    let filter = AnalyticsFilter {
+        start_ms: 0,
+        end_ms: i64::MAX / 2,
+        all_time: true,
+        device_id: Some(source.local_device().expect("device").device_id),
+        provider_id: None,
+        tz_offset_minutes: 0,
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let tokens = viewer.query_overview(&filter, now_ms).expect("overview").total_tokens;
+    tokens / 650 // What `seed_device_usage_event` adds with 100 input tokens.
+}
+
+async fn live_numbers_follow_the_viewer(passphrase: Option<&str>) {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "live-secret".to_string(),
+        live_channel: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let uploads = || hub.raw_push_bodies.lock().expect("raw bodies").len();
+    let live = || hub.live_usage.lock().expect("live usage").len();
+    let millis = std::time::Duration::from_millis;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (source, client_a) = start_syncing_desktop_with(&hub, passphrase);
+    let (viewer, client_b) = start_syncing_desktop_with(&hub, passphrase);
+    let change = |id: &str| {
+        seed_device_usage_event(&source, id, 100, now_ms - 1_000);
+        client_a.notify_local_change();
+    };
+    tokio::time::sleep(millis(120_000)).await;
+
+    // Nobody is looking: only the regular upload runs, and the viewer still gets it.
+    change("ev-unwatched");
+    tokio::time::sleep(millis(30_000)).await;
+    assert_eq!(live(), 0);
+    assert_eq!(requests_seen(&viewer, &source), 1);
+
+    // The minute until the next upload has just begun; opening the app shows the gap at once.
+    change("ev-waiting");
+    tokio::time::sleep(millis(1_000)).await;
+    assert_eq!(requests_seen(&viewer, &source), 1);
+    let uploads_before = uploads();
+    let pulled_before = viewer.get_sync_config_state().expect("cfg").last_pull_watermark_ms;
+    client_b.set_viewing(true);
+    tokio::time::sleep(millis(500)).await;
+    assert_eq!(requests_seen(&viewer, &source), 2);
+
+    tokio::time::sleep(millis(2_000)).await;
+    change("ev-watched");
+    tokio::time::sleep(millis(500)).await;
+    assert_eq!(requests_seen(&viewer, &source), 3);
+    assert_eq!(uploads(), uploads_before, "live numbers need no upload");
+    assert_eq!(
+        viewer.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
+        pulled_before,
+        "live numbers must not skip stored ones"
+    );
+
+    // Constant changes are bundled, and the last one always arrives.
+    let live_before = live();
+    for i in 0..100 {
+        change(&format!("ev-burst-{i}"));
+        tokio::time::sleep(millis(200)).await;
+    }
+    tokio::time::sleep(millis(2_000)).await;
+    let sent = live() - live_before;
+    assert!((8..=12).contains(&sent), "{sent} live messages in 20 seconds");
+    assert_eq!(requests_seen(&viewer, &source), 103);
+
+    // A change that alters no number, and any change after the viewer left, stay quiet.
+    client_a.notify_local_change();
+    tokio::time::sleep(millis(60_000)).await;
+    let live_before = live();
+    client_a.notify_local_change();
+    client_b.set_viewing(false);
+    tokio::time::sleep(millis(1_000)).await;
+    change("ev-after");
+    tokio::time::sleep(millis(90_000)).await;
+    assert!(live() - live_before <= 1);
+    assert_eq!(requests_seen(&viewer, &source), 104, "the regular upload brings it");
+
+    let messages = hub.live_usage.lock().expect("live usage").join("\n");
+    assert!(hub.sse_txs.lock().expect("sse lock").is_empty(), "the live channel suffices");
+    assert!(!messages.contains("secret-session") && !messages.contains("private-secret"));
+    assert_eq!(messages.contains("claude"), passphrase.is_none());
+    client_a.shutdown();
+    client_b.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_numbers_reach_a_viewer_within_seconds() {
+    live_numbers_follow_the_viewer(None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_numbers_are_encrypted_when_sync_is() {
+    live_numbers_follow_the_viewer(Some("correct horse battery")).await;
+}
+
+/// Two desktops on one Worker with the live channel; the second one is being looked at.
+async fn source_and_viewer() -> (
+    Arc<MockWorkerTransportState>,
+    (Storage, tokvane_collectors::SyncClientHandle),
+    (Storage, tokvane_collectors::SyncClientHandle),
+) {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "live-secret".to_string(),
+        live_channel: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let source = start_syncing_desktop(&hub);
+    let viewer = start_syncing_desktop(&hub);
+    viewer.1.set_viewing(true);
+    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+    (hub, source, viewer)
+}
+
+/// A new reading of the quota window `start_syncing_desktop` created, later than everything so far.
+fn change_quota(storage: &Storage, used_percent: f64) {
+    // Paused time does not move the wall clock that timestamps come from.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let resets_at_ms = storage.list_observed_rate_limits().expect("limits")[0].resets_at_ms;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    observe_quota(storage, used_percent, resets_at_ms.expect("reset"), now_ms);
+}
+
+fn quota_seen(viewer: &Storage) -> f64 {
+    viewer.list_remote_subscription_snapshots().expect("snapshots")[0].used_percent
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_pull_does_not_undo_live_numbers() {
+    let (hub, (source, client_a), (viewer, client_b)) = source_and_viewer().await;
+    let seconds = std::time::Duration::from_secs;
+
+    // The viewer is still receiving the stored copy while newer numbers arrive live.
+    hub.pull_delay_secs.store(4, Ordering::SeqCst);
+    source.request_full_rollup_push(0).expect("full push");
+    let uploading = client_a.clone();
+    let upload = tokio::spawn(async move { uploading.trigger_now().await });
+    tokio::time::sleep(seconds(1)).await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    seed_device_usage_event(&source, "ev-live", 100, now_ms - 1_000);
+    change_quota(&source, 40.0);
+    client_a.notify_local_change();
+    tokio::time::sleep(seconds(2)).await;
+    for second in 3..70 {
+        let seen = (requests_seen(&viewer, &source), quota_seen(&viewer));
+        assert_eq!(seen, (1, 40.0), "after {second} s");
+        tokio::time::sleep(seconds(1)).await;
+    }
+    upload.await.expect("task").expect("upload");
+    client_a.shutdown();
+    client_b.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quota_that_returns_to_its_stored_value_is_corrected_everywhere() {
+    let (_hub, (source, client_a), (viewer, client_b)) = source_and_viewer().await;
+    let seconds = std::time::Duration::from_secs;
+
+    // Right after an upload, so the detour is only ever sent live.
+    client_a.trigger_now().await.expect("upload");
+    change_quota(&source, 40.0);
+    client_a.notify_local_change();
+    tokio::time::sleep(seconds(3)).await;
+    assert_eq!(quota_seen(&viewer), 40.0);
+    client_b.set_viewing(false);
+    tokio::time::sleep(seconds(1)).await;
+    change_quota(&source, 32.0);
+    client_a.notify_local_change();
+    tokio::time::sleep(seconds(90)).await;
+    assert_eq!(quota_seen(&viewer), 32.0);
+    client_a.shutdown();
+    client_b.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_pull_is_repeated_without_another_announcement() {
+    for live in [true, false] {
+        let hub = Arc::new(MockWorkerTransportState {
+            expected_token: "retry-secret".to_string(),
+            live_channel: AtomicBool::new(live),
+            ..Default::default()
+        });
+        let seconds = std::time::Duration::from_secs;
+        let (source, client_a) = start_syncing_desktop(&hub);
+        let (viewer, client_b) = start_syncing_desktop(&hub);
+        tokio::time::sleep(seconds(120)).await;
+
+        hub.failing_pulls.store(true, Ordering::SeqCst);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        seed_device_usage_event(&source, "ev", 100, now_ms - 1_000);
+        client_a.notify_local_change();
+        tokio::time::sleep(seconds(10)).await;
+        hub.failing_pulls.store(false, Ordering::SeqCst);
+        assert_eq!(requests_seen(&viewer, &source), 0);
+        tokio::time::sleep(seconds(60)).await;
+        assert_eq!(requests_seen(&viewer, &source), 1, "live channel: {live}");
+        client_a.shutdown();
+        client_b.shutdown();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_live_channel_survives_outages() {
+    for (refused, uses_event_stream) in [(1, false), (3, true)] {
+        let hub = Arc::new(MockWorkerTransportState {
+            expected_token: "outage-secret".to_string(),
+            live_channel: AtomicBool::new(true),
+            refused_live: AtomicUsize::new(refused),
+            ..Default::default()
+        });
+        let (_storage, client) = start_syncing_desktop(&hub);
+        let connected = || !hub.live_peers.lock().expect("peers lock").is_empty();
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        assert_eq!(hub.sse_txs.lock().expect("sse lock").len() == 1, uses_event_stream);
+        assert_eq!(connected(), !uses_event_stream);
+        // A healthy event stream must not keep the device off the live channel for good.
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+            for tx in hub.sse_txs.lock().expect("sse lock").iter() {
+                let _ = tx.send(b": keepalive\n\n".to_vec());
+            }
+        }
+        assert!(connected());
+        client.shutdown();
+    }
+}
+
+/// Moves to another Worker while the background task is reading the credentials of the first one.
+struct SwitchingCredentials {
+    storage: Storage,
+    client: Mutex<Option<tokvane_collectors::SyncClientHandle>>,
+}
+
+impl CredentialManager for SwitchingCredentials {
+    fn set_api_key(&self, _: &str, _: &str) -> tokvane_collectors::CollectorResult<()> {
+        unreachable!()
+    }
+    fn get_api_key(&self, _: &str) -> tokvane_collectors::CollectorResult<Option<String>> {
+        if let Some(client) = self.client.lock().expect("client lock").take() {
+            self.storage
+                .update_sync_config_state(true, Some("https://new.example"), false, None)
+                .expect("switch");
+            client.reconfigure();
+        }
+        Ok(Some("switch-secret".to_string()))
+    }
+    fn delete_api_key(&self, _: &str) -> tokvane_collectors::CollectorResult<()> {
+        unreachable!()
+    }
+    fn has_api_key(&self, _: &str) -> tokvane_collectors::CollectorResult<bool> {
+        Ok(true)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_never_outlives_the_settings_it_was_opened_with() {
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "switch-secret".to_string(),
+        live_channel: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let storage = Storage::open_in_memory().expect("db");
+    storage
+        .update_sync_config_state(true, Some("https://old.example"), false, None)
+        .expect("cfg");
+    let credentials = Arc::new(SwitchingCredentials {
+        storage: storage.clone(),
+        client: Mutex::new(None),
+    });
+    let client = tokvane_collectors::SyncClientHandle::with_transport(
+        storage.clone(),
+        credentials.clone(),
+        Arc::new(MockWorkerTransport { state: Arc::clone(&hub) }),
+    );
+    *credentials.client.lock().expect("client lock") = Some(client.clone());
+    client.start_background(|_| {});
+    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+    let opened = hub.live_urls.lock().expect("urls lock").clone();
+    assert!(opened.last().expect("connected").starts_with("https://new.example/"));
+    let outdated_open = |hub: &MockWorkerTransportState| {
+        let peers = hub.live_peers.lock().expect("peers lock");
+        peers.iter().zip(&opened).any(|(peer, url)| {
+            !url.starts_with("https://new.example/") && !peer.tx.is_closed()
+        })
+    };
+    assert!(!outdated_open(&hub));
+
+    // Closed as soon as a change begins, reopened only once it is complete.
+    let guard = client.lock_configuration().await;
+    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+    let open = || hub.live_peers.lock().expect("peers lock").iter().any(|p| !p.tx.is_closed());
+    assert!(!open());
+    assert_eq!(hub.live_urls.lock().expect("urls lock").len(), opened.len());
+    drop(guard);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert!(open());
+    client.shutdown();
+}
+
+/// Commits a change stamped before the running upload while that upload is on its way.
+struct LateCommitTransport {
+    worker: MockWorkerTransport,
+    db: PathBuf,
+    late: AtomicBool,
+}
+
+impl tokvane_collectors::SyncHttpTransport for LateCommitTransport {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer_token: &'a str,
+        json_body: &'a str,
+    ) -> tokvane_collectors::SyncBoxFuture<'a, tokvane_collectors::CollectorResult<(u16, String)>>
+    {
+        if self.late.swap(false, Ordering::SeqCst) {
+            let body: serde_json::Value = serde_json::from_str(json_body).expect("push body");
+            rusqlite::Connection::open(&self.db)
+                .and_then(|conn| {
+                    conn.execute(
+                        "UPDATE usage_hourly_rollups
+                         SET request_count = request_count + 1, updated_at_ms = ?1",
+                        [body["envelope"]["generated_at_ms"].as_i64()],
+                    )
+                })
+                .expect("late commit");
+        }
+        self.worker.post_json(url, bearer_token, json_body)
+    }
+
+    fn get_with_bearer<'a>(
+        &'a self,
+        url: &'a str,
+        bearer_token: &'a str,
+    ) -> tokvane_collectors::SyncBoxFuture<'a, tokvane_collectors::CollectorResult<(u16, String)>>
+    {
+        self.worker.get_with_bearer(url, bearer_token)
+    }
+
+    fn open_sse_stream<'a>(
+        &'a self,
+        url: &'a str,
+        bearer_token: &'a str,
+    ) -> tokvane_collectors::SyncBoxFuture<
+        'a,
+        tokvane_collectors::CollectorResult<(u16, Box<dyn tokvane_collectors::SseByteStream>)>,
+    > {
+        self.worker.open_sse_stream(url, bearer_token)
+    }
+}
+
+#[tokio::test]
+async fn a_change_committed_during_an_upload_is_sent_by_the_next_one() {
+    let dir = tempdir().expect("dir");
+    let db = dir.path().join("late.sqlite");
+    let hub = Arc::new(MockWorkerTransportState {
+        expected_token: "late-secret".to_string(),
+        ..Default::default()
+    });
+    let storage = Storage::open_file(&db).expect("db");
+    storage
+        .update_sync_config_state(true, Some("https://sync.example.workers.dev"), false, None)
+        .expect("cfg");
+    let creds = Arc::new(MemoryCredentialStore::new());
+    tokvane_collectors::set_sync_credentials(creds.as_ref(), Some("late-secret"), None)
+        .expect("creds");
+    let client = tokvane_collectors::SyncClientHandle::with_transport(
+        storage.clone(),
+        creds,
+        Arc::new(LateCommitTransport {
+            worker: MockWorkerTransport { state: Arc::clone(&hub) },
+            db,
+            late: AtomicBool::new(true),
+        }),
+    );
+    seed_device_usage_event(&storage, "ev", 100, chrono::Utc::now().timestamp_millis() - 1_000);
+    for expected in [1, 2] {
+        client.trigger_now().await.expect("sync");
+        let device_id = storage.local_device().expect("device").device_id;
+        let devices = hub.plaintext_devices.lock().expect("pt lock");
+        let stored = devices[&device_id].hourly.values().next().expect("bucket").1.clone();
+        assert_eq!(stored["request_count"], expected);
+    }
+}
+
+/// Credential store whose `budget`-th change and all later ones fail.
+struct BrokenCredentials {
+    inner: MemoryCredentialStore,
+    budget: AtomicUsize,
+}
+
+impl BrokenCredentials {
+    fn spend(&self) -> tokvane_collectors::CollectorResult<()> {
+        self.budget
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .map(|_| ())
+            .map_err(|_| tokvane_collectors::CollectorError::Credential("denied".to_string()))
+    }
+}
+
+impl CredentialManager for BrokenCredentials {
+    fn set_api_key(&self, id: &str, value: &str) -> tokvane_collectors::CollectorResult<()> {
+        self.spend()?;
+        self.inner.set_api_key(id, value)
+    }
+    fn get_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<Option<String>> {
+        self.inner.get_api_key(id)
+    }
+    fn delete_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<()> {
+        self.spend()?;
+        self.inner.delete_api_key(id)
+    }
+    fn has_api_key(&self, id: &str) -> tokvane_collectors::CollectorResult<bool> {
+        self.inner.has_api_key(id)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_is_only_ever_sent_to_its_own_worker() {
+    use tokvane_collectors::{
+        save_sync_connection, SyncConnection, SYNC_BEARER_TOKEN_KEY, SYNC_E2EE_PASSPHRASE_KEY,
+    };
+
+    let seconds = std::time::Duration::from_secs;
+    let text = |value: &str| Some(value.to_string());
+    let old = SyncConnection {
+        enabled: true,
+        worker_url: text("https://old.example/"),
+        bearer_token: text("old-token"),
+        e2ee_enabled: true,
+        e2ee_passphrase: text("old-pass"),
+    };
+    let new = SyncConnection {
+        worker_url: text("https://new.example"),
+        bearer_token: text("new-token"),
+        e2ee_passphrase: text("new-pass"),
+        ..old.clone()
+    };
+    let without_passphrase = SyncConnection { e2ee_passphrase: None, ..new.clone() };
+    let without_token = SyncConnection { bearer_token: text(" "), ..new.clone() };
+    let disabled = SyncConnection { enabled: false, e2ee_passphrase: None, ..without_token.clone() };
+    let same = SyncConnection { bearer_token: None, e2ee_passphrase: None, ..old.clone() };
+    let retyped = old.clone();
+    let rotated = SyncConnection {
+        bearer_token: text("old-token2"),
+        e2ee_passphrase: text("other-pass"),
+        ..old.clone()
+    };
+    let decrypted = SyncConnection { e2ee_enabled: false, e2ee_passphrase: None, ..rotated.clone() };
+    let everything = usize::MAX;
+
+    // What the user enters, how many credential changes succeed, whether saving succeeds, and
+    // the address, token and passphrase stored afterwards.
+    type Stored = (&'static str, Option<&'static str>, Option<&'static str>);
+    let untouched: Stored = ("https://old.example", Some("old-token"), Some("old-pass"));
+    let no_token: Stored = ("https://old.example", None, Some("old-pass"));
+    let cases: [(&SyncConnection, usize, bool, Stored); 16] = [
+        (&without_passphrase, everything, false, untouched),
+        (&without_token, everything, false, untouched),
+        (&same, everything, true, untouched),
+        (&disabled, everything, true, ("https://new.example", None, None)),
+        (&new, everything, true, ("https://new.example", Some("new-token"), Some("new-pass"))),
+        (&new, 0, false, untouched),
+        (&new, 1, false, no_token),
+        (&new, 2, false, ("https://new.example", None, Some("new-pass"))),
+        (&new, 3, true, ("https://new.example", Some("new-token"), Some("new-pass"))),
+        // At the same address nothing may be sent either unless everything was saved.
+        (&retyped, 0, true, untouched),
+        (&rotated, 0, false, untouched),
+        (&rotated, 1, false, no_token),
+        (&rotated, 2, false, ("https://old.example", None, Some("other-pass"))),
+        (&rotated, 3, true, ("https://old.example", Some("old-token2"), Some("other-pass"))),
+        (&decrypted, 1, false, no_token),
+        (&decrypted, 2, true, ("https://old.example", Some("old-token2"), Some("old-pass"))),
+    ];
+    for (index, (entered, budget, succeeds, expected)) in cases.into_iter().enumerate() {
+        let hub = Arc::new(MockWorkerTransportState {
+            expected_token: "old-token".to_string(),
+            live_channel: AtomicBool::new(true),
+            ..Default::default()
+        });
+        let storage = Storage::open_in_memory().expect("db");
+        let creds = Arc::new(BrokenCredentials {
+            inner: MemoryCredentialStore::new(),
+            budget: AtomicUsize::new(everything),
+        });
+        save_sync_connection(&storage, creds.as_ref(), &old).expect("old connection");
+        let client = tokvane_collectors::SyncClientHandle::with_transport(
+            storage.clone(),
+            creds.clone(),
+            Arc::new(MockWorkerTransport { state: Arc::clone(&hub) }),
+        );
+        client.start_background(|_| {});
+        tokio::time::sleep(seconds(5)).await;
+        let contacts_before = hub.contacts.lock().expect("contacts").len();
+
+        creds.budget.store(budget, Ordering::SeqCst);
+        {
+            let _guard = client.lock_configuration().await;
+            let saved = save_sync_connection(&storage, creds.as_ref(), entered);
+            assert_eq!(saved.is_ok(), succeeds, "case {index}: {saved:?}");
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        seed_device_usage_event(&storage, "ev", 100, now_ms - 1_000);
+        client.notify_local_change();
+        tokio::time::sleep(seconds(60)).await;
+        client.shutdown();
+
+        let secret = |key| creds.get_api_key(key).expect("secret");
+        let cfg = storage.get_sync_config_state().expect("cfg");
+        let stored = (cfg.worker_url, secret(SYNC_BEARER_TOKEN_KEY), secret(SYNC_E2EE_PASSPHRASE_KEY));
+        let (url, token, passphrase) = expected;
+        assert_eq!(
+            (stored.0.as_deref(), stored.1.as_deref(), stored.2.as_deref()),
+            (Some(url), token, passphrase),
+            "case {index}"
+        );
+        let contacts = hub.contacts.lock().expect("contacts");
+        let used = |host: &str| contacts.iter().any(|(h, _)| h == host);
+        assert_eq!(contacts.len() > contacts_before, token.is_some(), "case {index}");
+        assert!(used("old.example"));
+        assert_eq!(used("new.example"), token == Some("new-token"), "case {index}");
+        for (host, token) in contacts.iter() {
+            assert_eq!(host.split('.').next(), token.split('-').next(), "case {index}");
+        }
+        let bodies = hub.raw_push_bodies.lock().expect("raw bodies");
+        assert!(bodies.iter().all(|b| b.contains("\"mode\":\"e2ee\"")), "case {index}");
+    }
 }

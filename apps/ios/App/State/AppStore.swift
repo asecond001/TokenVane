@@ -329,6 +329,7 @@ public final class AppStore {
     private let core: CoreClientActor?
     private let secrets: SecretStoring
     private var syncCoordinator: SyncCoordinator?
+    private var widgetRefreshPending = false
     private let resetNotifier: QuotaResetNotifier
     private var isSceneActive = false
     private var queuedResetBanners: [String] = []
@@ -403,6 +404,9 @@ public final class AppStore {
             }
             coordinator.onDataUpdated = { [weak self] in
                 await self?.reloadAllData()
+            }
+            coordinator.onLiveDataUpdated = { [weak self] in
+                await self?.reloadAllData(includingWidgets: false)
             }
             coordinator.onBackgroundSyncCompleted = { [weak self] in
                 await self?.refreshWidgetsAndActivitiesFromLocal()
@@ -537,8 +541,12 @@ public final class AppStore {
         }
     }
 
-    public func reloadAllData() async {
+    /// - Parameter includingWidgets: widgets, Live Activities and reset alerts follow with every regular sync;
+    ///   refreshing them for each live number would cost battery without a visible gain.
+    public func reloadAllData(includingWidgets: Bool = true) async {
         guard let core else { return }
+        // Stays set if a live number supersedes this reload, so the one that finishes takes care of it.
+        if includingWidgets { widgetRefreshPending = true }
         dataEpoch &+= 1
         invalidateReportCaches()
         reloadGeneration &+= 1
@@ -628,7 +636,8 @@ public final class AppStore {
             self.latestPairingURI = buildCurrentPairingURI(from: boot)
             self.lastErrorMessage = nil
 
-            if !isDemoMode && !stageDemoPairing {
+            if widgetRefreshPending && !isDemoMode && !stageDemoPairing {
+                widgetRefreshPending = false
                 let snapshot = try? await core.refreshWidgetSnapshot()
                 await LiveActivityManager.shared.refreshActiveActivities(
                     subscriptions: boot.mergedSubscriptions,
@@ -1152,14 +1161,21 @@ public final class AppStore {
         guard let core else { return false }
         syncSetupGeneration &+= 1
         do {
-            try await core.saveSyncConnection(
-                enabled: enabled,
-                workerURL: workerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : workerURL,
-                bearerToken: bearerToken,
-                e2eeEnabled: e2eeEnabled,
-                passphrase: e2eePassphrase,
-                secrets: secrets
-            )
+            let save = {
+                try await core.saveSyncConnection(
+                    enabled: enabled,
+                    workerURL: workerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : workerURL,
+                    bearerToken: bearerToken,
+                    e2eeEnabled: e2eeEnabled,
+                    passphrase: e2eePassphrase,
+                    secrets: self.secrets
+                )
+            }
+            if let syncCoordinator {
+                try await syncCoordinator.changingConnection(save)
+            } else {
+                try await save()
+            }
             // Publish the new config before bumping the revision so editors re-hydrate from it,
             // and invalidate any in-flight reload that still carries the previous config.
             self.bootstrap = try await core.getBootstrap()

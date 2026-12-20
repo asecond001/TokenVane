@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -26,6 +27,7 @@ use crate::pricing::{
     resolve_pricing,
 };
 use crate::storage::migrations::run_migrations;
+use crate::sync_crypto::clear_key_cache;
 use crate::subscription::{
     compute_subscription_catalog_hash, evaluate_subscription_plan, subscription_plan_templates,
     WindowUsageSample,
@@ -126,6 +128,7 @@ pub struct Storage {
     event_count: Arc<Mutex<EventCountCache>>,
     pricing_cache: Arc<Mutex<Option<Vec<ModelPricingEntry>>>>,
     local_device_cache: Arc<Mutex<Option<DeviceRecord>>>,
+    live: Arc<Mutex<LiveNumbers>>,
 }
 
 /// Cached `usage_events` row count; `epoch` bumps on every committed insert batch.
@@ -174,6 +177,7 @@ impl Storage {
             event_count: Arc::new(Mutex::new(EventCountCache::default())),
             pricing_cache: Arc::new(Mutex::new(None)),
             local_device_cache: Arc::new(Mutex::new(None)),
+            live: Arc::default(),
         })
     }
 
@@ -189,6 +193,7 @@ impl Storage {
             event_count: Arc::new(Mutex::new(EventCountCache::default())),
             pricing_cache: Arc::new(Mutex::new(None)),
             local_device_cache: Arc::new(Mutex::new(None)),
+            live: Arc::default(),
         })
     }
 

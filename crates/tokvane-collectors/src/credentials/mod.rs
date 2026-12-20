@@ -28,6 +28,21 @@ impl OsKeyringStore {
         keyring::Entry::new(SERVICE_NAME, provider_id)
             .map_err(|e| CollectorError::Credential(format!("Failed to initialize keyring entry: {e}")))
     }
+
+    /// Stops at the first entry that cannot be deleted.
+    fn delete_entries(entries: &[keyring::Entry]) -> CollectorResult<()> {
+        for entry in entries {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(e) => {
+                    return Err(CollectorError::Credential(format!(
+                        "Failed to delete API key from OS keyring: {e}"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CredentialManager for OsKeyringStore {
@@ -64,13 +79,10 @@ impl CredentialManager for OsKeyringStore {
     }
 
     fn delete_api_key(&self, provider_id: &str) -> CollectorResult<()> {
-        let entry = Self::entry(provider_id)?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(CollectorError::Credential(format!(
-                "Failed to delete API key from OS keyring: {e}"
-            ))),
-        }
+        // The legacy entry goes first; otherwise the next read would bring the secret back.
+        let legacy = keyring::Entry::new(LEGACY_SERVICE_NAME, provider_id)
+            .map_err(|e| CollectorError::Credential(format!("Failed to initialize keyring entry: {e}")))?;
+        Self::delete_entries(&[legacy, Self::entry(provider_id)?])
     }
 
     fn has_api_key(&self, provider_id: &str) -> CollectorResult<bool> {
@@ -146,6 +158,26 @@ mod tests {
             keyring::default::default_credential_builder().persistence(),
             CredentialPersistence::UntilDelete
         ));
+    }
+
+    #[test]
+    fn deleting_covers_the_legacy_entry_and_stops_at_failures() {
+        use keyring::mock::MockCredential;
+        let entry = || {
+            let entry = keyring::Entry::new_with_credential(Box::new(MockCredential::default()));
+            entry.set_password("secret").expect("set");
+            entry
+        };
+        let entries = [entry(), entry()];
+        let mock: &MockCredential = entries[0].get_credential().downcast_ref().expect("mock");
+        mock.set_error(keyring::Error::Invalid("denied".to_string(), "test".to_string()));
+        OsKeyringStore::delete_entries(&entries).expect_err("denied");
+        assert_eq!(entries[1].get_password().expect("still there"), "secret");
+        // A retry succeeds, also with an entry that is gone already.
+        for _ in 0..2 {
+            OsKeyringStore::delete_entries(&entries).expect("retry");
+            assert!(entries.iter().all(|e| matches!(e.get_password(), Err(keyring::Error::NoEntry))));
+        }
     }
 
     #[test]

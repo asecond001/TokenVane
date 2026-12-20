@@ -12,12 +12,12 @@ use tokvane_collectors::providers::official_api::{
 use tokvane_collectors::quota_refresh::{activity_refresh_kind, QuotaRefreshKind};
 use tokvane_collectors::{
     build_sync_pairing_uri, bump_provider_auth_epoch, clear_sync_credentials as clear_sync_creds,
-    current_provider_auth_epoch, has_sync_credentials, is_cli_auth_pause_error,
+    current_provider_auth_epoch, is_cli_auth_pause_error,
     normalize_worker_url, parse_sync_pairing_link, provision_worker, refresh_provider_balance as collect_provider_balance,
     refresh_provider_balance_force as collect_provider_balance_force,
-    set_sync_credentials as set_sync_creds, BalanceRefreshOutcome, CliLoginSessionState,
+    save_sync_connection, BalanceRefreshOutcome, CliLoginSessionState,
     CliLoginSessionStatus, CloudSyncProvisionRequest, CollectorError, CredentialManager,
-    ProvisionStep, ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
+    ProvisionStep, ScanReport, SyncConnection, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
     SYNC_E2EE_PASSPHRASE_KEY, worker_url_host,
 };
 use tokvane_core::account_quota::MergedSubscriptionSnapshot;
@@ -33,7 +33,6 @@ use tokvane_core::domain::{
     SubscriptionPlanTemplate, SyncEnvelopeV1,
 };
 use tokvane_core::subscription::SubscriptionPlanStatus;
-use tokvane_core::sync_crypto::generate_kdf_salt_hex;
 use tokvane_core::{CoreError, Storage};
 
 use crate::state::AppState;
@@ -1451,54 +1450,6 @@ pub async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatusVie
     run_blocking(move || sync_client.status_view().map_err(IpcError::from)).await
 }
 
-fn resolve_missing_e2ee_salt(
-    storage: &Storage,
-    e2ee_enabled: bool,
-) -> Result<Option<String>, IpcError> {
-    if !e2ee_enabled {
-        return Ok(None);
-    }
-    let current = storage.get_sync_config_state().map_err(IpcError::from)?;
-    if current
-        .e2ee_kdf_salt_hex
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_none()
-    {
-        Ok(Some(generate_kdf_salt_hex().map_err(IpcError::from)?))
-    } else {
-        Ok(None)
-    }
-}
-
-#[tauri::command]
-pub async fn update_sync_config(
-    state: State<'_, AppState>,
-    enabled: bool,
-    worker_url: Option<String>,
-    e2ee_enabled: bool,
-) -> Result<SyncStatusView, IpcError> {
-    let storage = state.storage.clone();
-    let sync_client = state.sync_client.clone();
-    let guard = sync_client.lock_configuration().await;
-    run_blocking(move || {
-        let _guard = guard;
-        let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;
-        storage
-            .update_sync_config_state(
-                enabled,
-                worker_url.as_deref(),
-                e2ee_enabled,
-                salt.as_deref(),
-            )
-            .map_err(IpcError::from)?;
-        sync_client.reconfigure();
-        sync_client.status_view().map_err(IpcError::from)
-    })
-    .await
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncPairingBundle {
     pub pairing_uri: String,
@@ -1556,51 +1507,14 @@ pub async fn save_cloud_sync_setup(
     let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
     let _guard = guard;
-    let normalized_url = match worker_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(normalize_worker_url(Some(raw)).map_err(IpcError::from)?),
-        None => {
-            if enabled {
-                return Err(IpcError::new(
-                    "VALIDATION_ERROR",
-                    "请填写 Worker 服务地址",
-                ));
-            }
-            None
-        }
+    let connection = SyncConnection {
+        enabled,
+        worker_url,
+        bearer_token,
+        e2ee_enabled,
+        e2ee_passphrase,
     };
-
-    set_sync_creds(
-        credentials.as_ref(),
-        bearer_token.as_deref(),
-        e2ee_passphrase.as_deref(),
-    )
-    .map_err(IpcError::from)?;
-
-    let (has_bearer, has_passphrase) =
-        has_sync_credentials(credentials.as_ref()).map_err(IpcError::from)?;
-    if enabled && !has_bearer {
-        return Err(IpcError::new(
-            "VALIDATION_ERROR",
-            "请填写或生成访问令牌 (SYNC_TOKEN)",
-        ));
-    }
-    if enabled && e2ee_enabled && !has_passphrase {
-        return Err(IpcError::new(
-            "VALIDATION_ERROR",
-            "开启端到端加密时请填写或生成加密口令",
-        ));
-    }
-
-    let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;
-
-    storage
-        .update_sync_config_state(
-            enabled,
-            normalized_url.as_deref(),
-            e2ee_enabled,
-            salt.as_deref(),
-        )
-        .map_err(IpcError::from)?;
+    save_sync_connection(&storage, credentials.as_ref(), &connection).map_err(sync_setup_error)?;
     sync_client.reconfigure();
     sync_client.status_view().map_err(IpcError::from)
     })
@@ -1634,6 +1548,12 @@ fn build_sync_pairing_bundle(
     } else {
         None
     };
+
+    // The settings may have been changed between these reads; never mix two Workers in one link.
+    let current = storage.get_sync_config_state().map_err(IpcError::from)?;
+    if (&current.worker_url, current.e2ee_enabled) != (&cfg.worker_url, cfg.e2ee_enabled) {
+        return Err(IpcError::new("VALIDATION_ERROR", "同步设置刚刚更改，请重试"));
+    }
 
     let includes_passphrase = passphrase.is_some();
     let pairing_uri = build_sync_pairing_uri(
@@ -1691,8 +1611,8 @@ pub struct SyncPairingConnectResult {
     pub initial_sync_error: Option<String>,
 }
 
-/// Show pairing problems as plain text, without the collector error category prefix.
-fn pairing_error(err: CollectorError) -> IpcError {
+/// Show problems with the entered or scanned connection as plain text, without the collector error category prefix.
+fn sync_setup_error(err: CollectorError) -> IpcError {
     match err {
         CollectorError::Compliance(message) => IpcError::new("VALIDATION_ERROR", message),
         other => IpcError::from(other),
@@ -1723,7 +1643,7 @@ pub async fn inspect_sync_pairing_link(
                     ),
                 })?,
         };
-        let pairing = parse_sync_pairing_link(&link).map_err(pairing_error)?;
+        let pairing = parse_sync_pairing_link(&link).map_err(sync_setup_error)?;
         let cfg = storage.get_sync_config_state().map_err(IpcError::from)?;
         let disables_e2ee = cfg.enabled && cfg.e2ee_enabled && !pairing.e2ee_enabled;
         let replaces_worker_host = cfg
@@ -1747,18 +1667,18 @@ pub async fn connect_sync_pairing_link(
     state: State<'_, AppState>,
     link: String,
 ) -> Result<SyncPairingConnectResult, IpcError> {
-    let pairing = parse_sync_pairing_link(&link).map_err(pairing_error)?;
+    let pairing = parse_sync_pairing_link(&link).map_err(sync_setup_error)?;
     state
         .sync_client
         .connect_pairing(pairing)
         .await
-        .map_err(pairing_error)?;
+        .map_err(sync_setup_error)?;
     let initial_sync_error = match state.sync_client.trigger_now().await {
         Ok(report) => {
             let _ = app.emit("usage-updated", &report);
             None
         }
-        Err(err) => Some(pairing_error(err).message),
+        Err(err) => Some(sync_setup_error(err).message),
     };
     let sync_client = state.sync_client.clone();
     let status =
@@ -1796,19 +1716,18 @@ pub async fn provision_cloud_sync_worker(
         let credentials = Arc::clone(&state.credentials);
         let storage = state.storage.clone();
         let sync_client = state.sync_client.clone();
-        let bearer_token = artifacts.bearer_token.clone();
-        let passphrase = artifacts.e2ee_passphrase.clone();
-        let worker_url = artifacts.worker_url.clone();
-        let e2ee_enabled = req.e2ee_enabled;
+        let connection = SyncConnection {
+            enabled: true,
+            worker_url: Some(artifacts.worker_url.clone()),
+            bearer_token: Some(artifacts.bearer_token.clone()),
+            e2ee_enabled: req.e2ee_enabled,
+            e2ee_passphrase: artifacts.e2ee_passphrase.clone(),
+        };
         let guard = sync_client.lock_configuration().await;
         run_blocking(move || {
             let _guard = guard;
-            set_sync_creds(credentials.as_ref(), Some(&bearer_token), passphrase.as_deref())
-                .map_err(IpcError::from)?;
-            let salt = resolve_missing_e2ee_salt(&storage, e2ee_enabled)?;
-            storage
-                .update_sync_config_state(true, Some(&worker_url), e2ee_enabled, salt.as_deref())
-                .map_err(IpcError::from)?;
+            save_sync_connection(&storage, credentials.as_ref(), &connection)
+                .map_err(sync_setup_error)?;
             storage
                 .request_full_rollup_push(Utc::now().timestamp_millis())
                 .map_err(IpcError::from)?;
@@ -1866,33 +1785,14 @@ pub async fn provision_cloud_sync_worker(
 }
 
 #[tauri::command]
-pub async fn set_sync_credentials(
-    state: State<'_, AppState>,
-    bearer_token: Option<String>,
-    e2ee_passphrase: Option<String>,
-) -> Result<SyncStatusView, IpcError> {
-    let credentials = Arc::clone(&state.credentials);
-    let sync_client = state.sync_client.clone();
-    run_blocking(move || {
-        set_sync_creds(
-            credentials.as_ref(),
-            bearer_token.as_deref(),
-            e2ee_passphrase.as_deref(),
-        )
-        .map_err(IpcError::from)?;
-        sync_client.reconfigure();
-        sync_client.status_view().map_err(IpcError::from)
-    })
-    .await
-}
-
-#[tauri::command]
 pub async fn clear_sync_credentials(
     state: State<'_, AppState>,
 ) -> Result<SyncStatusView, IpcError> {
     let credentials = Arc::clone(&state.credentials);
     let sync_client = state.sync_client.clone();
+    let guard = sync_client.lock_configuration().await;
     run_blocking(move || {
+        let _guard = guard;
         clear_sync_creds(credentials.as_ref()).map_err(IpcError::from)?;
         sync_client.reconfigure();
         sync_client.status_view().map_err(IpcError::from)

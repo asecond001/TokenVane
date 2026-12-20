@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, watch, Notify};
 use tokvane_collectors::quota_refresh::{
     activity_refresh_kind, ActivityRefreshThrottle, QuotaRefreshKind,
@@ -103,6 +103,7 @@ impl AppState {
         let mut catalog_rx = tx.subscribe();
         let mut quota_rx = tx.subscribe();
         let activity_shutdown_rx = tx.subscribe();
+        let mut viewing_rx = tx.subscribe();
         let (activity_tx, activity_rx) = mpsc::unbounded_channel::<Vec<String>>();
         let quota_throttle = Arc::new(Mutex::new(ActivityRefreshThrottle::new()));
         let quota_finish_notify = Arc::new(Notify::new());
@@ -140,6 +141,26 @@ impl AppState {
             sync_client.start_background(move |report| {
                 let _ = sync_app.emit("usage-updated", report);
             });
+        });
+
+        // Other devices send live numbers only while a window here is on screen. Polling covers every
+        // way a window can appear or vanish (tray, floating monitor, minimize, popup).
+        let viewing_client = self.sync_client.clone();
+        let viewing_app = app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let app = viewing_app.clone();
+                let on_screen = tauri::async_runtime::spawn_blocking(move || {
+                    app.webview_windows().values().any(|win| {
+                        win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false)
+                    })
+                });
+                viewing_client.set_viewing(on_screen.await.unwrap_or(false));
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    _ = viewing_rx.changed() => return,
+                }
+            }
         });
 
         let quota_storage = self.storage.clone();

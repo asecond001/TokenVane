@@ -32,10 +32,10 @@ pub use providers::official_api::{
 };
 pub use sync_client::{
     apply_sync_pairing, build_sync_pairing_uri, clear_sync_credentials, has_sync_credentials,
-    normalize_worker_url, parse_sync_pairing_link, read_sync_status_view, run_sync_cycle_once,
-    run_sync_cycle_with_transport, set_sync_credentials, worker_url_host, ReqwestSyncTransport,
+    normalize_worker_url, parse_sync_pairing_link, read_sync_status_view, run_sync_cycle_once, save_sync_connection,
+    run_sync_cycle_with_transport, set_sync_credentials, worker_url_host, LiveConnection, ReqwestSyncTransport,
     SseByteStream, SyncBoxFuture, SyncClientHandle, SyncHttpTransport, SyncPairingPayload,
-    SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
+    SyncConnection, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
     SYNC_CF_API_TOKEN_KEY, SYNC_E2EE_PASSPHRASE_KEY,
 };
 pub use sync_provision::{

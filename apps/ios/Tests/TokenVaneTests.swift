@@ -1,6 +1,7 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import Network
 import SwiftUI
 import XCTest
 @testable import TokenVane
@@ -30,9 +31,77 @@ private final class MockProtocolRegistry: @unchecked Sendable {
     }
 }
 
+/// A WebSocket endpoint on this machine that plays the Worker's live channel.
+private final class LiveServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "tokenvane.test.live")
+    private let lock = NSLock()
+    private var connections: [NWConnection] = []
+    private var texts: [String] = []
+
+    var received: [String] { lock.withLock { texts } }
+    var openConnections: Int { lock.withLock { connections.count } }
+
+    init() throws {
+        let options = NWProtocolWebSocket.Options()
+        let parameters = NWParameters.tcp
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        listener = try NWListener(using: parameters)
+        options.setClientRequestHandler(queue) { _, _ in
+            NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+        }
+    }
+
+    func start() async throws -> UInt16 {
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.queue)
+            self.lock.withLock { self.connections.append(connection) }
+            self.receive(on: connection)
+        }
+        listener.start(queue: queue)
+        for _ in 0..<200 {
+            if listener.state == .ready, let port = listener.port { return port.rawValue }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func send(_ text: String) {
+        let context = NWConnection.ContentContext(
+            identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
+        )
+        for connection in lock.withLock({ connections }) {
+            connection.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
+        }
+    }
+
+    func stop() {
+        listener.cancel()
+        lock.withLock { connections }.forEach { $0.cancel() }
+    }
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, context, _, error in
+            guard let self else { return }
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                as? NWProtocolWebSocket.Metadata
+            if error != nil || metadata == nil || metadata?.opcode == .close {
+                self.lock.withLock { self.connections.removeAll { $0 === connection } }
+                connection.cancel()
+                return
+            }
+            if let data, let text = String(data: data, encoding: .utf8) {
+                self.lock.withLock { self.texts.append(text) }
+            }
+            self.receive(on: connection)
+        }
+    }
+}
+
 private final class MockURLProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
-        true
+        request.url?.scheme?.hasPrefix("ws") != true
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -3116,5 +3185,155 @@ final class TokenVaneTests: XCTestCase {
             TokenVaneFormatters.formatRemainingPercent(fromUsed: 42.0, decimals: 0),
             L10n.trFormat("quota.remaining_pct", default: "剩余 %@", "58%")
         )
+    }
+
+    @MainActor
+    func testLiveRequestKeepsAddressAndToken() throws {
+        let request = try XCTUnwrap(
+            LiveSyncChannel.request(workerURL: "https://sync.tokenvane.local", deviceId: "a b", token: "tok")
+        )
+        XCTAssertEqual(request.url?.absoluteString, "wss://sync.tokenvane.local/v1/sync/live?device_id=a%20b")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertNil(LiveSyncChannel.request(workerURL: "ftp://x", deviceId: "a", token: "tok"))
+        XCTAssertEqual(LiveSyncMessage("pong"), .other)
+        XCTAssertEqual(LiveSyncMessage(#"{"type":"viewers","count":1}"#), .other)
+        XCTAssertEqual(LiveSyncMessage(#"{"type":"sync_update","seq_ms":1,"device_id":"pc"}"#), .stored)
+    }
+
+    /// A live number that arrives during a regular refresh must not cost the widget its update.
+    @MainActor
+    func testLiveRefreshTakesOverWidgetUpdate() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "tokenvane.test.live-widget.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let snapshot = tempDir.appendingPathComponent("snap.json")
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("widget.sqlite").path,
+            localDeviceName: "iPhone-Widget",
+            snapshotURL: snapshot
+        )
+        let secrets = InMemorySecretStore()
+        let store = AppStore(
+            core: core,
+            secrets: secrets,
+            syncCoordinator: SyncCoordinator(core: core, secrets: secrets, session: makeMockSession(id: "unused-widget")),
+            resetNotifier: QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false),
+            userDefaults: defaults,
+            demoMode: false,
+            stageDemoPairing: false
+        )
+        await store.reloadAllData(includingWidgets: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot.path))
+        let regular = Task { await store.reloadAllData() }
+        while !store.isLoading { await Task.yield() }
+        await store.reloadAllData(includingWidgets: false)
+        await regular.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: snapshot.path))
+    }
+
+    /// On screen: numbers of another device are stored and shown without a pull and without moving the pull
+    /// position. Off screen: the connection closes, so the other devices stop sending.
+    @MainActor
+    func testLiveNumbersArriveWhileOnScreenOnly() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let core = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("live.sqlite").path,
+            localDeviceName: "iPhone-Live",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let server = try LiveServer()
+        let port = try await server.start()
+        defer { server.stop() }
+        _ = try await core.updateSyncConfig(
+            enabled: true, workerURL: "http://127.0.0.1:\(port)", e2eeEnabled: false
+        )
+        let mockId = "live-\(UUID().uuidString)"
+        let pulls = AtomicCounter()
+        let slowPulls = AtomicCounter()
+        MockProtocolRegistry.shared.setHandler(id: mockId) { request in
+            if request.url?.path == "/v1/sync/pull" {
+                _ = pulls.incrementAndGet()
+                if slowPulls.get() > 0 { Thread.sleep(forTimeInterval: 0.5) }
+            }
+            let body = #"{"ok":true,"server_seq_ms":500,"next_since_ms":500,"has_more":false,"items":[]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+        let secrets = InMemorySecretStore(initial: [.syncBearerToken: "tok"])
+        let coordinator = SyncCoordinator(
+            core: core,
+            secrets: secrets,
+            session: makeMockSession(id: mockId),
+            pollInterval: .seconds(300)
+        )
+        var refreshes = 0
+        coordinator.onLiveDataUpdated = { refreshes += 1 }
+        func wait(_ what: String, until condition: () async -> Bool) async throws {
+            for _ in 0..<300 {
+                if await condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("timed out: \(what)")
+        }
+
+        coordinator.handleScenePhaseChanged(toForeground: true)
+        try await wait("announces the viewer") { server.received.contains(#"{"type":"watch","on":true}"#) }
+        server.send(#"{"type":"viewers","count":0}"#)
+        try await wait("connected") { coordinator.isLiveConnected && pulls.get() >= 2 }
+        try await Task.sleep(for: .milliseconds(200))
+        let pullsBefore = pulls.get()
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        for requests in [3, 4] {
+            server.send("""
+            {"type":"usage","item":{"mode":"plaintext","seq_ms":\(nowMs),"device_id":"pc","encrypted_envelope":null,
+            "envelope":{"schema_version":1,"device_id":"pc","device_display_name":"PC","generated_at_ms":\(nowMs),
+            "since_watermark_ms":0,"subscription_snapshots":[],"payg_snapshots":[],"hourly_deltas":[{
+            "provider_id":"claude_code","model_id":"claude-sonnet-4-5","bucket_start_ms":\(nowMs / 3_600_000 * 3_600_000),
+            "request_count":\(requests),"observable_step_count":0,"input_tokens":\(requests * 1000),"output_tokens":0,
+            "cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"estimated_cost_micro_usd":0,
+            "cache_saved_micro_usd":0,"total_duration_ms":0,"tps_sample_count":0,"tps_sum":0.5,"max_output_tps":0.1,
+            "updated_at_ms":\(nowMs + Int64(requests))}]}}}
+            """)
+            let shown = refreshes
+            try await wait("\(requests) requests") {
+                let total = try? await core.getBootstrap().syncedDevices.first { $0.deviceId == "pc" }?.totalTokens
+                return total == Int64(requests * 1000) && refreshes > shown
+            }
+        }
+        XCTAssertEqual(pulls.get(), pullsBefore)
+        let position = try await core.getBootstrap().syncConfig.lastPullWatermarkMs
+        XCTAssertEqual(position, 500)
+
+        server.send(#"{"type":"sync_update","seq_ms":501,"device_id":"pc","mode":"plaintext"}"#)
+        try await wait("pulls stored uploads") { pulls.get() > pullsBefore }
+
+        // A new token ends the old connection, and a pull that still runs with the old one cannot bring it back.
+        try await Task.sleep(for: .milliseconds(200))
+        _ = slowPulls.incrementAndGet()
+        let watches = { server.received.filter { $0.contains("watch") }.count }
+        XCTAssertEqual(watches(), 1)
+        let pullsBeforeChange = pulls.get()
+        let outdated = Task { await coordinator.pullIncremental(silent: true) }
+        try await wait("pull is running") { pulls.get() > pullsBeforeChange }
+        try await coordinator.changingConnection {
+            try await core.saveSyncConnection(
+                enabled: true, workerURL: "http://127.0.0.1:\(port)", bearerToken: "new", e2eeEnabled: false,
+                passphrase: "", secrets: secrets
+            )
+        }
+        let outdatedFinished = await outdated.value
+        XCTAssertFalse(outdatedFinished)
+        try await wait("old connection closes") { server.openConnections == 0 }
+        XCTAssertEqual(watches(), 1)
+        await coordinator.pullIncremental(silent: true)
+        try await wait("reconnects") { watches() == 2 }
+
+        coordinator.handleScenePhaseChanged(toForeground: false)
+        try await wait("disconnects") { server.openConnections == 0 }
+        XCTAssertFalse(coordinator.isLiveConnected)
     }
 }

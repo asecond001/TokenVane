@@ -119,7 +119,7 @@ public struct OverviewView: View {
                         Text(TokenVaneFormatters.formatCurrency(ov?.todayCostMicroUsd ?? 0, currency: cur, rateString: rate))
                             .font(.system(size: 32, weight: .bold))
                             .tracking(VaneTypography.Tracking.kpi)
-                            .tabularMetrics()
+                            .rollingMetrics(ov?.todayCostMicroUsd)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .accessibilityIdentifier("overview.totalCost")
@@ -149,7 +149,7 @@ public struct OverviewView: View {
                             )
                             .font(.caption.weight(.semibold))
                             .tracking(VaneTypography.Tracking.label)
-                            .tabularMetrics()
+                            .rollingMetrics(liveTps)
                             .lineLimit(1)
                             if !speeds.isEmpty {
                                 Image(systemName: "chevron.down")
@@ -254,7 +254,7 @@ public struct OverviewView: View {
             Text(TokenVaneFormatters.formatCompactTokens(ov?.todayTokens ?? 0))
                 .font(.headline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.kpi)
-                .tabularMetrics()
+                .rollingMetrics(ov?.todayTokens)
                 .lineLimit(1)
             DeltaBadge(percent: ov?.todayTokensDeltaPct)
         }
@@ -269,7 +269,7 @@ public struct OverviewView: View {
             Text(TokenVaneFormatters.formatPercent((ov?.todayCacheHitRatio ?? 0) * 100.0))
                 .font(.headline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.kpi)
-                .tabularMetrics()
+                .rollingMetrics(ov?.todayCacheHitRatio)
                 .lineLimit(1)
             Text(
                 L10n.trFormat(
@@ -295,7 +295,7 @@ public struct OverviewView: View {
             Text(TokenVaneFormatters.formatExactInt(ov?.todayRequests ?? 0))
                 .font(.headline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.kpi)
-                .tabularMetrics()
+                .rollingMetrics(ov?.todayRequests)
                 .lineLimit(1)
             Text(
                 L10n.trFormat(
@@ -559,7 +559,7 @@ public struct OverviewView: View {
                         VStack(alignment: .trailing, spacing: 3) {
                             Text(TokenVaneFormatters.formatCurrency(dev.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                                 .font(.subheadline.weight(.medium))
-                                .tabularMetrics()
+                                .rollingMetrics(dev.todayCostMicroUsd)
                             Text(
                                 L10n.trFormat(
                                     "overview.devices.today_prefix",
@@ -568,7 +568,7 @@ public struct OverviewView: View {
                                 )
                             )
                             .font(.caption2)
-                            .tabularMetrics()
+                            .rollingMetrics(dev.todayTokens)
                             .foregroundStyle(.secondary)
                         }
                     }
@@ -620,17 +620,17 @@ public struct OverviewView: View {
                             }
                             Text("今日 \(TokenVaneFormatters.formatCompactTokens(row.todayTokens)) · 本月 \(TokenVaneFormatters.formatCompactTokens(row.monthTokens))")
                                 .font(.caption2)
-                                .tabularMetrics()
+                                .rollingMetrics(row.todayTokens)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
                             Text(TokenVaneFormatters.formatCurrency(row.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                                 .font(.subheadline.weight(.medium))
-                                .tabularMetrics()
+                                .rollingMetrics(row.todayCostMicroUsd)
                             Text("本月 \(TokenVaneFormatters.formatCurrency(row.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
                                 .font(.caption2)
-                                .tabularMetrics()
+                                .rollingMetrics(row.monthCostMicroUsd)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -677,7 +677,7 @@ public struct OverviewView: View {
                             Spacer()
                             Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: sub.usedPercent, decimals: 1))
                                 .font(.caption.weight(.semibold))
-                                .tabularMetrics()
+                                .rollingMetrics(sub.usedPercent)
                                 .foregroundStyle(TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent))
                         }
                         LinearProgressStrip(

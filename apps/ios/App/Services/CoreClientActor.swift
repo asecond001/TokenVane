@@ -75,6 +75,25 @@ public actor CoreClientActor {
         e2eePassphrase: String?,
         workerURL: String? = nil
     ) async throws -> SyncIngestOutcomeDTO {
+        try await withBackgroundTime {
+            try storePullResponse(bodyJSON: bodyJSON, e2eePassphrase: e2eePassphrase, workerURL: workerURL)
+        }
+    }
+
+    /// Stores one item of the live channel. Widgets follow with the next regular sync.
+    /// - Returns: whether it was newer than what is known of that device.
+    func ingestLiveItem(_ itemJSON: String, e2eePassphrase: String?, workerURL: String) async throws -> Bool {
+        try await withBackgroundTime {
+            guard try getBootstrap().syncConfig.workerUrl == workerURL else { return false }
+            return try engine.ingestLiveItemJson(
+                itemJson: itemJSON, e2eePassphrase: e2eePassphrase, nowMs: Self.nowMs()
+            )
+        }
+    }
+
+    /// Keeps the app from being suspended in the middle of a write. `work` has no suspension point, so the
+    /// configuration cannot change while it runs.
+    private func withBackgroundTime<T>(_ work: () throws -> T) async rethrows -> T {
         let rawTaskID = await MainActor.run {
             UIApplication.shared.beginBackgroundTask(withName: "tokenvane.ingest", expirationHandler: nil).rawValue
         }
@@ -86,7 +105,14 @@ public actor CoreClientActor {
                 }
             }
         }
-        // No suspension point from here on, so the configuration cannot change in between.
+        return try work()
+    }
+
+    private func storePullResponse(
+        bodyJSON: String,
+        e2eePassphrase: String?,
+        workerURL: String?
+    ) throws -> SyncIngestOutcomeDTO {
         if let workerURL, try getBootstrap().syncConfig.workerUrl != workerURL {
             throw CancellationError()
         }

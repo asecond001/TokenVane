@@ -64,15 +64,27 @@ pub fn encrypt_sync_envelope_v1(
         Some(existing) => existing.to_string(),
         None => generate_kdf_salt_hex()?,
     };
-    let key = derive_e2ee_key(passphrase, &salt_hex)?;
+    let mut key = derive_e2ee_key(passphrase, &salt_hex)?;
+    let result = encrypt_sync_envelope_v1_with_key(envelope, &key, &salt_hex, seq_ms);
+    key.fill(0);
+    compiler_fence(Ordering::SeqCst);
+    result
+}
 
+/// Encrypt with a key already derived from the passphrase and `kdf_salt_hex`.
+pub fn encrypt_sync_envelope_v1_with_key(
+    envelope: &SyncEnvelopeV1,
+    key: &[u8; 32],
+    kdf_salt_hex: &str,
+    seq_ms: i64,
+) -> CoreResult<EncryptedSyncEnvelopeV1> {
     let mut nonce_bytes = [0u8; E2EE_NONCE_LEN];
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|e| CoreError::Validation(format!("Failed to generate AES-GCM nonce: {e}")))?;
 
     let plaintext = serde_json::to_vec(envelope)?;
     let aad = envelope_aad(&envelope.device_id, seq_ms);
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| CoreError::Validation(format!("Failed to initialize AES-256-GCM: {e}")))?;
 
     let ciphertext = cipher
@@ -89,7 +101,7 @@ pub fn encrypt_sync_envelope_v1(
         schema_version: 1,
         device_id: envelope.device_id.clone(),
         seq_ms,
-        kdf_salt_hex: salt_hex,
+        kdf_salt_hex: kdf_salt_hex.to_string(),
         nonce_hex: hex::encode(nonce_bytes),
         ciphertext_b64: STANDARD.encode(ciphertext),
     })

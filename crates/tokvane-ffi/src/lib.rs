@@ -12,7 +12,7 @@ use tokvane_core::domain::{ModelPricingEntry, PaygAccount, SubscriptionPlan};
 use tokvane_core::pricing::{parse_litellm_catalog, parse_models_dev_catalog};
 use tokvane_core::subscription::parse_subscription_catalog_json;
 use tokvane_core::sync_mobile::{
-    build_cloudflare_worker_upload_bundle, MobilePreferencesPatch, SyncPullIngestReport,
+    build_cloudflare_worker_upload_bundle, MobilePreferencesPatch, SyncPullIngestReport, SyncPullItemV1,
 };
 use tokvane_core::{CoreError, Storage};
 
@@ -136,6 +136,20 @@ impl MobileCoreEngine {
             now_ms,
         )?;
         Ok(report.into())
+    }
+
+    /// Merge one item of the live channel. `false` if newer numbers of that device are known.
+    pub fn ingest_live_item_json(
+        &self,
+        item_json: String,
+        e2ee_passphrase: Option<String>,
+        now_ms: i64,
+    ) -> Result<bool, FfiError> {
+        let item: SyncPullItemV1 = parse_json(&item_json)?;
+        let applied = self
+            .storage
+            .ingest_live_item(&item, e2ee_passphrase.as_deref(), now_ms)?;
+        Ok(applied.is_some())
     }
 
     pub fn query_overview_json(

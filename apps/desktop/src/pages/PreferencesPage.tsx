@@ -764,8 +764,9 @@ export function PreferencesPage({
       };
       setSyncEnabledDraft(true);
       setSyncWorkerUrlDraft(res.worker_url);
-      setSyncBearerTokenInput(res.bearer_token);
-      setSyncPassphraseInput(res.e2ee_passphrase ?? '');
+      // The secrets are stored already. Left in the form, they would go to whichever Worker is entered next.
+      setSyncBearerTokenInput('');
+      setSyncPassphraseInput('');
       setWorkerNameDraft(res.worker_name);
       setCfApiTokenInput('');
       queryClient.setQueryData<SyncStatusView>(['sync-status'], res.status);
@@ -1827,7 +1828,7 @@ export function PreferencesPage({
                         type="password"
                         readOnly
                         aria-label="Sync Bearer Token"
-                        value={syncBearerTokenInput}
+                        value=""
                         placeholder={syncStatus?.has_bearer_token ? '••••••••' : ''}
                         className="w-full px-2.5 py-1.5 text-[12px] font-mono rounded-lg outline-none"
                         style={SYNC_FIELD_STYLE}
@@ -1845,7 +1846,7 @@ export function PreferencesPage({
                           type="password"
                           readOnly
                           aria-label="E2EE 同步口令"
-                          value={syncPassphraseInput}
+                          value=""
                           placeholder={syncStatus?.has_e2ee_passphrase ? '••••••••' : '部署时自动生成'}
                           className="w-full px-2.5 py-1.5 text-[12px] font-mono rounded-lg outline-none"
                           style={SYNC_FIELD_STYLE}

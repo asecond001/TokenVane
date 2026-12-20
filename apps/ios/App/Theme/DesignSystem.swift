@@ -501,9 +501,26 @@ public struct TabularMetricsModifier: ViewModifier {
     }
 }
 
+/// Digits that roll to their new value when `value` changes.
+public struct RollingMetricsModifier<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: Value
+
+    public func body(content: Content) -> some View {
+        content
+            .monospacedDigit()
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(reduceMotion ? nil : .snappy(duration: 0.45), value: value)
+    }
+}
+
 public extension View {
     func tabularMetrics() -> some View {
         modifier(TabularMetricsModifier())
+    }
+
+    func rollingMetrics<Value: Equatable>(_ value: Value) -> some View {
+        modifier(RollingMetricsModifier(value: value))
     }
 }
 

@@ -76,6 +76,15 @@ private final class LockedTaskBag: @unchecked Sendable {
     private let lock = NSLock()
     private var pollTask: Task<Void, Never>?
     private var pullTask: Task<Bool, Never>?
+    private var liveTask: Task<Void, Never>?
+
+    func setLiveTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        let prev = liveTask
+        liveTask = task
+        lock.unlock()
+        prev?.cancel()
+    }
 
     func setPollTask(_ task: Task<Void, Never>?) {
         lock.lock()
@@ -108,9 +117,12 @@ private final class LockedTaskBag: @unchecked Sendable {
         lock.lock()
         let poll = pollTask
         let pull = pullTask
+        let live = liveTask
         pollTask = nil
         pullTask = nil
+        liveTask = nil
         lock.unlock()
+        live?.cancel()
         poll?.cancel()
         pull?.cancel()
     }
@@ -181,6 +193,9 @@ public final class SyncCoordinator {
     public static let exchangeRateThrottleMs: Int64 = 12 * 3_600_000
     public static let balanceCooldownMs: Int64 = 300_000
     public static let lastBackgroundSyncKey = "tokenvane.last_background_sync_ms"
+    /// While live numbers arrive, regular pulls only guard against a missed message.
+    private static let liveCatchUpInterval: Duration = .seconds(300)
+    private static let liveRetryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(60)]
     private static let cloudflareApiBase = "https://api.cloudflare.com/client/v4"
 
     private let core: CoreClientActor
@@ -200,6 +215,24 @@ public final class SyncCoordinator {
     private var lastBalanceFetchAtMs: [String: Int64] = [:]
     private var nextResetHintMs: Int64? = nil
 
+    /// The connection data a live channel was opened with.
+    private struct LiveTarget: Equatable {
+        let workerURL: String
+        let token: String
+        let passphrase: String?
+        let deviceId: String
+    }
+
+    /// Counts changes of the sync connection. Work started with an earlier one must not store data or reconnect.
+    private var connectionGeneration = 0
+    private var liveTarget: LiveTarget?
+    private(set) var isLiveConnected = false
+    private var liveRefreshPending = false
+    private var liveRefreshRunning = false
+    private var lastPullAt: ContinuousClock.Instant?
+
+    /// Live numbers were stored. Far more frequent than `onDataUpdated`.
+    var onLiveDataUpdated: (() async -> Void)?
     public var onStateChanged: ((SyncConnectionState) -> Void)?
     public var onDataUpdated: (() async -> Void)?
     public var onBackgroundSyncCompleted: (() async -> Void)?
@@ -265,6 +298,7 @@ public final class SyncCoordinator {
             }
         } else {
             stopForegroundPolling()
+            updateLiveChannel(nil)
             scheduleBackgroundRefresh()
             syncBeforeSuspension()
         }
@@ -317,7 +351,13 @@ public final class SyncCoordinator {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.isForeground else { break }
-                _ = await self.pullIncremental(silent: true)
+                if self.isLiveConnected, let last = self.lastPullAt,
+                   ContinuousClock.now - last < Self.liveCatchUpInterval {
+                    // Nothing to ask for, but "today" and countdowns move on with the clock.
+                    await self.onLiveDataUpdated?()
+                } else {
+                    _ = await self.pullIncremental(silent: true)
+                }
             }
         }
         taskBag.setPollTask(task)
@@ -325,6 +365,83 @@ public final class SyncCoordinator {
 
     public func stopForegroundPolling() {
         taskBag.setPollTask(nil)
+    }
+
+    /// Keeps a live channel open to `target`, or closes it. Unchanged targets keep their connection.
+    private func updateLiveChannel(_ target: LiveTarget?) {
+        guard target != liveTarget else { return }
+        liveTarget = target
+        isLiveConnected = false
+        guard let target,
+              let request = LiveSyncChannel.request(
+                  workerURL: target.workerURL, deviceId: target.deviceId, token: target.token
+              ) else {
+            taskBag.setLiveTask(nil)
+            return
+        }
+        let session = session
+        taskBag.setLiveTask(Task { [weak self] in
+            var failures = 0
+            while !Task.isCancelled {
+                let openedAt = ContinuousClock.now
+                await LiveSyncChannel(session: session, request: request).run { [weak self] message in
+                    await self?.receiveLive(message, from: target)
+                }
+                guard !Task.isCancelled, self != nil else { return }
+                self?.isLiveConnected = false
+                if ContinuousClock.now - openedAt >= .seconds(60) { failures = 0 }
+                try? await Task.sleep(for: Self.liveRetryDelays[min(failures, Self.liveRetryDelays.count - 1)])
+                failures += 1
+            }
+        })
+    }
+
+    /// Runs `change`, which replaces the address or the secrets. Everything still using the previous ones ends,
+    /// including a pull that begins while they are being replaced.
+    func changingConnection(_ change: () async throws -> Void) async rethrows {
+        dropConnection()
+        defer { dropConnection() }
+        try await change()
+    }
+
+    private func dropConnection() {
+        connectionGeneration += 1
+        updateLiveChannel(nil)
+    }
+
+    private func receiveLive(_ message: LiveSyncMessage, from target: LiveTarget) async {
+        guard target == liveTarget else { return }
+        if !isLiveConnected {
+            isLiveConnected = true
+            // Covers uploads stored between the last pull and this connection.
+            Task { await pullIncremental(silent: true) }
+        }
+        switch message {
+        case .usage(let item):
+            let isNews = try? await core.ingestLiveItem(
+                item, e2eePassphrase: target.passphrase, workerURL: target.workerURL
+            )
+            if isNews == true { refreshAfterLiveData() }
+        case .stored:
+            Task { await pullIncremental(silent: true) }
+        case .other:
+            break
+        }
+    }
+
+    /// Refreshes the screen at most once a second, however many devices are sending.
+    private func refreshAfterLiveData() {
+        liveRefreshPending = true
+        guard !liveRefreshRunning else { return }
+        liveRefreshRunning = true
+        Task {
+            while liveRefreshPending, isForeground {
+                liveRefreshPending = false
+                await onLiveDataUpdated?()
+                try? await Task.sleep(for: .seconds(1))
+            }
+            liveRefreshRunning = false
+        }
     }
 
     /// Single-flight incremental pull. Concurrent callers (foreground, polling, network recovery,
@@ -361,13 +478,20 @@ public final class SyncCoordinator {
     }
 
     private func performPull(silent: Bool) async -> Bool {
+        let generation = connectionGeneration
+        func checkStillWanted() throws {
+            try Task.checkCancellation()
+            if generation != connectionGeneration { throw CancellationError() }
+        }
         do {
             let (bootstrap, savedToken, passphrase) = try await core.syncConnection(secrets: secrets)
+            try checkStillWanted()
             guard bootstrap.syncConfig.enabled,
                   let rawURL = bootstrap.syncConfig.workerUrl,
                   let baseURL = URL(string: rawURL),
                   let token = savedToken,
                   !token.isEmpty else {
+                updateLiveChannel(nil)
                 emitState(.offline)
                 return false
             }
@@ -381,7 +505,7 @@ public final class SyncCoordinator {
             var iterations = 0
 
             while hasMore && iterations < 50 {
-                try Task.checkCancellation()
+                try checkStillWanted()
                 iterations += 1
                 guard let url = Self.pullURL(base: baseURL, since: sinceMs, excludeDevice: viewerId, limit: 200) else {
                     throw URLError(.badURL)
@@ -400,7 +524,7 @@ public final class SyncCoordinator {
                 guard let bodyText = String(data: data, encoding: .utf8) else {
                     throw URLError(.cannotDecodeContentData)
                 }
-                try Task.checkCancellation()
+                try checkStillWanted()
                 let outcome = try await core.ingestPullResponse(
                     bodyJSON: bodyText,
                     e2eePassphrase: passphrase,
@@ -410,9 +534,13 @@ public final class SyncCoordinator {
                 sinceMs = outcome.nextSinceMs
             }
 
-            try Task.checkCancellation()
+            try checkStillWanted()
+            lastPullAt = .now
             if isForeground {
                 emitState(.live)
+                updateLiveChannel(
+                    LiveTarget(workerURL: rawURL, token: token, passphrase: passphrase, deviceId: viewerId)
+                )
                 await onDataUpdated?()
             } else {
                 if !silent || lastEmittedState == .syncing {
@@ -1007,14 +1135,16 @@ public final class SyncCoordinator {
         let workerURL = "https://\(initialBundle.workerName).\(subdomain).workers.dev"
 
         onProgress?(.initialSync)
-        try await core.saveSyncConnection(
-            enabled: true,
-            workerURL: workerURL,
-            bearerToken: initialBundle.bearerToken,
-            e2eeEnabled: initialBundle.e2eeEnabled,
-            passphrase: initialBundle.e2eeEnabled ? initialBundle.e2eePassphrase ?? "" : "",
-            secrets: secrets
-        )
+        try await changingConnection {
+            try await core.saveSyncConnection(
+                enabled: true,
+                workerURL: workerURL,
+                bearerToken: initialBundle.bearerToken,
+                e2eeEnabled: initialBundle.e2eeEnabled,
+                passphrase: initialBundle.e2eeEnabled ? initialBundle.e2eePassphrase ?? "" : "",
+                secrets: secrets
+            )
+        }
         let initialSyncOK = await pullIncremental()
         let pairingURI = DesktopPairingPayload.makePairingURI(
             url: workerURL,

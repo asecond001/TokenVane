@@ -554,6 +554,11 @@ public protocol MobileCoreEngineProtocol : AnyObject {
     
     func getBootstrapJson(nowMs: Int64, tzOffsetMinutes: Int32) throws  -> String
     
+    /**
+     * Merge one item of the live channel. `false` if newer numbers of that device are known.
+     */
+    func ingestLiveItemJson(itemJson: String, e2eePassphrase: String?, nowMs: Int64) throws  -> Bool
+    
     func ingestPullResponseJson(pullBodyJson: String, e2eePassphrase: String?, nowMs: Int64) throws  -> FfiSyncIngestOutcome
     
     func listSubscriptionTemplatesJson(nowMs: Int64) throws  -> String
@@ -753,6 +758,19 @@ open func getBootstrapJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> Strin
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_get_bootstrap_json(self.uniffiClonePointer(),
         FfiConverterInt64.lower(nowMs),
         FfiConverterInt32.lower(tzOffsetMinutes),$0
+    )
+})
+}
+    
+    /**
+     * Merge one item of the live channel. `false` if newer numbers of that device are known.
+     */
+open func ingestLiveItemJson(itemJson: String, e2eePassphrase: String?, nowMs: Int64)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
+    uniffi_tokvane_ffi_fn_method_mobilecoreengine_ingest_live_item_json(self.uniffiClonePointer(),
+        FfiConverterString.lower(itemJson),
+        FfiConverterOptionString.lower(e2eePassphrase),
+        FfiConverterInt64.lower(nowMs),$0
     )
 })
 }
@@ -1257,6 +1275,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_get_bootstrap_json() != 42593) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_ingest_live_item_json() != 47880) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_ingest_pull_response_json() != 594) {

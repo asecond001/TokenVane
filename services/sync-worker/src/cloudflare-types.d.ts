@@ -31,8 +31,25 @@ interface CfDurableObjectStorage {
   sql: CfSqlStorage;
 }
 
+interface CfServerWebSocket extends WebSocket {
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+
+declare class WebSocketPair {
+  0: WebSocket;
+  1: CfServerWebSocket;
+}
+
+declare class WebSocketRequestResponsePair {
+  constructor(request: string, response: string);
+}
+
 interface CfDurableObjectState {
   storage: CfDurableObjectStorage;
+  acceptWebSocket(socket: CfServerWebSocket): void;
+  getWebSockets(): CfServerWebSocket[];
+  setWebSocketAutoResponse(pair: WebSocketRequestResponsePair): void;
 }
 
 interface CfDurableObjectStub {

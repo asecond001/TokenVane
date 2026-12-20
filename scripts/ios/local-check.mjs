@@ -74,6 +74,7 @@ function verifyGeneratedSwiftBindings(swiftFilePath) {
     'static func `open`(dbPath:',
     'func getBootstrapJson(',
     'func ingestPullResponseJson(',
+    'func ingestLiveItemJson(',
     'func queryOverviewJson(',
     'func queryTrendsJson(',
     'func queryMonthlyJson(',

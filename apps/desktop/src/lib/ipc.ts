@@ -666,40 +666,6 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
         last_sync_error: null,
         updated_at_ms: now,
       } as T;
-    case 'update_sync_config': {
-      const enabled = Boolean(args?.enabled);
-      const workerUrl = (args?.workerUrl as string | null | undefined) ?? null;
-      const e2eeEnabled = Boolean(args?.e2eeEnabled);
-      return {
-        enabled,
-        worker_url: workerUrl,
-        e2ee_enabled: e2eeEnabled,
-        e2ee_kdf_salt_hex: e2eeEnabled ? '00112233445566778899aabbccddeeff' : null,
-        has_bearer_token: false,
-        has_e2ee_passphrase: false,
-        sse_connected: false,
-        last_push_watermark_ms: 0,
-        last_pull_watermark_ms: 0,
-        last_sync_at_ms: null,
-        last_sync_error: null,
-        updated_at_ms: now,
-      } as T;
-    }
-    case 'set_sync_credentials':
-      return {
-        enabled: false,
-        worker_url: null,
-        e2ee_enabled: false,
-        e2ee_kdf_salt_hex: null,
-        has_bearer_token: Boolean(args?.bearerToken),
-        has_e2ee_passphrase: Boolean(args?.e2eePassphrase),
-        sse_connected: false,
-        last_push_watermark_ms: 0,
-        last_pull_watermark_ms: 0,
-        last_sync_at_ms: null,
-        last_sync_error: null,
-        updated_at_ms: now,
-      } as T;
     case 'clear_sync_credentials':
       return {
         enabled: false,
@@ -1136,19 +1102,6 @@ export const ipc = {
   listDevices: (): Promise<DeviceRecord[]> => callIpc('list_devices'),
 
   getSyncStatus: (): Promise<SyncStatusView> => callIpc('get_sync_status'),
-
-  updateSyncConfig: (
-    enabled: boolean,
-    workerUrl: string | null,
-    e2eeEnabled: boolean
-  ): Promise<SyncStatusView> =>
-    callIpc('update_sync_config', { enabled, workerUrl, e2eeEnabled }),
-
-  setSyncCredentials: (
-    bearerToken: string | null,
-    e2eePassphrase: string | null
-  ): Promise<SyncStatusView> =>
-    callIpc('set_sync_credentials', { bearerToken, e2eePassphrase }),
 
   clearSyncCredentials: (): Promise<SyncStatusView> => callIpc('clear_sync_credentials'),
 

@@ -136,6 +136,7 @@ impl Storage {
 
     /// Save the cloud sync configuration. Watermarks belong to one Worker, so connecting to a
     /// different Worker URL restarts pulling from the beginning and re-uploads all local rollups.
+    /// So does turning encryption on or off: the Worker then drops what it stored the other way.
     pub fn update_sync_config_state(
         &self,
         enabled: bool,
@@ -172,7 +173,16 @@ impl Storage {
                     "#,
                     params![url],
                 )?;
-                if switched > 0 {
+                let mode_changed = tx.execute(
+                    r#"
+                    UPDATE sync_state
+                    SET full_rollup_push_state = 1,
+                        full_rollup_push_epoch = full_rollup_push_epoch + 1
+                    WHERE id = 1 AND e2ee_enabled != ?1
+                    "#,
+                    params![i64::from(e2ee_enabled)],
+                )?;
+                if switched > 0 || mode_changed > 0 {
                     tx.execute("DELETE FROM local_rollup_tombstones", [])?;
                 }
             }
@@ -198,6 +208,7 @@ impl Storage {
             tx.commit()?;
             Ok(())
         })?;
+        self.forget_live_numbers()?;
         self.get_sync_config_state()
     }
 
@@ -328,21 +339,12 @@ impl Storage {
             ));
         }
 
-        self.with_conn_mut(|conn| {
+        let mut live = self.live_numbers()?;
+        let outcome = self.with_conn_mut(|conn| {
             let local_dev = query_local_device(conn)?;
-            if remote_device_id == local_dev.device_id {
-                return Ok(RemoteSyncApplyResult {
-                    device_id: remote_device_id.to_string(),
-                    hourly_buckets_applied: 0,
-                    hourly_buckets_deleted: 0,
-                    subscription_snapshots_applied: 0,
-                    payg_snapshots_applied: 0,
-                });
-            }
-
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut affected_days: BTreeSet<(String, i64)> = BTreeSet::new();
-            let outcome = merge_remote_envelope_tx(
+            let outcome = live.merge_stored_tx(
                 &tx,
                 &local_dev.device_id,
                 envelope,
@@ -352,7 +354,59 @@ impl Storage {
             rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
             tx.commit()?;
             Ok(outcome)
-        })
+        })?;
+        live.note_stored(envelope);
+        Ok(outcome)
+    }
+
+    /// Merge numbers another device sent over the live channel. They may overtake or trail the
+    /// stored copy, so whatever that device generated last wins. `None` if it was outdated.
+    pub fn apply_live_envelope_v1(
+        &self,
+        envelope: SyncEnvelopeV1,
+        received_at_ms: i64,
+    ) -> CoreResult<Option<RemoteSyncApplyResult>> {
+        if envelope.replace_all_rollups {
+            return Err(CoreError::Validation(
+                "Live numbers cannot replace a device's history".to_string(),
+            ));
+        }
+        let mut live = self.live_numbers()?;
+        if !live.is_newest(&envelope) {
+            return Ok(None);
+        }
+        let outcome = self.with_conn_mut(|conn| {
+            let local_dev = query_local_device(conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut affected_days: BTreeSet<(String, i64)> = BTreeSet::new();
+            let outcome = merge_remote_envelope_tx(
+                &tx,
+                &local_dev.device_id,
+                &envelope,
+                received_at_ms,
+                &mut affected_days,
+            )?;
+            rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
+            tx.commit()?;
+            Ok(outcome)
+        })?;
+        let device_id = envelope.device_id.trim().to_string();
+        live.devices.entry(device_id).or_default().live = Some((envelope, Instant::now()));
+        Ok(Some(outcome))
+    }
+
+    pub(crate) fn live_numbers(&self) -> CoreResult<MutexGuard<'_, LiveNumbers>> {
+        self.live
+            .lock()
+            .map_err(|_| CoreError::Validation("Live numbers mutex poisoned".to_string()))
+    }
+
+    /// They belong to one Worker and one passphrase.
+    pub(crate) fn forget_live_numbers(&self) -> CoreResult<()> {
+        let mut live = self.live_numbers()?;
+        live.devices.clear();
+        clear_key_cache(&mut live.keys);
+        Ok(())
     }
 
     pub fn list_remote_subscription_snapshots(
@@ -662,6 +716,78 @@ pub(crate) fn load_remote_subscription_snapshots(
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// How long live numbers count against a stored copy. Each device uploads every minute while it
+/// changes, so later on a difference can only stem from a clock that was set back.
+const LIVE_PRECEDENCE: Duration = Duration::from_secs(180);
+
+/// The latest live numbers per device. A pull may bring back an older stored copy, after which they
+/// have to be applied again.
+#[derive(Default)]
+pub(crate) struct LiveNumbers {
+    devices: HashMap<String, LiveDevice>,
+    /// Derived decryption keys. Deriving one for every message would keep a phone busy.
+    pub(crate) keys: HashMap<String, [u8; 32]>,
+}
+
+#[derive(Default)]
+struct LiveDevice {
+    live: Option<(SyncEnvelopeV1, Instant)>,
+    stored_at_ms: Option<(i64, Instant)>,
+}
+
+impl LiveNumbers {
+    fn is_newest(&self, envelope: &SyncEnvelopeV1) -> bool {
+        let Some(device) = self.devices.get(envelope.device_id.trim()) else {
+            return true;
+        };
+        let live = device.live.as_ref().map(|(env, at)| (env.generated_at_ms, *at));
+        [live, device.stored_at_ms]
+            .into_iter()
+            .flatten()
+            .all(|(generated_at_ms, at)| {
+                generated_at_ms <= envelope.generated_at_ms || at.elapsed() > LIVE_PRECEDENCE
+            })
+    }
+
+    /// Merge a pulled envelope, followed by the device's live numbers if those are newer.
+    pub(crate) fn merge_stored_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        local_device_id: &str,
+        envelope: &SyncEnvelopeV1,
+        received_at_ms: i64,
+        affected_days: &mut BTreeSet<(String, i64)>,
+    ) -> CoreResult<RemoteSyncApplyResult> {
+        let mut outcome =
+            merge_remote_envelope_tx(tx, local_device_id, envelope, received_at_ms, affected_days)?;
+        let live = self
+            .devices
+            .get(envelope.device_id.trim())
+            .and_then(|device| device.live.as_ref());
+        if let Some((live, at)) = live {
+            if live.generated_at_ms > envelope.generated_at_ms && at.elapsed() <= LIVE_PRECEDENCE {
+                let newer = merge_remote_envelope_tx(
+                    tx,
+                    local_device_id,
+                    live,
+                    received_at_ms,
+                    affected_days,
+                )?;
+                outcome.hourly_buckets_applied += newer.hourly_buckets_applied;
+                outcome.hourly_buckets_deleted += newer.hourly_buckets_deleted;
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn note_stored(&mut self, envelope: &SyncEnvelopeV1) {
+        self.devices
+            .entry(envelope.device_id.trim().to_string())
+            .or_default()
+            .stored_at_ms = Some((envelope.generated_at_ms, Instant::now()));
+    }
 }
 
 pub(crate) fn merge_remote_envelope_tx(

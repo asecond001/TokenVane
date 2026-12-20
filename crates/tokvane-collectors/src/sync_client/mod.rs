@@ -1,18 +1,23 @@
+mod live;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex, Notify, OwnedMutexGuard};
+use tokio::time::Instant;
 use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncConfigState, SyncEnvelopeV1};
 use tokvane_core::storage::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 use tokvane_core::sync_crypto::{
     decrypt_sync_envelope_v1, encrypt_sync_envelope_v1, generate_kdf_salt_hex,
 };
 use tokvane_core::{CoreResult, Storage};
+
+use live::LiveEnd;
 
 use crate::credentials::CredentialManager;
 use crate::error::{CollectorError, CollectorResult};
@@ -22,11 +27,25 @@ pub const SYNC_E2EE_PASSPHRASE_KEY: &str = "__cloud_sync_e2ee_passphrase__";
 pub const SYNC_CF_API_TOKEN_KEY: &str = "__cloud_sync_cf_api_token__";
 
 const PUSH_DEBOUNCE_SECS: u64 = 3;
+/// Steady changes may hold an upload back this long at most.
+const PUSH_DEBOUNCE_MAX: Duration = Duration::from_secs(15);
+/// Shortest gap between automatic uploads, so a busy day stays within the Worker's free quota.
+const AUTO_PUSH_MIN_INTERVAL: Duration = Duration::from_secs(60);
+/// How long quota readings may stay unsent when only their time has moved on.
+const SNAPSHOT_TIME_REFRESH: Duration = Duration::from_secs(15 * 60);
 const SSE_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 60];
+/// A stream that lasted this long counts as working, so the next reconnect starts quickly again.
+const SSE_STABLE_AFTER: Duration = Duration::from_secs(60);
+/// An event stream is given up after this long to see whether the live channel works by now.
+const SSE_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+/// Failed attempts at the live channel before the event stream fills in.
+const LIVE_ATTEMPTS: usize = 3;
 const MAX_PULL_PAGES: usize = 10;
 /// Largest integer the JavaScript Worker represents exactly; pulling after it returns nothing.
 const MAX_SAFE_SEQ: i64 = 9_007_199_254_740_991;
 const SSE_IDLE_TIMEOUT_SECS: u64 = 65;
+
+pub use live::LiveConnection;
 
 pub type SyncBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -55,6 +74,16 @@ pub trait SyncHttpTransport: Send + Sync {
         url: &'a str,
         bearer_token: &'a str,
     ) -> SyncBoxFuture<'a, CollectorResult<(u16, Box<dyn SseByteStream>)>>;
+
+    /// Open the two-way live channel. `None` with the HTTP status if the Worker refuses it, which
+    /// every Worker from before the channel existed does.
+    fn open_live<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer_token: &'a str,
+    ) -> SyncBoxFuture<'a, CollectorResult<(u16, Option<LiveConnection>)>> {
+        Box::pin(async { Ok((404, None)) })
+    }
 }
 
 struct ReqwestSseStream {
@@ -78,6 +107,7 @@ impl SseByteStream for ReqwestSseStream {
 pub struct ReqwestSyncTransport {
     http_client: reqwest::Client,
     sse_client: reqwest::Client,
+    live_client: reqwest::Client,
 }
 
 impl ReqwestSyncTransport {
@@ -91,9 +121,16 @@ impl ReqwestSyncTransport {
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("TokenVane-SSE/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        // Only HTTP/1.1 connections can be upgraded to a WebSocket.
+        let live_client = crate::http_client_builder()
+            .http1_only()
+            .connect_timeout(Duration::from_secs(10))
+            .user_agent(concat!("TokenVane-Live/", env!("CARGO_PKG_VERSION")))
+            .build()?;
         Ok(Self {
             http_client,
             sse_client,
+            live_client,
         })
     }
 }
@@ -156,6 +193,14 @@ impl SyncHttpTransport for ReqwestSyncTransport {
             Ok((status, Box::new(ReqwestSseStream { response: resp }) as Box<dyn SseByteStream>))
         })
     }
+
+    fn open_live<'a>(
+        &'a self,
+        url: &'a str,
+        bearer_token: &'a str,
+    ) -> SyncBoxFuture<'a, CollectorResult<(u16, Option<LiveConnection>)>> {
+        Box::pin(live::connect(&self.live_client, url, bearer_token))
+    }
 }
 
 /// Persistent + runtime sync status DTO returned to the UI.
@@ -202,6 +247,10 @@ struct SyncPushRequestV1 {
     encrypted_envelope: Option<EncryptedSyncEnvelopeV1>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     replace_device_rollups: bool,
+    /// Store and announce the snapshots even if they equal the Worker's: other devices may have
+    /// seen different ones live in between.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    refresh_snapshots: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -232,6 +281,9 @@ struct SyncPullResponseV1 {
     items: Vec<SyncPullItemV1>,
 }
 
+/// Longest a change to a bucket may take from its timestamp to being visible in the database.
+const COMMIT_DELAY_MAX_MS: i64 = 5_000;
+
 #[derive(Debug, Clone, Deserialize)]
 struct SseUpdateEvent {
     #[allow(dead_code)]
@@ -252,6 +304,113 @@ pub fn set_sync_credentials(
         credentials.set_api_key(SYNC_E2EE_PASSPHRASE_KEY, pass)?;
     }
     Ok(())
+}
+
+/// The Worker this device syncs with. Secrets left empty keep the saved ones, but only as long as
+/// the address stays the same.
+#[derive(Debug, Clone, Default)]
+pub struct SyncConnection {
+    pub enabled: bool,
+    pub worker_url: Option<String>,
+    pub bearer_token: Option<String>,
+    pub e2ee_enabled: bool,
+    pub e2ee_passphrase: Option<String>,
+}
+
+/// Switch to `connection` while holding `SyncClientHandle::lock_configuration`. One Worker's token
+/// must never reach another, whichever step fails or is the last one to run. So an outdated token
+/// goes before anything else changes, and its successor is stored last: without a token nothing is
+/// sent.
+pub fn save_sync_connection(
+    storage: &Storage,
+    credentials: &dyn CredentialManager,
+    connection: &SyncConnection,
+) -> CollectorResult<()> {
+    let invalid = |message: &str| Err(CollectorError::Compliance(message.to_string()));
+    let given = |secret: &Option<String>| {
+        let secret = secret.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        secret.map(ToString::to_string)
+    };
+    let worker_url = match given(&connection.worker_url) {
+        Some(url) => Some(normalize_worker_url(Some(&url))?),
+        None if connection.enabled => return invalid("请填写 Worker 服务地址"),
+        None => None,
+    };
+    let cfg = storage.get_sync_config_state()?;
+    let old_token = credentials.get_api_key(SYNC_BEARER_TOKEN_KEY)?;
+    let old_passphrase = credentials.get_api_key(SYNC_E2EE_PASSPHRASE_KEY)?;
+    let switches = worker_url.is_some() && worker_url != cfg.worker_url;
+    let keep = |old: &Option<String>| given(old).filter(|_| !switches);
+    let token = given(&connection.bearer_token);
+    let passphrase = given(&connection.e2ee_passphrase).or_else(|| keep(&old_passphrase));
+    if connection.enabled && token.is_none() && keep(&old_token).is_none() {
+        return invalid(if given(&old_token).is_some() {
+            "Worker 地址已更换，请填写新 Worker 的访问令牌"
+        } else {
+            "请填写或生成访问令牌 (SYNC_TOKEN)"
+        });
+    }
+    if connection.enabled && connection.e2ee_enabled && passphrase.is_none() {
+        return invalid("开启端到端加密时请填写或生成加密口令");
+    }
+    let token_outdated = old_token.is_some() && (switches || token.is_some() && token != given(&old_token));
+    let passphrase_changed = passphrase != given(&old_passphrase);
+    let salt = match given(&cfg.e2ee_kdf_salt_hex) {
+        None if connection.e2ee_enabled => Some(generate_kdf_salt_hex()?),
+        _ => None,
+    };
+
+    let write = || -> CollectorResult<()> {
+        if token_outdated {
+            credentials.delete_api_key(SYNC_BEARER_TOKEN_KEY)?;
+        }
+        if passphrase_changed {
+            if connection.e2ee_enabled {
+                // What the Worker holds is unreadable with a new passphrase.
+                storage.request_full_rollup_push(Utc::now().timestamp_millis())?;
+            }
+            match &passphrase {
+                Some(passphrase) => credentials.set_api_key(SYNC_E2EE_PASSPHRASE_KEY, passphrase)?,
+                None => credentials.delete_api_key(SYNC_E2EE_PASSPHRASE_KEY)?,
+            }
+        }
+        storage.update_sync_config_state(
+            connection.enabled,
+            worker_url.as_deref(),
+            connection.e2ee_enabled,
+            salt.as_deref(),
+        )?;
+        Ok(())
+    };
+    if let Err(err) = write() {
+        // Keep the old Worker usable, unless its address is already gone.
+        let is_old_address = storage
+            .get_sync_config_state()
+            .is_ok_and(|current| current.worker_url == cfg.worker_url);
+        if is_old_address {
+            let restored = match &old_passphrase {
+                Some(old) if passphrase_changed => {
+                    credentials.set_api_key(SYNC_E2EE_PASSPHRASE_KEY, old)
+                }
+                None if passphrase_changed => credentials.delete_api_key(SYNC_E2EE_PASSPHRASE_KEY),
+                _ => Ok(()),
+            }
+            .and_then(|()| match &old_token {
+                Some(old) if token_outdated => credentials.set_api_key(SYNC_BEARER_TOKEN_KEY, old),
+                _ => Ok(()),
+            });
+            if let Err(err) = restored {
+                tracing::warn!("failed to restore cloud sync credentials: {err}");
+            }
+        }
+        return Err(err);
+    }
+    match token {
+        Some(token) if token_outdated || old_token.is_none() => {
+            credentials.set_api_key(SYNC_BEARER_TOKEN_KEY, &token)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Remove cloud sync Bearer token, E2EE passphrase, and Cloudflare API token from the OS credential store.
@@ -446,61 +605,18 @@ pub fn apply_sync_pairing(
             ));
         }
     }
-    let previous = [
-        (
-            SYNC_BEARER_TOKEN_KEY,
-            credentials.get_api_key(SYNC_BEARER_TOKEN_KEY)?,
-        ),
-        (
-            SYNC_E2EE_PASSPHRASE_KEY,
-            credentials.get_api_key(SYNC_E2EE_PASSPHRASE_KEY)?,
-        ),
-    ];
-
-    let result = write_sync_pairing(storage, credentials, pairing, &cfg);
-    if result.is_err() {
-        // Keep the old Worker usable: never leave its address paired with the new secrets.
-        for (key, value) in &previous {
-            let restored = match value {
-                Some(value) => credentials.set_api_key(key, value),
-                None => credentials.delete_api_key(key),
-            };
-            if let Err(err) = restored {
-                tracing::warn!("failed to restore cloud sync credential after pairing error: {err}");
-            }
-        }
-    }
-    result
-}
-
-fn write_sync_pairing(
-    storage: &Storage,
-    credentials: &dyn CredentialManager,
-    pairing: &SyncPairingPayload,
-    cfg: &SyncConfigState,
-) -> CollectorResult<()> {
-    set_sync_credentials(
-        credentials,
-        Some(&pairing.bearer_token),
-        pairing.e2ee_passphrase.as_deref(),
-    )?;
-    let missing_salt = cfg
-        .e2ee_kdf_salt_hex
-        .as_deref()
-        .is_none_or(|salt| salt.trim().is_empty());
-    let salt = if pairing.e2ee_enabled && missing_salt {
-        Some(generate_kdf_salt_hex()?)
-    } else {
-        None
-    };
     storage.request_full_rollup_push(Utc::now().timestamp_millis())?;
-    storage.update_sync_config_state(
-        true,
-        Some(&pairing.worker_url),
-        pairing.e2ee_enabled,
-        salt.as_deref(),
-    )?;
-    Ok(())
+    save_sync_connection(
+        storage,
+        credentials,
+        &SyncConnection {
+            enabled: true,
+            worker_url: Some(pairing.worker_url.clone()),
+            bearer_token: Some(pairing.bearer_token.clone()),
+            e2ee_enabled: pairing.e2ee_enabled,
+            e2ee_passphrase: pairing.e2ee_passphrase.clone(),
+        },
+    )
 }
 
 fn extract_http_error_message(body_text: &str) -> String {
@@ -517,6 +633,65 @@ fn extract_http_error_message(body_text: &str) -> String {
         "empty error response".to_string()
     } else {
         trimmed.chars().take(200).collect()
+    }
+}
+
+/// What a sync cycle uploads before it pulls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PushMode {
+    /// Only pull. Reacting to another device's upload must never upload in turn: that would
+    /// notify the other device, which would answer again, without end.
+    Skip,
+    IfChanged,
+    Force,
+}
+
+/// Quota and balance snapshots the Worker is known to hold. They carry no watermark of their own,
+/// so this is what tells changed ones from unchanged ones.
+struct PushedSnapshots {
+    values: String,
+    with_times: String,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct PushState {
+    /// `None` while the Worker's copy is unknown: before the first upload, and after one whose
+    /// answer never arrived.
+    known: Option<PushedSnapshots>,
+    /// Viewers were sent snapshots live that the Worker did not hold. Even if these return to the
+    /// stored values, one more upload has to correct the viewers.
+    viewers_ahead: bool,
+}
+
+type LastPushedSnapshots = StdMutex<PushState>;
+
+impl PushedSnapshots {
+    fn of(envelope: &SyncEnvelopeV1) -> CollectorResult<Self> {
+        let name = &envelope.device_display_name;
+        let mut subscriptions = envelope.subscription_snapshots.clone();
+        let mut payg = envelope.payg_snapshots.clone();
+        let with_times = serde_json::to_string(&(name, &subscriptions, &payg))?;
+        for snapshot in &mut subscriptions {
+            snapshot.observed_at_ms = None;
+        }
+        for snapshot in &mut payg {
+            snapshot.fetched_at_ms = None;
+            snapshot.updated_at_ms = 0;
+        }
+        Ok(Self {
+            values: serde_json::to_string(&(name, &subscriptions, &payg))?,
+            with_times,
+            at: Instant::now(),
+        })
+    }
+
+    /// Reading times matter too, since devices sharing an account show the latest reading, but a
+    /// new time alone is not worth an upload each time.
+    fn needs_upload_after(&self, known: &Self) -> bool {
+        self.values != known.values
+            || (self.with_times != known.with_times
+                && known.at.elapsed() >= SNAPSHOT_TIME_REFRESH)
     }
 }
 
@@ -537,7 +712,29 @@ pub async fn run_sync_cycle_with_transport(
     transport: &dyn SyncHttpTransport,
     force_push: bool,
 ) -> CollectorResult<SyncRunReport> {
-    let res = try_run_sync_cycle_with_transport(storage, credentials, transport, force_push).await;
+    let push_mode = if force_push {
+        PushMode::Force
+    } else {
+        PushMode::IfChanged
+    };
+    run_sync_cycle(
+        storage,
+        credentials,
+        transport,
+        push_mode,
+        &LastPushedSnapshots::default(),
+    )
+    .await
+}
+
+async fn run_sync_cycle(
+    storage: &Storage,
+    credentials: &dyn CredentialManager,
+    transport: &dyn SyncHttpTransport,
+    push_mode: PushMode,
+    last_pushed: &LastPushedSnapshots,
+) -> CollectorResult<SyncRunReport> {
+    let res = try_run_sync_cycle(storage, credentials, transport, push_mode, last_pushed).await;
     if let Err(ref err) = res {
         let now_ms = Utc::now().timestamp_millis();
         let _ = storage.record_sync_error(Some(&err.to_string()), now_ms);
@@ -545,11 +742,12 @@ pub async fn run_sync_cycle_with_transport(
     res
 }
 
-async fn try_run_sync_cycle_with_transport(
+async fn try_run_sync_cycle(
     storage: &Storage,
     credentials: &dyn CredentialManager,
     transport: &dyn SyncHttpTransport,
-    force_push: bool,
+    push_mode: PushMode,
+    last_pushed: &LastPushedSnapshots,
 ) -> CollectorResult<SyncRunReport> {
     let cfg = storage.get_sync_config_state()?;
     let worker_url = normalize_worker_url(cfg.worker_url.as_deref())?;
@@ -604,98 +802,20 @@ async fn try_run_sync_cycle_with_transport(
         ..SyncRunReport::default()
     };
 
-    let needs_full_replace = cfg.last_push_watermark_ms == 0
-        || cfg.full_rollup_push_state == 1
-        || (force_push && cfg.full_rollup_push_state == 2);
-    let push_since = if needs_full_replace {
-        0
-    } else {
-        cfg.last_push_watermark_ms
-    };
-    let push_epoch = cfg.full_rollup_push_epoch;
-
     // 1. Incremental or Full-Replacement Push Phase
-    let envelope = storage.build_sync_envelope_v1(push_since, now_ms)?;
-    let delta_count = envelope.hourly_deltas.len();
-    let deleted_count = envelope.deleted_hourly_buckets.len();
-    let sub_count = envelope.subscription_snapshots.len();
-    let payg_count = envelope.payg_snapshots.len();
-    let should_push = force_push
-        || needs_full_replace
-        || delta_count > 0
-        || deleted_count > 0
-        || sub_count > 0
-        || payg_count > 0;
-
-    if should_push {
-        let batches = split_sync_envelope_batches(
-            envelope,
-            needs_full_replace,
-            MAX_SYNC_BUCKETS_PER_ENVELOPE,
-        );
-        let mut worker_acked_replace = false;
-        let mut total_pushed_deltas = 0usize;
-        let mut total_pushed_deleted = 0usize;
-
-        for (batch_idx, batch) in batches.into_iter().enumerate() {
-            total_pushed_deltas += batch.hourly_deltas.len();
-            total_pushed_deleted += batch.deleted_hourly_buckets.len();
-            let replace_device_rollups = batch.replace_all_rollups && e2ee_passphrase.is_some();
-
-            let push_body = if let (Some(pass), Some(salt)) =
-                (e2ee_passphrase.as_deref(), e2ee_salt_hex.as_deref())
-            {
-                let seq_ms = now_ms.saturating_add(batch_idx as i64);
-                let encrypted = encrypt_sync_envelope_v1(&batch, pass, Some(salt), seq_ms)?;
-                SyncPushRequestV1 {
-                    mode: "e2ee".to_string(),
-                    envelope: None,
-                    encrypted_envelope: Some(encrypted),
-                    replace_device_rollups,
-                }
-            } else {
-                SyncPushRequestV1 {
-                    mode: "plaintext".to_string(),
-                    envelope: Some(batch),
-                    encrypted_envelope: None,
-                    replace_device_rollups: false,
-                }
-            };
-
-            let json_body = serde_json::to_string(&push_body)?;
-            let (status, text) = transport
-                .post_json(&format!("{worker_url}/v1/sync/push"), &bearer_token, &json_body)
-                .await?;
-
-            if !(200..300).contains(&status) {
-                return Err(CollectorError::Compliance(format!(
-                    "Worker sync push rejected (HTTP {status}): {}",
-                    extract_http_error_message(&text)
-                )));
-            }
-
-            let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
-            if !parsed.ok {
-                return Err(CollectorError::Compliance(
-                    "Worker sync push returned ok=false".to_string(),
-                ));
-            }
-            if batch_idx == 0 {
-                worker_acked_replace = parsed.rollup_replace_supported;
-            }
-            report.server_seq_ms = Some(parsed.server_seq_ms);
-        }
-
-        report.pushed_hourly_deltas = total_pushed_deltas;
-        report.pushed_deleted_buckets = total_pushed_deleted;
-        report.pushed_subscriptions = sub_count;
-        storage.record_sync_push_outcome(
-            now_ms,
-            now_ms,
-            needs_full_replace,
-            push_epoch,
-            worker_acked_replace,
-        )?;
+    if push_mode != PushMode::Skip {
+        push_local_changes(
+            storage,
+            transport,
+            &cfg,
+            &worker_url,
+            &bearer_token,
+            e2ee_passphrase.as_deref().zip(e2ee_salt_hex.as_deref()),
+            push_mode == PushMode::Force,
+            last_pushed,
+            &mut report,
+        )
+        .await?;
     }
 
     // 2. Incremental Pull Phase
@@ -720,6 +840,148 @@ async fn try_run_sync_cycle_with_transport(
     }
 
     Ok(report)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn push_local_changes(
+    storage: &Storage,
+    transport: &dyn SyncHttpTransport,
+    cfg: &SyncConfigState,
+    worker_url: &str,
+    bearer_token: &str,
+    e2ee: Option<(&str, &str)>,
+    force_push: bool,
+    last_pushed: &LastPushedSnapshots,
+    report: &mut SyncRunReport,
+) -> CollectorResult<()> {
+    let now_ms = report.synced_at_ms;
+    let needs_full_replace = cfg.last_push_watermark_ms == 0
+        || cfg.full_rollup_push_state == 1
+        || (force_push && cfg.full_rollup_push_state == 2);
+    let push_since = if needs_full_replace {
+        0
+    } else {
+        cfg.last_push_watermark_ms
+    };
+    let push_epoch = cfg.full_rollup_push_epoch;
+
+    // Checked before the envelope is put together: live numbers sent from here on need an upload
+    // of their own.
+    {
+        let mut state = last_pushed.lock().expect("last pushed lock");
+        if std::mem::take(&mut state.viewers_ahead) {
+            state.known = None;
+        }
+    }
+    let envelope = storage.build_sync_envelope_v1(push_since, now_ms)?;
+    let delta_count = envelope.hourly_deltas.len();
+    let deleted_count = envelope.deleted_hourly_buckets.len();
+    let sub_count = envelope.subscription_snapshots.len();
+    let snapshots = PushedSnapshots::of(&envelope)?;
+    let (snapshots_changed, refresh_snapshots) = {
+        let state = last_pushed.lock().expect("last pushed lock");
+        let known = state.known.as_ref();
+        (known.is_none_or(|known| snapshots.needs_upload_after(known)), known.is_none())
+    };
+    let should_push = force_push
+        || needs_full_replace
+        || delta_count > 0
+        || deleted_count > 0
+        || snapshots_changed;
+
+    if should_push {
+        // The Worker may store this upload even if its answer gets lost.
+        last_pushed.lock().expect("last pushed lock").known = None;
+        let recent_since = push_since.max(now_ms - COMMIT_DELAY_MAX_MS);
+        let mut sent_recently = envelope.clone();
+        sent_recently.hourly_deltas.retain(|d| d.updated_at_ms > recent_since);
+        let batches = split_sync_envelope_batches(
+            envelope,
+            needs_full_replace,
+            MAX_SYNC_BUCKETS_PER_ENVELOPE,
+        );
+        let mut worker_acked_replace = false;
+        let mut total_pushed_deltas = 0usize;
+        let mut total_pushed_deleted = 0usize;
+
+        for (batch_idx, batch) in batches.into_iter().enumerate() {
+            total_pushed_deltas += batch.hourly_deltas.len();
+            total_pushed_deleted += batch.deleted_hourly_buckets.len();
+            let replace_device_rollups = batch.replace_all_rollups && e2ee.is_some();
+
+            let push_body = if let Some((pass, salt)) = e2ee {
+                let seq_ms = now_ms.saturating_add(batch_idx as i64);
+                let encrypted = encrypt_sync_envelope_v1(&batch, pass, Some(salt), seq_ms)?;
+                SyncPushRequestV1 {
+                    mode: "e2ee".to_string(),
+                    envelope: None,
+                    encrypted_envelope: Some(encrypted),
+                    replace_device_rollups,
+                    refresh_snapshots,
+                }
+            } else {
+                SyncPushRequestV1 {
+                    mode: "plaintext".to_string(),
+                    envelope: Some(batch),
+                    encrypted_envelope: None,
+                    replace_device_rollups: false,
+                    refresh_snapshots,
+                }
+            };
+
+            let json_body = serde_json::to_string(&push_body)?;
+            let (status, text) = transport
+                .post_json(&format!("{worker_url}/v1/sync/push"), bearer_token, &json_body)
+                .await?;
+
+            if !(200..300).contains(&status) {
+                return Err(CollectorError::Compliance(format!(
+                    "Worker sync push rejected (HTTP {status}): {}",
+                    extract_http_error_message(&text)
+                )));
+            }
+
+            let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
+            if !parsed.ok {
+                return Err(CollectorError::Compliance(
+                    "Worker sync push returned ok=false".to_string(),
+                ));
+            }
+            if batch_idx == 0 {
+                worker_acked_replace = parsed.rollup_replace_supported;
+            }
+            report.server_seq_ms = Some(parsed.server_seq_ms);
+        }
+
+        report.pushed_hourly_deltas = total_pushed_deltas;
+        report.pushed_deleted_buckets = total_pushed_deleted;
+        report.pushed_subscriptions = sub_count;
+        // A change stamped before this upload may have been committed after it was put together.
+        let current = storage.build_sync_envelope_v1(recent_since, now_ms)?;
+        let missed_hourly = current
+            .hourly_deltas
+            .iter()
+            .filter(|d| !sent_recently.hourly_deltas.contains(d))
+            .map(|d| d.updated_at_ms);
+        let missed_deletions = current
+            .deleted_hourly_buckets
+            .iter()
+            .filter(|d| !sent_recently.deleted_hourly_buckets.contains(d))
+            .map(|d| d.deleted_at_ms);
+        let watermark_ms = missed_hourly
+            .chain(missed_deletions)
+            .map(|missed_at_ms| missed_at_ms - 1)
+            .fold(now_ms, i64::min);
+        storage.record_sync_push_outcome(
+            watermark_ms,
+            now_ms,
+            needs_full_replace,
+            push_epoch,
+            worker_acked_replace,
+        )?;
+        last_pushed.lock().expect("last pushed lock").known = Some(snapshots);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -833,7 +1095,7 @@ async fn pull_remote_delta_pages(
     Ok(summary)
 }
 
-/// Manages manual cloud sync, 3-second debounced local push, and real-time SSE reconnects.
+/// Manages manual cloud sync, debounced and rate-limited local push, and real-time SSE reconnects.
 #[derive(Clone)]
 pub struct SyncClientHandle {
     storage: Storage,
@@ -841,8 +1103,18 @@ pub struct SyncClientHandle {
     transport: Arc<dyn SyncHttpTransport>,
     sse_connected: Arc<AtomicBool>,
     force_push_pending: Arc<AtomicBool>,
+    /// Lets the next automatic upload ignore `AUTO_PUSH_MIN_INTERVAL`.
+    skip_push_interval: Arc<AtomicBool>,
+    last_push_cycle_at: Arc<StdMutex<Option<Instant>>>,
+    last_pushed: Arc<LastPushedSnapshots>,
+    /// Why the last upload failed. Pulls in between succeed and would hide it.
+    push_error: Arc<StdMutex<Option<String>>>,
     sync_lock: Arc<Mutex<()>>,
     debounce_notify: Arc<Notify>,
+    /// Local changes for the live channel, which does not wait for the next upload.
+    live_notify: Arc<Notify>,
+    /// Whether this app is on screen. Other devices send live numbers only while it is.
+    viewing_tx: Arc<watch::Sender<bool>>,
     reconfig_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -867,8 +1139,14 @@ impl SyncClientHandle {
             transport,
             sse_connected: Arc::new(AtomicBool::new(false)),
             force_push_pending: Arc::new(AtomicBool::new(false)),
+            skip_push_interval: Arc::new(AtomicBool::new(false)),
+            last_push_cycle_at: Arc::new(StdMutex::new(None)),
+            last_pushed: Arc::new(LastPushedSnapshots::default()),
+            push_error: Arc::new(StdMutex::new(None)),
             sync_lock: Arc::new(Mutex::new(())),
             debounce_notify: Arc::new(Notify::new()),
+            live_notify: Arc::new(Notify::new()),
+            viewing_tx: Arc::new(watch::channel(false).0),
             reconfig_tx,
             shutdown_tx,
         }
@@ -888,21 +1166,49 @@ impl SyncClientHandle {
     }
 
     pub async fn trigger_now(&self) -> CollectorResult<SyncRunReport> {
+        self.run_cycle(PushMode::Force).await
+    }
+
+    async fn run_cycle(&self, push_mode: PushMode) -> CollectorResult<SyncRunReport> {
         let _guard = self.sync_lock.lock().await;
-        run_sync_cycle_with_transport(
+        let result = run_sync_cycle(
             &self.storage,
             self.credentials.as_ref(),
             self.transport.as_ref(),
-            true,
+            push_mode,
+            &self.last_pushed,
         )
-        .await
+        .await;
+        let mut push_error = self.push_error.lock().expect("push error lock");
+        if push_mode != PushMode::Skip {
+            // Failed cycles count too: a Worker that refuses uploads must not be asked more often.
+            *self.last_push_cycle_at.lock().expect("push time lock") = Some(Instant::now());
+            *push_error = result.as_ref().err().map(ToString::to_string);
+        } else if let (Ok(_), Some(message)) = (&result, push_error.as_deref()) {
+            let _ = self
+                .storage
+                .record_sync_error(Some(message), Utc::now().timestamp_millis());
+        }
+        result
+    }
+
+    /// When the next automatic upload may start, if that is still ahead.
+    fn next_auto_push_at(&self) -> Option<Instant> {
+        if self.skip_push_interval.load(Ordering::SeqCst) {
+            return None;
+        }
+        let last = (*self.last_push_cycle_at.lock().expect("push time lock"))?;
+        Some(last + AUTO_PUSH_MIN_INTERVAL).filter(|at| *at > Instant::now())
     }
 
     /// Wait for the running sync cycle and block new ones while the configuration changes.
     /// Otherwise a cycle that started against the previous Worker could write its watermarks
-    /// over the new configuration.
+    /// over the new configuration. Open connections end here as well; they come back once the
+    /// returned guard is gone.
     pub async fn lock_configuration(&self) -> OwnedMutexGuard<()> {
-        Arc::clone(&self.sync_lock).lock_owned().await
+        let guard = Arc::clone(&self.sync_lock).lock_owned().await;
+        self.reconfig_tx.send_modify(|epoch| *epoch += 1);
+        guard
     }
 
     /// Apply a pairing link. Nothing changes when the Worker rejects its access token; an
@@ -935,18 +1241,29 @@ impl SyncClientHandle {
     }
 
     pub fn notify_local_change(&self) {
+        self.live_notify.notify_one();
         self.debounce_notify.notify_one();
+    }
+
+    /// Tell the client whether any window showing usage is on screen.
+    pub fn set_viewing(&self, viewing: bool) {
+        self.viewing_tx.send_if_modified(|current| {
+            let changed = *current != viewing;
+            *current = viewing;
+            changed
+        });
     }
 
     /// Request a forced sync push on the next debounce cycle (e.g. device rename with no new token deltas).
     pub fn notify_force_push(&self) {
         self.force_push_pending.store(true, Ordering::SeqCst);
-        self.debounce_notify.notify_one();
+        self.skip_push_interval.store(true, Ordering::SeqCst);
+        self.notify_local_change();
     }
 
     pub fn reconfigure(&self) {
-        let next = *self.reconfig_tx.borrow() + 1;
-        let _ = self.reconfig_tx.send(next);
+        self.reconfig_tx.send_modify(|epoch| *epoch += 1);
+        self.skip_push_interval.store(true, Ordering::SeqCst);
         self.debounce_notify.notify_one();
     }
 
@@ -960,18 +1277,17 @@ impl SyncClientHandle {
         F: Fn(&SyncRunReport) + Send + Sync + 'static,
     {
         let callback = Arc::new(on_remote_applied);
+        // Upload whatever changed while the app was closed.
+        self.notify_local_change();
         self.spawn_debounced_pusher(Arc::clone(&callback));
-        self.spawn_sse_listener(callback);
+        self.spawn_remote_listener(callback);
     }
 
     fn spawn_debounced_pusher<F>(&self, on_remote_applied: Arc<F>)
     where
         F: Fn(&SyncRunReport) + Send + Sync + 'static,
     {
-        let storage = self.storage.clone();
-        let credentials = Arc::clone(&self.credentials);
-        let transport = Arc::clone(&self.transport);
-        let sync_lock = Arc::clone(&self.sync_lock);
+        let client = self.clone();
         let debounce_notify = Arc::clone(&self.debounce_notify);
         let force_push_pending = Arc::clone(&self.force_push_pending);
         let mut shutdown_rx = self.shutdown_tx.subscribe();
@@ -988,9 +1304,12 @@ impl SyncClientHandle {
                 }
 
                 // Coalesce local burst writes inside a 3s debounce window
+                let latest = Instant::now() + PUSH_DEBOUNCE_MAX;
                 loop {
+                    let quiet = Instant::now() + Duration::from_secs(PUSH_DEBOUNCE_SECS);
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(PUSH_DEBOUNCE_SECS)) => {
+                        biased;
+                        _ = tokio::time::sleep_until(quiet.min(latest)) => {
                             break;
                         }
                         _ = debounce_notify.notified() => {
@@ -1004,45 +1323,61 @@ impl SyncClientHandle {
                     }
                 }
 
-                if matches!(storage.get_sync_config_state(), Ok(cfg) if cfg.enabled) {
-                    let _guard = sync_lock.lock().await;
+                // Changes made while waiting all go out together with the next upload.
+                while let Some(ready_at) = client.next_auto_push_at() {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(ready_at) => {}
+                        _ = debounce_notify.notified() => {}
+                        _ = shutdown_rx.changed() => {
+                            if *shutdown_rx.borrow() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                client.skip_push_interval.store(false, Ordering::SeqCst);
+
+                if matches!(client.storage.get_sync_config_state(), Ok(cfg) if cfg.enabled) {
                     let force_push = force_push_pending.swap(false, Ordering::SeqCst);
-                    if let Ok(report) = run_sync_cycle_with_transport(
-                        &storage,
-                        credentials.as_ref(),
-                        transport.as_ref(),
-                        force_push,
-                    )
-                    .await
-                    {
+                    let push_mode = if force_push {
+                        PushMode::Force
+                    } else {
+                        PushMode::IfChanged
+                    };
+                    if let Ok(report) = client.run_cycle(push_mode).await {
                         if report.applied_hourly_buckets > 0
                             || report.deleted_hourly_buckets > 0
                             || report.applied_subscriptions > 0
                         {
                             on_remote_applied(&report);
                         }
-                    } else if force_push {
-                        force_push_pending.store(true, Ordering::SeqCst);
+                    } else {
+                        if force_push {
+                            force_push_pending.store(true, Ordering::SeqCst);
+                        }
+                        // Try again once the minimum interval is over.
+                        client.notify_local_change();
                     }
                 }
             }
         });
     }
 
-    fn spawn_sse_listener<F>(&self, on_remote_applied: Arc<F>)
+    fn spawn_remote_listener<F>(&self, on_remote_applied: Arc<F>)
     where
         F: Fn(&SyncRunReport) + Send + Sync + 'static,
     {
+        let client = self.clone();
         let storage = self.storage.clone();
         let credentials = Arc::clone(&self.credentials);
         let transport = Arc::clone(&self.transport);
         let sse_connected = Arc::clone(&self.sse_connected);
-        let sync_lock = Arc::clone(&self.sync_lock);
         let mut reconfig_rx = self.reconfig_tx.subscribe();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
         tokio::spawn(async move {
             let mut backoff_idx: usize = 0;
+            let mut live_failures: usize = 0;
 
             loop {
                 if *shutdown_rx.borrow() {
@@ -1050,6 +1385,10 @@ impl SyncClientHandle {
                     return;
                 }
 
+                // Address, token and epoch have to belong together: with the lock held nobody
+                // changes them, and every later change shows up on `reconfig_rx`.
+                let config_guard = client.sync_lock.lock().await;
+                let config_epoch = *reconfig_rx.borrow_and_update();
                 let config_ready = (|| -> CollectorResult<Option<(String, String, String)>> {
                     let cfg = storage.get_sync_config_state()?;
                     if !cfg.enabled {
@@ -1066,6 +1405,7 @@ impl SyncClientHandle {
                     let dev = storage.local_device()?;
                     Ok(Some((worker_url, bearer, dev.device_id)))
                 })();
+                drop(config_guard);
 
                 let Ok(Some((worker_url, bearer, local_device_id))) = config_ready else {
                     sse_connected.store(false, Ordering::Relaxed);
@@ -1080,24 +1420,61 @@ impl SyncClientHandle {
                     continue;
                 };
 
-                // Initial catch-up cycle upon connecting / reconfiguring
-                {
-                    let _guard = sync_lock.lock().await;
-                    if let Ok(report) = run_sync_cycle_with_transport(
-                        &storage,
-                        credentials.as_ref(),
-                        transport.as_ref(),
-                        false,
+                // The live channel replaces the event stream; older Workers only have the latter.
+                let live_end = client
+                    .run_live_channel(
+                        &worker_url,
+                        &bearer,
+                        &local_device_id,
+                        config_epoch,
+                        &mut reconfig_rx,
+                        on_remote_applied.as_ref(),
                     )
-                    .await
-                    {
-                        if report.applied_hourly_buckets > 0
-                            || report.deleted_hourly_buckets > 0
-                            || report.applied_subscriptions > 0
-                        {
-                            on_remote_applied(&report);
-                        }
+                    .await;
+                let retry_live = match live_end {
+                    LiveEnd::Reconfigured => {
+                        backoff_idx = 0;
+                        live_failures = 0;
+                        continue;
                     }
+                    LiveEnd::Shutdown => return,
+                    LiveEnd::Closed { lasted } => {
+                        live_failures = 0;
+                        if lasted >= SSE_STABLE_AFTER {
+                            backoff_idx = 0;
+                        }
+                        true
+                    }
+                    LiveEnd::Failed => {
+                        live_failures += 1;
+                        live_failures < LIVE_ATTEMPTS
+                    }
+                    LiveEnd::Unsupported => false,
+                };
+                // Catch up upon connecting / reconfiguring. Uploads are the pusher's job alone, so a
+                // flapping connection can neither multiply nor delay them.
+                let reachable = if retry_live {
+                    false
+                } else if let Ok(report) = client.run_cycle(PushMode::Skip).await {
+                    if report.applied_hourly_buckets > 0
+                        || report.deleted_hourly_buckets > 0
+                        || report.applied_subscriptions > 0
+                    {
+                        on_remote_applied(&report);
+                    }
+                    true
+                } else {
+                    false
+                };
+                if !reachable {
+                    let wait = SSE_BACKOFF_SECS[backoff_idx];
+                    backoff_idx = (backoff_idx + 1).min(SSE_BACKOFF_SECS.len() - 1);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                        _ = reconfig_rx.changed() => backoff_idx = 0,
+                        _ = shutdown_rx.changed() => {}
+                    }
+                    continue;
                 }
 
                 let sse_url = format!("{worker_url}/v1/sync/events");
@@ -1119,24 +1496,29 @@ impl SyncClientHandle {
                     continue;
                 };
 
-                let mut reconfigured_mid_stream = false;
+                // Ended on purpose, so there is no reason to wait before reconnecting.
+                let mut reconnect_now = false;
                 match stream_result {
                     Ok((status, mut stream)) if (200..300).contains(&status) => {
                         sse_connected.store(true, Ordering::Relaxed);
-                        backoff_idx = 0;
+                        let connected_at = Instant::now();
 
                         let mut line_buf = String::new();
                         let mut current_event = String::new();
                         let mut current_data = String::new();
 
-                        loop {
+                        'stream: loop {
                             let next_chunk = tokio::select! {
                                 chunk = tokio::time::timeout(
                                     Duration::from_secs(SSE_IDLE_TIMEOUT_SECS),
                                     stream.next_chunk()
                                 ) => Some(chunk),
                                 _ = reconfig_rx.changed() => {
-                                    reconfigured_mid_stream = true;
+                                    reconnect_now = true;
+                                    None
+                                }
+                                _ = tokio::time::sleep_until(connected_at + SSE_MAX_AGE) => {
+                                    reconnect_now = true;
                                     None
                                 }
                                 _ = shutdown_rx.changed() => {
@@ -1163,21 +1545,17 @@ impl SyncClientHandle {
                                         &current_data,
                                         &local_device_id,
                                     ) {
-                                        let _guard = sync_lock.lock().await;
-                                        if let Ok(report) = run_sync_cycle_with_transport(
-                                            &storage,
-                                            credentials.as_ref(),
-                                            transport.as_ref(),
-                                            false,
-                                        )
-                                        .await
+                                        let Ok(report) =
+                                            client.run_cycle(PushMode::Skip).await
+                                        else {
+                                            // Reconnecting pulls again, with growing delays.
+                                            break 'stream;
+                                        };
+                                        if report.applied_hourly_buckets > 0
+                                            || report.deleted_hourly_buckets > 0
+                                            || report.applied_subscriptions > 0
                                         {
-                                            if report.applied_hourly_buckets > 0
-                                                || report.deleted_hourly_buckets > 0
-                                                || report.applied_subscriptions > 0
-                                            {
-                                                on_remote_applied(&report);
-                                            }
+                                            on_remote_applied(&report);
                                         }
                                     }
                                     current_event.clear();
@@ -1193,6 +1571,9 @@ impl SyncClientHandle {
                                     current_data.push_str(data.trim());
                                 }
                             }
+                        }
+                        if connected_at.elapsed() >= SSE_STABLE_AFTER {
+                            backoff_idx = 0;
                         }
                     }
                     Ok((status, _)) => {
@@ -1210,7 +1591,7 @@ impl SyncClientHandle {
                 }
 
                 sse_connected.store(false, Ordering::Relaxed);
-                if reconfigured_mid_stream {
+                if reconnect_now {
                     backoff_idx = 0;
                     continue;
                 }

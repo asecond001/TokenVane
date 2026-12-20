@@ -565,7 +565,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(screen.getByLabelText('Worker 服务地址')).toHaveValue(
       'https://tokenvane-sync-worker.demo.workers.dev'
     );
-    expect(screen.getByLabelText('Sync Bearer Token')).toHaveValue('auto-wrangler-token-48');
+    expect(screen.getByLabelText('Sync Bearer Token')).toHaveAttribute('placeholder', '••••••••');
     expect(await screen.findByTestId('mobile-pairing-panel')).toBeInTheDocument();
     expect(screen.getByTestId('sync-pairing-qr')).toBeInTheDocument();
     expect(screen.getByLabelText('配对链接')).toHaveValue(
@@ -598,12 +598,23 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(screen.getByLabelText('Worker 服务地址')).toHaveValue(
       'https://custom-sync-hub.api-edge.workers.dev'
     );
-    expect(screen.getByLabelText('Sync Bearer Token')).toHaveValue('auto-api-token-48');
-    expect(screen.getByLabelText('E2EE 同步口令')).toHaveValue('auto-e2ee-pass-32');
+    expect(screen.getByLabelText('Sync Bearer Token')).toHaveAttribute('placeholder', '••••••••');
+    expect(screen.getByLabelText('E2EE 同步口令')).toHaveAttribute('placeholder', '••••••••');
     expect((screen.getByLabelText('配对码包含口令') as HTMLInputElement).checked).toBe(true);
     expect(screen.getByLabelText('配对链接')).toHaveValue(
       'tokenvane://pair?v=1&url=https%3A%2F%2Fcustom-sync-hub.api-edge.workers.dev&token=auto-api-token-48&e2ee=1&key=auto-e2ee-pass-32'
     );
+
+    // 3. The deployed Worker's secrets must not follow when another address is entered.
+    const saveSpy = vi.spyOn(ipc, 'saveCloudSyncSetup').mockResolvedValue(currentSyncStatus);
+    fireEvent.click(screen.getByRole('button', { name: '连接已有 Worker' }));
+    fireEvent.change(screen.getByLabelText('Worker 服务地址'), {
+      target: { value: 'https://other.example.workers.dev' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存并连接' }));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(true, 'https://other.example.workers.dev', null, true, null);
+    });
   });
 });
 
