@@ -24,6 +24,20 @@ import type {
 } from '../types/ipc';
 
 export interface EChartMockOption {
+  tooltip?: {
+    appendTo?: string;
+    position?: string;
+  };
+  calendar?: {
+    top?: number;
+    left?: number | string;
+    right?: number | string;
+    bottom?: number | string;
+    width?: number | string;
+    height?: number | string;
+    cellSize?: number | [number | string, number | string];
+    range?: [string, string];
+  };
   series?: Array<{
     type?: string;
     stack?: string;

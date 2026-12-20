@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionMenu } from '../components/ActionMenu';
 import { ShareReceiptDialog } from '../components/ShareReceiptDialog';
 import { ActionNotice } from '../components/ActionNotice';
@@ -95,6 +95,76 @@ function escapeHtml(text: string): string {
 
 const DAY_MS = 86_400_000;
 
+export const HEATMAP_TOP = 24;
+export const HEATMAP_BOTTOM = 8;
+export const HEATMAP_LEFT = 28;
+export const HEATMAP_RIGHT = 12;
+export const HEATMAP_DAYS_IN_WEEK = 7;
+export const HEATMAP_DEFAULT_CELL_SIZE = 13;
+export const HEATMAP_MIN_CELL_SIZE = 8;
+export const HEATMAP_MAX_CELL_SIZE = 20;
+
+export interface HeatmapLayoutMetrics {
+  cellSize: number;
+  calendarLeft: number;
+  height: number;
+  minWidth: number;
+}
+
+function parseYmdUtcMs(ymd: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(ms)) return null;
+  const date = new Date(ms);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+export function countCalendarWeeks(startDay: string, endDay: string, firstDayOfWeek = 1): number {
+  let startMs = parseYmdUtcMs(startDay);
+  let endMs = parseYmdUtcMs(endDay);
+  if (startMs === null || endMs === null) return 53;
+  if (startMs > endMs) {
+    [startMs, endMs] = [endMs, startMs];
+  }
+  const allDays = Math.round((endMs - startMs) / DAY_MS) + 1;
+  const startWeekday = new Date(startMs).getUTCDay();
+  const fweek = Math.abs((startWeekday + 7 - firstDayOfWeek) % 7);
+  return Math.max(1, Math.floor((allDays + fweek + 6) / 7));
+}
+
+export function computeHeatmapLayout(containerWidth: number, weeks: number): HeatmapLayoutMetrics {
+  const safeWeeks = Math.max(1, weeks);
+  const minWidth = HEATMAP_LEFT + HEATMAP_RIGHT + safeWeeks * HEATMAP_MIN_CELL_SIZE;
+  const validWidth = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0;
+  const cellSize =
+    validWidth > 0
+      ? Math.min(
+          HEATMAP_MAX_CELL_SIZE,
+          Math.max(
+            HEATMAP_MIN_CELL_SIZE,
+            Math.floor((validWidth - HEATMAP_LEFT - HEATMAP_RIGHT) / safeWeeks)
+          )
+        )
+      : HEATMAP_DEFAULT_CELL_SIZE;
+  const gridWidth = cellSize * safeWeeks;
+  const slack = validWidth - HEATMAP_LEFT - HEATMAP_RIGHT - gridWidth;
+  const calendarLeft = slack > 0 ? HEATMAP_LEFT + Math.floor(slack / 2) : HEATMAP_LEFT;
+  const height = HEATMAP_TOP + HEATMAP_BOTTOM + cellSize * HEATMAP_DAYS_IN_WEEK;
+
+  return { cellSize, calendarLeft, height, minWidth };
+}
+
 function localYmd(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -109,6 +179,36 @@ export function MonthlyPage() {
   const [roiExpanded, setRoiExpanded] = useState(true);
   const [shareOpen, setShareOpen] = useState(false);
   const closeShare = useCallback(() => setShareOpen(false), []);
+  const heatmapContainerRef = useRef<HTMLDivElement | null>(null);
+  const [heatmapWidth, setHeatmapWidth] = useState(0);
+
+  useEffect(() => {
+    const el = heatmapContainerRef.current;
+    if (!el) return;
+
+    const updateWidth = (rawWidth: number) => {
+      const nextWidth = Math.floor(rawWidth);
+      if (nextWidth > 0) {
+        setHeatmapWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+      }
+    };
+
+    updateWidth(el.clientWidth);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        updateWidth(entry.contentRect.width);
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+
+    const onResize = () => updateWidth(el.clientWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const {
     timePreset,
@@ -194,15 +294,27 @@ export function MonthlyPage() {
     }
   };
 
-  const heatmapOption = useMemo<EChartsOption>(() => {
-    const cells = data?.heatmap_365d ?? [];
+  const heatmapRange = useMemo(() => {
     const endMs = data?.range_end_ms ?? Date.now();
     const endDateObj = new Date(endMs);
     const endDay = localYmd(endMs);
     const startDay = localYmd(
       new Date(endDateObj.getFullYear(), endDateObj.getMonth(), endDateObj.getDate() - 364).getTime()
     );
+    return {
+      startDay,
+      endDay,
+      weeks: countCalendarWeeks(startDay, endDay, 1),
+    };
+  }, [data?.range_end_ms]);
 
+  const heatmapLayout = useMemo(
+    () => computeHeatmapLayout(heatmapWidth, heatmapRange.weeks),
+    [heatmapWidth, heatmapRange.weeks]
+  );
+
+  const heatmapOption = useMemo<EChartsOption>(() => {
+    const cells = data?.heatmap_365d ?? [];
     const intensityLevels = computeHeatmapIntensityLevels(cells);
     const seriesData = cells.map((c) => [
       c.date,
@@ -218,6 +330,7 @@ export function MonthlyPage() {
       animationDuration: 280,
       animationDurationUpdate: 260,
       tooltip: {
+        appendTo: 'body',
         position: 'top',
         backgroundColor: chartTheme.tooltipBg,
         borderColor: chartTheme.tooltipBorder,
@@ -246,12 +359,10 @@ export function MonthlyPage() {
         ],
       },
       calendar: {
-        top: 24,
-        left: 28,
-        right: 12,
-        bottom: 8,
-        cellSize: ['auto', 13],
-        range: [startDay, endDay],
+        top: HEATMAP_TOP,
+        left: heatmapLayout.calendarLeft,
+        cellSize: [heatmapLayout.cellSize, heatmapLayout.cellSize],
+        range: [heatmapRange.startDay, heatmapRange.endDay],
         splitLine: { show: false },
         itemStyle: {
           color: chartTheme.heatmapEmptyColor,
@@ -280,7 +391,7 @@ export function MonthlyPage() {
         },
       ],
     };
-  }, [data, currency, usdToCnyRate, chartTheme]);
+  }, [data, currency, usdToCnyRate, chartTheme, heatmapLayout, heatmapRange]);
 
   const columns = useMemo(
     () => [
@@ -691,7 +802,15 @@ export function MonthlyPage() {
             {formatExactInt(data?.month_total_requests ?? 0)} 次请求
           </span>
         </div>
-        <EChartBox option={heatmapOption} height={155} />
+        <div
+          ref={heatmapContainerRef}
+          data-testid="heatmap-container"
+          className="w-full overflow-x-auto"
+        >
+          <div style={{ minWidth: `${heatmapLayout.minWidth}px` }}>
+            <EChartBox option={heatmapOption} height={heatmapLayout.height} />
+          </div>
+        </div>
       </section>
 
       {/* Daily Ledger TanStack Table */}

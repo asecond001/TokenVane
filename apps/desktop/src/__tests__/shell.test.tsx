@@ -10,7 +10,20 @@ import { ipc } from '../lib/ipc';
 import { DEFAULT_THEME_ACCENT_HEX, THEME_ACCENT_STORAGE_KEY } from '../lib/themeAccent';
 import indexCssRaw from '../styles/index.css?raw';
 import { ModelsPricingPage } from '../pages/ModelsPricingPage';
-import { MonthlyPage, computeHeatmapIntensityLevels } from '../pages/MonthlyPage';
+import {
+  HEATMAP_BOTTOM,
+  HEATMAP_DAYS_IN_WEEK,
+  HEATMAP_DEFAULT_CELL_SIZE,
+  HEATMAP_LEFT,
+  HEATMAP_MAX_CELL_SIZE,
+  HEATMAP_MIN_CELL_SIZE,
+  HEATMAP_RIGHT,
+  HEATMAP_TOP,
+  MonthlyPage,
+  computeHeatmapIntensityLevels,
+  computeHeatmapLayout,
+  countCalendarWeeks,
+} from '../pages/MonthlyPage';
 import { OverviewPage } from '../pages/OverviewPage';
 import { PreferencesPage } from '../pages/PreferencesPage';
 import { TrayPopupPage } from '../pages/TrayPopupPage';
@@ -524,7 +537,154 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
       expect(seriesData).toHaveLength(2);
       expect(seriesData?.[0][1]).toBe(1);
       expect(seriesData?.[1][1]).toBeGreaterThanOrEqual(1);
+      // Square cells even before ResizeObserver measures container width
+      expect(parsed.tooltip?.appendTo).toBe('body');
+      expect(parsed.calendar?.cellSize).toEqual([
+        HEATMAP_DEFAULT_CELL_SIZE,
+        HEATMAP_DEFAULT_CELL_SIZE,
+      ]);
+      expect(parsed.calendar?.width).toBeUndefined();
+      expect(parsed.calendar?.height).toBeUndefined();
+      expect(parsed.calendar?.right).toBeUndefined();
+      expect(parsed.calendar?.bottom).toBeUndefined();
     });
+  });
+
+  it('keeps MonthlyPage 365-day heatmap cells strictly square across narrow, default, and ultrawide containers', async () => {
+    // DST-safe calendar week calculation matching ECharts firstDay=1
+    expect(countCalendarWeeks('2025-12-21', '2026-12-20', 1)).toBe(53);
+    expect(countCalendarWeeks('2025-12-22', '2026-12-21', 1)).toBe(53);
+    expect(countCalendarWeeks('2024-01-01', '2024-12-31', 1)).toBe(53);
+    expect(countCalendarWeeks('2023-01-01', '2024-01-01', 1)).toBe(54);
+    expect(countCalendarWeeks('2026-12-20', '2025-12-21', 1)).toBe(53);
+    expect(countCalendarWeeks('2026-02-31', '2026-12-20', 1)).toBe(53);
+
+    // Unmeasured / invalid width keeps square default cells
+    expect(computeHeatmapLayout(0, 53)).toEqual({
+      cellSize: HEATMAP_DEFAULT_CELL_SIZE,
+      calendarLeft: HEATMAP_LEFT,
+      height: HEATMAP_TOP + HEATMAP_BOTTOM + HEATMAP_DEFAULT_CELL_SIZE * HEATMAP_DAYS_IN_WEEK,
+      minWidth: HEATMAP_LEFT + HEATMAP_RIGHT + 53 * HEATMAP_MIN_CELL_SIZE,
+    });
+    expect(computeHeatmapLayout(Number.NaN, 53).cellSize).toBe(HEATMAP_DEFAULT_CELL_SIZE);
+
+    // Narrow width clamps at minimum square size and anchors left without clipping
+    const narrow = computeHeatmapLayout(320, 53);
+    expect(narrow.cellSize).toBe(HEATMAP_MIN_CELL_SIZE);
+    expect(narrow.calendarLeft).toBe(HEATMAP_LEFT);
+    expect(narrow.height).toBe(
+      HEATMAP_TOP + HEATMAP_BOTTOM + HEATMAP_MIN_CELL_SIZE * HEATMAP_DAYS_IN_WEEK
+    );
+
+    // Default desktop width (1320px window -> ~1016px card inner width)
+    const medium = computeHeatmapLayout(1016, 53);
+    expect(medium.cellSize).toBe(18);
+    expect(medium.calendarLeft).toBe(HEATMAP_LEFT + Math.floor((1016 - 40 - 53 * 18) / 2));
+    expect(medium.height).toBe(HEATMAP_TOP + HEATMAP_BOTTOM + 18 * HEATMAP_DAYS_IN_WEEK);
+
+    // Ultrawide clamps at maximum square size and centers horizontally
+    const ultrawide = computeHeatmapLayout(2256, 53);
+    expect(ultrawide.cellSize).toBe(HEATMAP_MAX_CELL_SIZE);
+    expect(ultrawide.calendarLeft).toBe(
+      HEATMAP_LEFT + Math.floor((2256 - 40 - 53 * HEATMAP_MAX_CELL_SIZE) / 2)
+    );
+    expect(ultrawide.height).toBe(
+      HEATMAP_TOP + HEATMAP_BOTTOM + HEATMAP_MAX_CELL_SIZE * HEATMAP_DAYS_IN_WEEK
+    );
+
+    // Verify ResizeObserver updates calendar cellSize, left offset, and EChartBox height together
+    const origRO = globalThis.ResizeObserver;
+    const observers: Array<{
+      cb: ResizeObserverCallback;
+      targets: Element[];
+    }> = [];
+    globalThis.ResizeObserver = class {
+      private record: { cb: ResizeObserverCallback; targets: Element[] };
+      constructor(cb: ResizeObserverCallback) {
+        this.record = { cb, targets: [] };
+        observers.push(this.record);
+      }
+      observe(target: Element) {
+        this.record.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      vi.spyOn(ipc, 'getMonthly').mockResolvedValue(makeMonthlyReport());
+      renderWithQuery(<MonthlyPage />);
+      const container = await screen.findByTestId('heatmap-container');
+      expect(container.className).toContain('overflow-x-auto');
+      const innerWrapper = container.firstElementChild as HTMLElement;
+      expect(innerWrapper.style.minWidth).toBe(`${narrow.minWidth}px`);
+      const emitResize = (width: number) => {
+        act(() => {
+          for (const o of observers) {
+            if (o.targets.includes(container)) {
+              o.cb(
+                [
+                  {
+                    target: container,
+                    contentRect: { width, height: 155 } as DOMRectReadOnly,
+                  } as unknown as ResizeObserverEntry,
+                ],
+                {} as ResizeObserver
+              );
+            }
+          }
+        });
+      };
+
+      const readCalendar = () => {
+        const chart = screen.getByTestId('echart-stub');
+        return {
+          height: chart.style.height,
+          calendar: (JSON.parse(chart.getAttribute('data-option-json') || '{}') as EChartMockOption)
+            .calendar,
+        };
+      };
+
+      emitResize(1016);
+      expect(readCalendar()).toMatchObject({
+        height: `${medium.height}px`,
+        calendar: {
+          left: medium.calendarLeft,
+          cellSize: [18, 18],
+        },
+      });
+
+      emitResize(1920);
+      const wide = computeHeatmapLayout(1920, 53);
+      expect(readCalendar()).toMatchObject({
+        height: `${wide.height}px`,
+        calendar: {
+          left: wide.calendarLeft,
+          cellSize: [HEATMAP_MAX_CELL_SIZE, HEATMAP_MAX_CELL_SIZE],
+        },
+      });
+
+      // Zero-width resize (e.g. hidden tab) preserves last measured square layout
+      emitResize(0);
+      expect(readCalendar()).toMatchObject({
+        height: `${wide.height}px`,
+        calendar: {
+          left: wide.calendarLeft,
+          cellSize: [HEATMAP_MAX_CELL_SIZE, HEATMAP_MAX_CELL_SIZE],
+        },
+      });
+
+      emitResize(320);
+      expect(readCalendar()).toMatchObject({
+        height: `${narrow.height}px`,
+        calendar: {
+          left: HEATMAP_LEFT,
+          cellSize: [HEATMAP_MIN_CELL_SIZE, HEATMAP_MIN_CELL_SIZE],
+        },
+      });
+    } finally {
+      globalThis.ResizeObserver = origRO;
+    }
   });
 
   it('filters zero-token series and decouples TokenType colors & bar/line modes in TrendsPage & OverviewPage pulse', async () => {
