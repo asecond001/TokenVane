@@ -3638,6 +3638,34 @@ async fn kimi_plan_ends_with_its_key() {
     }
     assert!(fees[0] > 0);
     assert_eq!(fees, [fees[0], 0, fees[0]]);
+
+    // 0.5.16 did not track accounts, and kept the plan level when the key was deleted.
+    for is_key_deleted in [false, true] {
+        let storage = Storage::open_in_memory().expect("db");
+        let mut window = tokvane_core::pricing::kimi_profile_tier_hint(provider_ids::KIMI_CODE, "Allegro", now_ms);
+        storage.upsert_observed_rate_limits(&[window.clone()]).expect("level");
+        if !is_key_deleted {
+            window.window_name = "7d".to_string();
+            window.source = Some("official_api".to_string());
+            storage.upsert_observed_rate_limits(&[window]).expect("window");
+        }
+        assert_eq!(storage.list_subscription_plans().expect("plans")[0].monthly_fee_micro_usd, fees[0]);
+        creds.set_api_key(provider_ids::KIMI_CODE, "sk-moonshot-b").expect("key");
+        for at in [now_ms + 1_000, now_ms + 2_000] {
+            tokvane_collectors::providers::official_api::refresh_provider_balance_with_fetcher_inner(
+                &storage,
+                provider_ids::KIMI_CODE,
+                &creds,
+                &Kimi,
+                &endpoints,
+                at,
+                true,
+            )
+            .await
+            .expect("refresh");
+            assert!(storage.list_subscription_plans().expect("plans").is_empty());
+        }
+    }
 }
 
 /// Credential store that refuses one value, like a keychain prompt the user denied.

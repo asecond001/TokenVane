@@ -161,8 +161,8 @@ impl Storage {
                 params![provider_id],
             )?;
             tx.execute(
-                "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = 'official_api'",
-                params![provider_id],
+                "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source IN ('official_api', ?2)",
+                params![provider_id, crate::pricing::KIMI_PROFILE_HINT_SOURCE],
             )?;
             tx.execute(
                 "DELETE FROM subscription_plans WHERE provider_id = ?1 AND auto_source = 'official_api' AND user_customized = 0",

@@ -597,8 +597,19 @@ impl Storage {
                 return Ok(false);
             }
             super::providers::upsert_provider_balance_conn(&tx, balance)?;
-            if account_key.is_some() {
-                let has_changed_account: bool = tx.query_row(
+            // Keys of the Moonshot platform have a balance in money and no plan. Any plan data stems from another
+            // key then, even if it was stored before accounts were tracked.
+            let is_platform_key = provider_id == provider_ids::KIMI_CODE
+                && rate_limits.is_empty()
+                && !balance.currency.eq_ignore_ascii_case("QUOTA");
+            let mut has_changed_account = is_platform_key;
+            if is_platform_key {
+                tx.execute(
+                    "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND (source = 'official_api' OR window_name = 'tier_hint')",
+                    params![provider_id],
+                )?;
+            } else if account_key.is_some() {
+                has_changed_account = tx.query_row(
                     r#"
                     SELECT EXISTS (
                         SELECT 1 FROM observed_rate_limits
@@ -617,17 +628,17 @@ impl Storage {
                     "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND window_name = 'tier_hint' AND account_key != ?2",
                     params![provider_id, account_key],
                 )?;
-                if has_changed_account {
-                    // The plan and its fee were read off the previous account. If this one has a plan, it is
-                    // discovered below.
-                    tx.execute(
-                        r#"
-                        DELETE FROM subscription_plans
-                        WHERE plan_id = 'auto_' || ?1 AND enabled = 1 AND user_customized = 0 AND user_dismissed = 0
-                        "#,
-                        params![provider_id],
-                    )?;
-                }
+            }
+            if has_changed_account {
+                // The plan and its fee were read off the previous account. If this one has a plan, it is
+                // discovered below.
+                tx.execute(
+                    r#"
+                    DELETE FROM subscription_plans
+                    WHERE plan_id = 'auto_' || ?1 AND enabled = 1 AND user_customized = 0 AND user_dismissed = 0
+                    "#,
+                    params![provider_id],
+                )?;
             }
             if is_complete {
                 tx.execute(
