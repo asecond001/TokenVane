@@ -360,6 +360,9 @@ pub struct TraySummary {
     #[serde(default)]
     pub live_model_speeds: Vec<LiveModelSpeed>,
     pub subscriptions: Vec<SubscriptionPlanStatus>,
+    /// Fresh official windows that have no subscription plan yet, keyed by provider.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unbound_quota_windows: BTreeMap<String, Vec<crate::domain::SubscriptionWindowStatus>>,
     pub provider_shares: Vec<UsageShareItem>,
     pub active_sessions: Vec<ActiveSessionSummary>,
     pub currency: CurrencyCode,

@@ -585,7 +585,7 @@ fn match_observed_snapshot<'a>(
         })
 }
 
-fn append_unmatched_authoritative_windows(
+pub(crate) fn append_unmatched_authoritative_windows(
     provider_id: &str,
     windows: &mut Vec<SubscriptionWindowStatus>,
     samples: &[WindowUsageSample],

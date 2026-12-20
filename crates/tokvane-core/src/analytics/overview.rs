@@ -453,9 +453,12 @@ impl Storage {
             let prefs = load_preferences(conn)?;
 
             let plans = load_subscription_plans(conn)?;
+            let observed = load_observed_rate_limits(conn)?;
+            let unbound_quota_windows = unbound_tray_quotas(conn, &plans, &observed, now_ms)?;
             let subscriptions = evaluate_subscriptions_with_spend(
                 conn,
                 plans,
+                &observed,
                 now_ms,
                 tz_offset_minutes,
                 false,
@@ -488,6 +491,7 @@ impl Storage {
                 latest_output_tps,
                 live_model_speeds,
                 subscriptions,
+                unbound_quota_windows,
                 provider_shares,
                 active_sessions,
                 currency: prefs.currency,

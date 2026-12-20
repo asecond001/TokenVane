@@ -461,6 +461,7 @@ export interface TraySummary {
   latest_output_tps: number | null;
   live_model_speeds?: LiveModelSpeed[];
   subscriptions: SubscriptionPlanStatus[];
+  unbound_quota_windows?: Record<string, SubscriptionWindowStatus[]>;
   provider_shares: UsageShareItem[];
   active_sessions: ActiveSessionSummary[];
   currency: CurrencyCode;

@@ -770,8 +770,105 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
 
     renderWithQuery(<TrayPopupPage />);
 
-    expect(await screen.findByText('Codex · 5h 官方限额')).toBeInTheDocument();
+    expect(await screen.findByText('ChatGPT Plus / Codex')).toBeInTheDocument();
+    expect(screen.getByText('5h 官方限额')).toBeInTheDocument();
+    expect(screen.queryByText('Claude Max 5x')).not.toBeInTheDocument();
+    expect(screen.getByText('暂无活跃会话')).toBeInTheDocument();
     expect(screen.queryByText('等待官方配额同步')).not.toBeInTheDocument();
+  });
+
+  it('shows every tray quota across plans and keeps the first two sessions visible', async () => {
+    const base = makePlanStatus();
+    const win = base.windows[0];
+    const subscriptions = ['claude_code', 'codex', 'kimi_code', 'antigravity'].map((provider) =>
+      makePlanStatus({
+        plan: { ...base.plan, provider_id: provider, plan_id: provider, plan_name: provider + ' Pro' },
+        windows: [
+          { ...win, used_percent: 104, resets_at_ms: null, resets_in_seconds: 0 },
+          { ...win, window_id: '7d', label: '7d 周额度', used_percent: 4.3, resets_in_seconds: 30 },
+        ],
+      })
+    );
+    const session = {
+      session_key: 's1', session_title: '项目一', project_label: 'demo',
+      provider_id: 'codex', model_id: 'model', activity_state: 'active',
+      started_at_ms: Date.now(), last_active_at_ms: Date.now(), request_count: 1,
+      total_tokens: 100, input_tokens: 80, output_tokens: 20, cache_read_tokens: 0,
+      estimated_cost_micro_usd: 1000, latest_output_tps: 10,
+    };
+    vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary({
+      subscriptions,
+      active_sessions: [
+        session,
+        { ...session, session_key: 's2', session_title: '项目二' },
+        { ...session, session_key: 's3', session_title: '项目三' },
+      ],
+    }));
+    renderWithQuery(<TrayPopupPage />);
+    expect(await screen.findByText(/^8 项/)).toBeInTheDocument();
+    expect(screen.getAllByRole('meter')).toHaveLength(8);
+    expect(screen.getByRole('meter', { name: 'Antigravity · antigravity Pro · 7d 周额度 剩余' }))
+      .toHaveAttribute('aria-valuenow', '95.7');
+    expect(screen.getAllByText('0%')).toHaveLength(4);
+    expect(screen.getAllByText('<1m')).toHaveLength(4);
+    expect(screen.getByText('项目一')).toBeInTheDocument();
+    expect(screen.getByText('项目二')).toBeInTheDocument();
+    expect(screen.queryByText('项目三')).not.toBeInTheDocument();
+  });
+
+  it('shows official quotas without a plan and flags a failed refresh of cached data', async () => {
+    const win = makePlanStatus().windows[0];
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.spyOn(ipc, 'getTraySummary')
+      .mockResolvedValueOnce(makeTraySummary({
+        unbound_quota_windows: {
+          codex: [
+            { ...win, resets_at_ms: now + 500, resets_in_seconds: 0 },
+            { ...win, window_id: '7d', label: '周额度', resets_at_ms: now - 1, resets_in_seconds: 0 },
+            { ...win, window_id: '30d', label: '月额度', resets_at_ms: null, resets_in_seconds: 0 },
+          ],
+        },
+      }))
+      .mockRejectedValue(new Error('Disconnected'));
+    renderWithQuery(<TrayPopupPage />);
+    expect(await screen.findByText('官方配额')).toBeInTheDocument();
+    const quotas = screen.getByRole('region', { name: '订阅配额' });
+    expect(quotas).toHaveTextContent('Codex');
+    expect(quotas).toHaveTextContent('<1m');
+    expect(quotas).toHaveTextContent('已重置');
+    expect(quotas).toHaveTextContent('—');
+    fireEvent.click(screen.getByRole('button', { name: '立即扫描' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('刷新失败，显示上次数据');
+    expect(screen.getAllByRole('meter')).toHaveLength(3);
+  });
+
+  it('marks the tray quota list scrollable and keyboard accessible only while it overflows', async () => {
+    let resize!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(makeTraySummary({
+        subscriptions: [makePlanStatus()],
+      }));
+      renderWithQuery(<TrayPopupPage />);
+      expect(await screen.findByText('Claude Max 5x')).toBeInTheDocument();
+      const list = screen.getByRole('region', { name: '订阅配额' });
+      Object.defineProperty(list, 'clientHeight', { value: 180 });
+      Object.defineProperty(list, 'scrollHeight', { value: 200, configurable: true });
+      act(resize);
+      expect(screen.getByText(/可滚动/)).toBeInTheDocument();
+      expect(list).toHaveAttribute('tabindex', '0');
+      Object.defineProperty(list, 'scrollHeight', { value: 180 });
+      act(resize);
+      expect(screen.queryByText(/可滚动/)).not.toBeInTheDocument();
+      expect(list).not.toHaveAttribute('tabindex');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('renders Antigravity official_cli pool windows and percentage readout in SubscriptionsPage', async () => {

@@ -145,6 +145,50 @@ fn file_backed_analytics_run_on_read_only_pool() {
 }
 
 #[test]
+fn tray_includes_only_fresh_unbound_quotas_without_repeating_or_reviving_plans() {
+    let storage = Storage::open_in_memory().expect("db");
+    let now = Utc::now().timestamp_millis();
+    let window = |provider: &str, name: &str, minutes: i64| ObservedRateLimitWindow {
+        provider_id: provider.to_string(),
+        window_name: name.to_string(),
+        window_minutes: Some(minutes),
+        used_percent: 24.5,
+        resets_at_ms: Some(now + minutes * 60_000),
+        observed_at_ms: now,
+        source: Some("official_api".to_string()),
+        plan_hint: None,
+    };
+    let mut expired = window("codex", "24h", 1440);
+    expired.resets_at_ms = Some(now - 1);
+    storage.upsert_observed_rate_limits(&[
+        window("codex", "5h", 300),
+        window("codex", "7d", 10080),
+        window("codex", "tier_hint", 300),
+        expired,
+        window("claude_code", "5h", 300),
+        window("kimi_code", "5h", 300),
+        window("antigravity", "5h", 300),
+    ]).unwrap();
+    // Simulate a provider that has observations but no associated plan row.
+    storage.with_conn(|conn| {
+        conn.execute("DELETE FROM subscription_plans WHERE provider_id = 'codex'", [])?;
+        Ok(())
+    }).unwrap();
+    storage.set_subscription_plan_enabled("auto_kimi_code", false).unwrap();
+    storage.delete_subscription_plan("auto_antigravity").unwrap();
+
+    let tray = storage.query_tray_summary(now, 0).unwrap();
+    assert_eq!(tray.subscriptions.len(), 1);
+    assert_eq!(tray.subscriptions[0].plan.provider_id, "claude_code");
+    assert_eq!(tray.unbound_quota_windows.len(), 1);
+    let windows = &tray.unbound_quota_windows["codex"];
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].window_id, "5h");
+    assert_eq!(windows[1].window_id, "7d");
+    assert_eq!(windows[0].used_percent, 24.5);
+}
+
+#[test]
 fn overview_monthly_models_and_speed_queries_align() {
     let storage = Storage::open_in_memory().expect("db");
     let base_ts = seed_sample_events(&storage);

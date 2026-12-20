@@ -15,7 +15,8 @@ impl Storage {
     ) -> CoreResult<Vec<SubscriptionPlanStatus>> {
         self.with_read_conn(|conn| {
             let plans = load_subscription_plans(conn)?;
-            evaluate_subscriptions_with_spend(conn, plans, now_ms, tz_offset_minutes, true)
+            let observed = load_observed_rate_limits(conn)?;
+            evaluate_subscriptions_with_spend(conn, plans, &observed, now_ms, tz_offset_minutes, true)
         })
     }
 
@@ -92,9 +93,48 @@ pub(super) fn fallback_observed_window_status(
     }
 }
 
+/// Match the usage page's unbound providers without reintroducing paused or removed plans.
+pub(super) fn unbound_tray_quotas(
+    conn: &Connection,
+    plans: &[SubscriptionPlan],
+    observed: &[ObservedRateLimitWindow],
+    now_ms: i64,
+) -> CoreResult<BTreeMap<String, Vec<crate::domain::SubscriptionWindowStatus>>> {
+    let mut providers: BTreeSet<_> = observed
+        .iter()
+        .map(|obs| obs.provider_id.to_ascii_lowercase())
+        .collect();
+    for plan in plans.iter().filter(|p| p.is_user_configured) {
+        providers.remove(&plan.provider_id.to_ascii_lowercase());
+    }
+    let mut result = BTreeMap::new();
+    if providers.is_empty() {
+        return Ok(result);
+    }
+    // Dismissed auto plans are no longer marked as user-configured.
+    let mut stmt = conn.prepare_cached(
+        "SELECT provider_id FROM subscription_plans WHERE user_dismissed = 1",
+    )?;
+    for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        providers.remove(&row?.to_ascii_lowercase());
+    }
+    for provider in providers {
+        let mut windows = Vec::new();
+        crate::subscription::append_unmatched_authoritative_windows(
+            &provider, &mut windows, &[], observed, now_ms,
+        );
+        if !windows.is_empty() {
+            windows.sort_by_key(|w| w.duration_hours);
+            result.insert(provider, windows);
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn evaluate_subscriptions_with_spend(
     conn: &Connection,
     plans: Vec<SubscriptionPlan>,
+    observed: &[ObservedRateLimitWindow],
     now_ms: i64,
     tz_offset_minutes: i32,
     include_disabled: bool,
@@ -107,8 +147,7 @@ pub(super) fn evaluate_subscriptions_with_spend(
         return Ok(Vec::new());
     }
 
-    let observed = load_observed_rate_limits(conn)?;
-    let samples_map = load_window_samples_map_for_plans(conn, &filtered_plans, &observed, now_ms)?;
+    let samples_map = load_window_samples_map_for_plans(conn, &filtered_plans, observed, now_ms)?;
     let (today_start_ms, month_start_ms) = local_day_bounds_ms(now_ms, tz_offset_minutes);
     let week_start_ms = now_ms.saturating_sub(7 * DAY_MS);
 
@@ -136,7 +175,7 @@ pub(super) fn evaluate_subscriptions_with_spend(
             .get(&plan.provider_id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let mut status = evaluate_subscription_plan(&plan, samples, &observed, now_ms);
+        let mut status = evaluate_subscription_plan(&plan, samples, observed, now_ms);
 
         let spend_key = plan.provider_id.to_ascii_lowercase();
         let today_cost = today_by_provider
