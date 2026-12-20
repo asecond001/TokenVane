@@ -29,7 +29,7 @@ import type {
   PaygAccount,
   PaygAccountStatus,
   ProviderConfig,
-  RemoteSubscriptionSnapshot,
+  MergedSubscriptionSnapshot,
   SubscriptionPlanStatus,
   SubscriptionPlanTemplate,
 } from '../types/ipc';
@@ -384,26 +384,42 @@ export function SubscriptionsPage() {
     queryFn: () => ipc.getRemoteSubscriptionSnapshots(),
   });
 
+  const syncedDeviceCount = useMemo(
+    () =>
+      new Set((Array.isArray(remoteSnapshots) ? remoteSnapshots : []).map((s) => s.device_id)).size,
+    [remoteSnapshots]
+  );
+
+  // Accounts this device uses too are missing here: their plan rows already show the freshest reading.
+  const { data: otherAccountSnapshots = [] } = useQuery({
+    queryKey: ['remote-subscriptions', 'other-accounts'],
+    queryFn: () => ipc.getOtherAccountSubscriptions(),
+    refetchInterval: CLOCK_REFRESH_MS,
+  });
+
+  // One card per set of devices: a shared account gets its own card naming all of them.
   const remoteDeviceGroups = useMemo(() => {
-    const safeSnapshots = Array.isArray(remoteSnapshots) ? remoteSnapshots : [];
     const grouped = new Map<
       string,
-      { device_id: string; device_display_name: string; items: RemoteSubscriptionSnapshot[] }
+      { key: string; devices: MergedSubscriptionSnapshot['devices']; items: MergedSubscriptionSnapshot[] }
     >();
-    for (const snap of safeSnapshots) {
-      const existing = grouped.get(snap.device_id);
-      if (existing) {
-        existing.items.push(snap);
-      } else {
-        grouped.set(snap.device_id, {
-          device_id: snap.device_id,
-          device_display_name: snap.device_display_name || snap.device_id,
-          items: [snap],
-        });
-      }
+    for (const snap of Array.isArray(otherAccountSnapshots) ? otherAccountSnapshots : []) {
+      const key = snap.devices.map((d) => d.device_id).join('|');
+      const group = grouped.get(key) ?? { key, devices: snap.devices, items: [] };
+      group.items.push(snap);
+      grouped.set(key, group);
     }
-    return Array.from(grouped.values());
-  }, [remoteSnapshots]);
+    return Array.from(grouped.values())
+      .map((group) => ({
+        ...group,
+        title: group.devices.map((d) => d.device_display_name || d.device_id).join(' + '),
+        items: [...group.items].sort(
+          (a, b) =>
+            a.provider_id.localeCompare(b.provider_id) || a.window_id.localeCompare(b.window_id)
+        ),
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [otherAccountSnapshots]);
 
   const quotaAccounts = useMemo(() => plans.filter((s) => s.plan.is_user_configured), [plans]);
 
@@ -914,7 +930,7 @@ export function SubscriptionsPage() {
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 同步设备
               </div>
-              <div className="mt-0.5 text-[17px] font-semibold">{remoteDeviceGroups.length}</div>
+              <div className="mt-0.5 text-[17px] font-semibold">{syncedDeviceCount}</div>
             </div>
             <div className="surface-card px-4 py-3.5">
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
@@ -1024,6 +1040,15 @@ export function SubscriptionsPage() {
                         {autoBadge && (
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             {autoBadge.label}
+                          </div>
+                        )}
+                        {(status.shared_devices?.length ?? 0) > 0 && (
+                          <div
+                            className="text-[11px]"
+                            style={{ color: 'var(--text-muted)' }}
+                            title="这些设备登录了同一账号，此处显示其中最新的读数"
+                          >
+                            与 {status.shared_devices?.join('、')} 同账号
                           </div>
                         )}
                         <div
@@ -1661,15 +1686,23 @@ export function SubscriptionsPage() {
               <div className="space-y-3">
                 {remoteDeviceGroups.map((devGroup) => (
                   <div
-                    key={devGroup.device_id}
+                    key={devGroup.key}
                     className="surface-card p-5 grid grid-cols-12 gap-5 items-start"
                   >
                     <div className="col-span-12 lg:col-span-3 space-y-1">
-                      <div className="text-[14.5px] font-semibold">{devGroup.device_display_name}</div>
+                      <div className="text-[14.5px] font-semibold">{devGroup.title}</div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        <span>只读远端快照</span>
-                        <span>·</span>
-                        <span className="font-mono">{devGroup.device_id.slice(0, 8)}</span>
+                        {devGroup.devices.length > 1 ? (
+                          <span>同账号 · 显示最新读数</span>
+                        ) : (
+                          <>
+                            <span>只读远端快照</span>
+                            <span>·</span>
+                            <span className="font-mono">
+                              {devGroup.devices[0]?.device_id.slice(0, 8)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -1702,7 +1735,9 @@ export function SubscriptionsPage() {
                               <div className="flex items-center gap-3">
                                 <span style={{ color: 'var(--text-muted)' }}>
                                   {resetSecs !== null ? `重置 ${formatCountdown(resetSecs)} · ` : ''}
-                                  同步于 {formatRelativeTime(snap.updated_at_ms)}
+                                  {snap.observed_at_ms
+                                    ? `更新于 ${formatRelativeTime(snap.observed_at_ms)}`
+                                    : `同步于 ${formatRelativeTime(snap.updated_at_ms)}`}
                                 </span>
                                 <span className="font-semibold">剩余 {remainingPct.toFixed(1)}%</span>
                               </div>

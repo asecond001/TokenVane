@@ -129,7 +129,7 @@ pub(super) fn evaluate_subscriptions_with_spend(
     let month_by_provider =
         query_period_totals_by_provider(conn, month_start_ms, now_ms, single_provider, None)?;
 
-    let mut out = Vec::with_capacity(filtered_plans.len());
+    let mut out: Vec<SubscriptionPlanStatus> = Vec::with_capacity(filtered_plans.len());
 
     for plan in filtered_plans {
         let samples = samples_map
@@ -155,6 +155,7 @@ pub(super) fn evaluate_subscriptions_with_spend(
         status.month_tokens = month_tokens;
         out.push(status);
     }
+    apply_shared_account_readings(conn, &mut out, now_ms)?;
 
     Ok(out)
 }

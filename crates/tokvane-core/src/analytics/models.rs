@@ -130,6 +130,7 @@ impl Storage {
             let remote_plans = load_remote_paid_plans(
                 conn,
                 &local_dev.device_id,
+                &plans,
                 provider,
                 device_id,
             )?;
@@ -173,21 +174,25 @@ pub(crate) fn list_price_cost(
     i64::try_from(rounded).unwrap_or(i64::MAX)
 }
 
-struct RemotePaidPlan {
+pub(super) struct RemotePaidPlan {
+    device_id: String,
     provider_id: String,
     plan_id: String,
     plan_name: String,
-    monthly_fee_micro_usd: i64,
+    pub(super) monthly_fee_micro_usd: i64,
 }
 
-fn load_remote_paid_plans(
+/// Paid plans of other devices. An account used on several devices is listed once, and not at all if
+/// one of the counted `local_plans` already pays for it.
+pub(super) fn load_remote_paid_plans(
     conn: &Connection,
     local_device_id: &str,
+    local_plans: &[SubscriptionPlan],
     provider: Option<&str>,
     device_id: Option<&str>,
 ) -> CoreResult<Vec<RemotePaidPlan>> {
     let mut sql = String::from(
-        "SELECT provider_id, plan_id, MAX(plan_name), MAX(monthly_fee_micro_usd)
+        "SELECT provider_id, plan_id, MAX(plan_name), MAX(monthly_fee_micro_usd), device_id
          FROM remote_subscription_snapshots
          WHERE monthly_fee_micro_usd > 0 AND device_id != ?1",
     );
@@ -211,11 +216,41 @@ fn load_remote_paid_plans(
             plan_id: r.get(1)?,
             plan_name: r.get(2)?,
             monthly_fee_micro_usd: r.get(3)?,
+            device_id: r.get(4)?,
         })
     })?;
-    let mut out = Vec::new();
-    for item in rows {
-        out.push(item?);
+    let plans = rows.collect::<Result<Vec<_>, _>>()?;
+    if plans.is_empty() {
+        return Ok(plans);
+    }
+
+    let groups = account_group_index(conn, Utc::now().timestamp_millis())?;
+    let group_of = |device: &str, plan: &str| groups.get(&(device.to_string(), plan.to_string()));
+    let paid_locally: HashSet<usize> = local_plans
+        .iter()
+        .filter(|p| p.enabled && p.is_user_configured && p.monthly_fee_micro_usd > 0)
+        .filter_map(|p| group_of(local_device_id, &p.plan_id).copied())
+        .collect();
+    let mut out: Vec<RemotePaidPlan> = Vec::new();
+    let mut listed: HashMap<usize, usize> = HashMap::new();
+    for plan in plans {
+        let Some(&group) = group_of(&plan.device_id, &plan.plan_id) else {
+            out.push(plan);
+            continue;
+        };
+        if paid_locally.contains(&group) {
+            continue;
+        }
+        match listed.get(&group) {
+            Some(&idx) if out[idx].monthly_fee_micro_usd < plan.monthly_fee_micro_usd => {
+                out[idx] = plan;
+            }
+            Some(_) => {}
+            None => {
+                listed.insert(group, out.len());
+                out.push(plan);
+            }
+        }
     }
     Ok(out)
 }

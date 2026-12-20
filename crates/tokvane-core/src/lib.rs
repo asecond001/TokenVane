@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+pub mod account_quota;
 pub mod analytics;
 pub mod declarative;
 pub mod domain;

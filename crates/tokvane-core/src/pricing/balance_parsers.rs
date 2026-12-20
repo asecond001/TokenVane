@@ -120,6 +120,7 @@ pub fn kimi_profile_tier_hint(
         observed_at_ms: now_ms,
         source: Some(KIMI_PROFILE_HINT_SOURCE.to_string()),
         plan_hint: Some(level.to_string()),
+        account_key: None,
     }
 }
 
@@ -192,6 +193,7 @@ pub fn parse_kimi_coding_usages(
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: plan_hint.clone(),
+                account_key: None,
             });
         }
     }
@@ -219,6 +221,7 @@ pub fn parse_kimi_coding_usages(
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: plan_hint.clone(),
+                account_key: None,
             });
         }
     }
@@ -272,6 +275,7 @@ pub fn parse_kimi_coding_usages(
                         observed_at_ms: now_ms,
                         source: Some("official_api".to_string()),
                         plan_hint: plan_hint.clone(),
+                        account_key: None,
                     });
                 }
             }
@@ -352,6 +356,7 @@ pub fn parse_kimi_coding_usages(
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: plan_hint.clone(),
+                account_key: None,
             });
         }
     }
@@ -552,6 +557,7 @@ pub fn parse_qcode_usage(
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: Some(qcode_plan_hint),
+                account_key: None,
             });
         }
     }
@@ -673,6 +679,7 @@ pub fn parse_minimax_remains(
                 observed_at_ms: now_ms,
                 source: Some("official_api".to_string()),
                 plan_hint: Some(minimax_plan_hint),
+                account_key: None,
             });
         }
     }

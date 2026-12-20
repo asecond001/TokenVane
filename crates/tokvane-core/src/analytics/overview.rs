@@ -322,8 +322,10 @@ impl Storage {
                 let (mut active_window_label, mut active_window_used_percent) =
                     if let Some(plan) = active_plan {
                         let samples = samples_map.get(&pid).map(Vec::as_slice).unwrap_or(&[]);
-                        let eval = evaluate_subscription_plan(plan, samples, &observed, now_ms);
-                        eval.windows
+                        let mut eval =
+                            [evaluate_subscription_plan(plan, samples, &observed, now_ms)];
+                        apply_shared_account_readings(conn, &mut eval, now_ms)?;
+                        eval[0].windows
                             .first()
                             .map(|w| (Some(w.label.clone()), Some(w.used_percent)))
                             .unwrap_or_else(|| fallback_observed_window_status(&observed, &pid, now_ms))
@@ -332,7 +334,7 @@ impl Storage {
                     };
                 if active_window_label.is_none() {
                     let (remote_lbl, remote_pct) =
-                        fallback_remote_window_status(conn, &pid, device_id)?;
+                        fallback_remote_window_status(conn, &pid, device_id, now_ms)?;
                     active_window_label = remote_lbl;
                     active_window_used_percent = remote_pct;
                 }
@@ -636,7 +638,17 @@ fn fallback_remote_window_status(
     conn: &Connection,
     provider_id: &str,
     device_id: Option<&str>,
+    now_ms: i64,
 ) -> CoreResult<(Option<String>, Option<f64>)> {
+    if device_id.is_none() {
+        let busiest = load_remote_account_groups(conn, now_ms)?
+            .into_iter()
+            .flat_map(|g| g.rows)
+            .map(|r| r.snapshot)
+            .filter(|r| r.provider_id.eq_ignore_ascii_case(provider_id))
+            .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent));
+        return Ok(busiest.map_or((None, None), |r| (Some(r.window_label), Some(r.used_percent))));
+    }
     let mut sql = String::from(
         "SELECT window_label, used_percent FROM remote_subscription_snapshots WHERE LOWER(provider_id) = LOWER(?1)",
     );

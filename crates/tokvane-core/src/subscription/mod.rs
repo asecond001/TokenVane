@@ -33,6 +33,9 @@ pub struct SubscriptionPlanStatus {
     pub month_cost_micro_usd: i64,
     #[serde(default)]
     pub month_tokens: i64,
+    /// Names of other devices signed in to the same account.
+    #[serde(default)]
+    pub shared_devices: Vec<String>,
 }
 
 fn standard_two_windows(limit_5h_micro_usd: i64, limit_7d_micro_usd: i64) -> Vec<SubscriptionWindowRule> {
@@ -768,6 +771,7 @@ pub fn evaluate_subscription_plan(
         week_cost_micro_usd: 0,
         month_cost_micro_usd: 0,
         month_tokens: 0,
+        shared_devices: Vec::new(),
     }
 }
 
@@ -956,9 +960,11 @@ pub fn evaluate_window(
         Some(window_start_ms.saturating_add(duration_ms))
     };
     let mut source = "local_estimation".to_string();
+    let mut observed_at_ms = None;
 
     if let Some(obs) = match_observed_snapshot(provider_id, rule, observed_snapshots, now_ms) {
         used_percent = obs.used_percent.max(0.0);
+        observed_at_ms = Some(obs.observed_at_ms);
         source = match obs.source.as_deref() {
             Some("official_api") => "official_api".to_string(),
             Some("official_cli") => "official_cli".to_string(),
@@ -994,16 +1000,8 @@ pub fn evaluate_window(
         None
     };
 
-    let alert_level = if used_percent >= 100.0 {
-        "exhausted"
-    } else if used_percent >= f64::from(rule.critical_percent) {
-        "critical"
-    } else if used_percent >= f64::from(rule.warning_percent) {
-        "warning"
-    } else {
-        "normal"
-    }
-    .to_string();
+    let alert_level =
+        quota_alert_level(used_percent, rule.warning_percent, rule.critical_percent).to_string();
 
     SubscriptionWindowStatus {
         window_id: rule.window_id.clone(),
@@ -1022,6 +1020,23 @@ pub fn evaluate_window(
         resets_in_seconds,
         source,
         alert_level,
+        observed_at_ms,
+    }
+}
+
+pub(crate) fn quota_alert_level(
+    used_percent: f64,
+    warning_percent: u8,
+    critical_percent: u8,
+) -> &'static str {
+    if used_percent >= 100.0 {
+        "exhausted"
+    } else if used_percent >= f64::from(critical_percent) {
+        "critical"
+    } else if used_percent >= f64::from(warning_percent) {
+        "warning"
+    } else {
+        "normal"
     }
 }
 
@@ -1164,6 +1179,7 @@ mod tests {
             observed_at_ms: now_ms - 30_000,
             source: Some("local_log".to_string()),
             plan_hint: Some("plus".to_string()),
+            account_key: None,
         }];
 
         let status = evaluate_subscription_plan(&codex, &[], &obs, now_ms);
@@ -1243,6 +1259,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1253,6 +1270,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1263,6 +1281,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1273,6 +1292,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
             // Expired official_cli bucket must be ignored
             ObservedRateLimitWindow {
@@ -1284,6 +1304,7 @@ mod tests {
                 observed_at_ms: now_ms - 60_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
         ];
 
@@ -1337,6 +1358,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: Some("pro".to_string()),
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::CLAUDE_CODE.to_string(),
@@ -1347,6 +1369,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: Some("pro".to_string()),
+                account_key: None,
             },
         ];
         let claude_status = evaluate_subscription_plan(&claude_pro, &samples, &claude_obs, now_ms);
@@ -1370,6 +1393,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
             ObservedRateLimitWindow {
                 provider_id: provider_ids::ANTIGRAVITY.to_string(),
@@ -1380,6 +1404,7 @@ mod tests {
                 observed_at_ms: now_ms - 5_000,
                 source: Some("official_cli".to_string()),
                 plan_hint: None,
+                account_key: None,
             },
         ];
         let ag_status = evaluate_subscription_plan(&ag_ultra, &samples, &ag_obs, now_ms);

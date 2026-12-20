@@ -2556,6 +2556,73 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertNil(widgetSnap.primaryQuotas.first?.resetsAtMs)
     }
 
+    /// Two computers signed in to one Claude account: one row, the freshest reading, one reset alert.
+    func testDevicesOnTheSameAccountShareOneQuotaRow() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("merged.sqlite").path,
+            localDeviceName: "iPhone",
+            snapshotURL: tempDir.appendingPathComponent("widget.json")
+        )
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let resetsAtMs = nowMs + 86_400_000
+        func item(device: String, account: String, used: Double, observedAgoMs: Int64) -> [String: Any] {
+            [
+                "mode": "plaintext",
+                "seq_ms": nowMs,
+                "device_id": device,
+                "envelope": [
+                    "schema_version": 1,
+                    "device_id": device,
+                    "device_display_name": device.uppercased(),
+                    "generated_at_ms": nowMs,
+                    "since_watermark_ms": 0,
+                    "hourly_deltas": [[String: Any]](),
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_claude_code",
+                        "provider_id": "claude_code",
+                        "plan_name": "Claude Max",
+                        "window_id": "7d",
+                        "window_label": "7d",
+                        "used_percent": used,
+                        "resets_at_ms": resetsAtMs,
+                        "source": "official_cli",
+                        "account_key": account,
+                        "observed_at_ms": nowMs - observedAgoMs
+                    ]]
+                ] as [String: Any]
+            ]
+        }
+        let pull: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs, "next_since_ms": nowMs, "has_more": false,
+            "items": [
+                item(device: "mac", account: "v1:home", used: 30, observedAgoMs: 3_600_000),
+                item(device: "pc", account: "v1:home", used: 72, observedAgoMs: 60_000),
+                item(device: "work", account: "v1:work", used: 10, observedAgoMs: 0)
+            ]
+        ]
+        let body = String(data: try JSONSerialization.data(withJSONObject: pull), encoding: .utf8)!
+        _ = try await actor.ingestPullResponse(bodyJSON: body, e2eePassphrase: nil)
+
+        let boot = try await actor.getBootstrap()
+        XCTAssertEqual(boot.remoteSubscriptions.count, 3)
+        XCTAssertEqual(boot.mergedSubscriptions.count, 2)
+        let shared = try XCTUnwrap(boot.mergedSubscriptions.first { $0.usedPercent == 72 })
+        XCTAssertEqual(shared.deviceDisplayName, "MAC + PC")
+
+        // A Live Activity pinned on either computer still belongs to the merged row.
+        XCTAssertTrue(shared.isPinned(in: ["mac::auto_claude_code::7d"]))
+        XCTAssertTrue(shared.isPinned(in: ["pc::auto_claude_code::7d"]))
+        XCTAssertFalse(shared.isPinned(in: ["work::auto_claude_code::7d"]))
+
+        let alerts = QuotaResetDetector.planScheduledNotifications(for: boot.mergedSubscriptions, nowMs: nowMs)
+        XCTAssertEqual(alerts.count, 2)
+
+        let widget = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
+        XCTAssertEqual(widget.primaryQuotas.map(\.usedPercent), [72, 10])
+    }
+
     private func encryptEnvelopeForTest(
         innerEnvelope: [String: Any],
         deviceId: String,

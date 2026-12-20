@@ -21,7 +21,7 @@ import type {
   CustomRuleTestResult,
   DeviceRecord,
   ProviderConfig,
-  RemoteSubscriptionSnapshot,
+  MergedSubscriptionSnapshot,
   SyncPairingBundle,
   SyncStatusView,
 } from '../types/ipc';
@@ -406,7 +406,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
 
     // Finally verify read-only remote subscription snapshots in SubscriptionsPage
     cleanup();
-    const remoteSnaps: RemoteSubscriptionSnapshot[] = [
+    const remoteSnaps: MergedSubscriptionSnapshot[] = [
       {
         device_id: 'dev-mac-remote',
         device_display_name: 'MacBookPro',
@@ -419,8 +419,32 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
         resets_at_ms: now + 3_600_000,
         source: 'local_estimate',
         updated_at_ms: now - 12_000,
+        reported_by_device_id: 'dev-mac-remote',
+        devices: [{ device_id: 'dev-mac-remote', device_display_name: 'MacBookPro' }],
+        member_ids: ['dev-mac-remote::minimax-plan::5h'],
+      },
+      {
+        device_id: 'dev-a',
+        device_display_name: 'iMac + PC',
+        plan_id: 'auto_claude_code',
+        window_id: '7d',
+        provider_id: 'claude_code',
+        plan_name: 'Claude Max',
+        window_label: '7d 周额度',
+        used_percent: 60,
+        resets_at_ms: now + 86_400_000,
+        source: 'official_cli',
+        updated_at_ms: now,
+        observed_at_ms: now - 180_000,
+        reported_by_device_id: 'dev-b',
+        devices: [
+          { device_id: 'dev-a', device_display_name: 'iMac' },
+          { device_id: 'dev-b', device_display_name: 'PC' },
+        ],
+        member_ids: ['dev-a::auto_claude_code::7d', 'dev-b::auto_claude_code::7d'],
       },
     ];
+    vi.spyOn(ipc, 'getOtherAccountSubscriptions').mockResolvedValue(remoteSnaps);
     vi.spyOn(ipc, 'getSubscriptions').mockResolvedValue([]);
     vi.spyOn(ipc, 'getObservedRateLimits').mockResolvedValue([]);
     vi.spyOn(ipc, 'getSubscriptionTemplates').mockResolvedValue([]);
@@ -431,6 +455,10 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
     expect(screen.getByText('MacBookPro')).toBeInTheDocument();
     expect(screen.getByText('只读远端快照')).toBeInTheDocument();
     expect(screen.getByText('剩余 57.5%')).toBeInTheDocument();
+    // Two devices on one account share a single card and a single bar.
+    expect(screen.getByText('iMac + PC')).toBeInTheDocument();
+    expect(screen.getByText('同账号 · 显示最新读数')).toBeInTheDocument();
+    expect(screen.getAllByText('剩余 40.0%')).toHaveLength(1);
   });
 
   it('one-click provisions Cloudflare Worker via Wrangler or API token, auto-fills fields, and opens mobile pairing QR', async () => {

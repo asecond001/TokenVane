@@ -20,6 +20,7 @@ use tokvane_collectors::{
     ProvisionStep, ScanReport, SyncRunReport, SyncStatusView, SYNC_BEARER_TOKEN_KEY,
     SYNC_E2EE_PASSPHRASE_KEY, worker_url_host,
 };
+use tokvane_core::account_quota::MergedSubscriptionSnapshot;
 use tokvane_core::analytics::{
     export_monthly_csv, export_monthly_json, AnalyticsFilter, ModelStatsReport, MonthlyQuery,
     MonthlyReport, OverviewReport, SpeedLatencyReport, TraySummary, TrendsQuery, TrendsReport,
@@ -1923,6 +1924,17 @@ pub async fn get_remote_subscription_snapshots(
     state: State<'_, AppState>,
 ) -> Result<Vec<RemoteSubscriptionSnapshot>, IpcError> {
     run_storage(&state, |s| Ok(s.list_remote_subscription_snapshots()?)).await
+}
+
+/// Quotas of accounts that only other devices use, one row per account and window.
+#[tauri::command]
+pub async fn get_other_account_subscriptions(
+    state: State<'_, AppState>,
+) -> Result<Vec<MergedSubscriptionSnapshot>, IpcError> {
+    run_storage(&state, |s| {
+        Ok(s.list_other_account_subscriptions(Utc::now().timestamp_millis())?)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize)]

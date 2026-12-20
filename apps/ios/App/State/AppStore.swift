@@ -631,7 +631,7 @@ public final class AppStore {
             if !isDemoMode && !stageDemoPairing {
                 let snapshot = try? await core.refreshWidgetSnapshot()
                 await LiveActivityManager.shared.refreshActiveActivities(
-                    subscriptions: boot.remoteSubscriptions,
+                    subscriptions: boot.mergedSubscriptions,
                     snapshot: snapshot
                 )
                 pinnedWatchKeys = LiveActivityManager.shared.activeWatchKeys()
@@ -899,7 +899,7 @@ public final class AppStore {
         if let boot = try? await core.getBootstrap() {
             let snapshot = try? await core.refreshWidgetSnapshot(reloadTimelines: true)
             await LiveActivityManager.shared.refreshActiveActivities(
-                subscriptions: boot.remoteSubscriptions,
+                subscriptions: boot.mergedSubscriptions,
                 snapshot: snapshot
             )
             await processResetNotifications()
@@ -915,7 +915,7 @@ public final class AppStore {
                 return wasOnScreen
             },
             fetch: { [weak self] in
-                guard let subscriptions = try? await core.getBootstrap().remoteSubscriptions else { return nil }
+                guard let subscriptions = try? await core.getBootstrap().mergedSubscriptions else { return nil }
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 let earliestFutureResetMs = subscriptions
                     .filter { $0.usedPercent > 0.0 }
@@ -933,7 +933,7 @@ public final class AppStore {
         notificationStatus = await resetNotifier.currentStatusSnapshot()
     }
 
-    /// The same plan on two computers gets the computer's name, so both resets are shown.
+    /// The same plan on two separate accounts gets the computer's name, so both resets are shown.
     static func resetBanners(for events: [QuotaResetEvent]) -> [String] {
         let texts = events.map { event in
             let title = QuotaResetDetector.formatNotificationTitle(planName: event.planName, providerId: event.providerId)

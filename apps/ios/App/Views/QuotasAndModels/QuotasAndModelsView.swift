@@ -82,7 +82,7 @@ public struct QuotasAndModelsView: View {
                             }
                             .buttonStyle(.plain)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                let isPinned = store.pinnedWatchKeys.contains(sub.id)
+                                let isPinned = sub.isPinned(in: store.pinnedWatchKeys)
                                 Button {
                                     Task { await store.toggleLiveActivityWatch(for: sub) }
                                 } label: {
@@ -149,11 +149,10 @@ public struct QuotasAndModelsView: View {
     // MARK: - Account Hub Summary Strip
 
     private var filteredSubscriptions: [RemoteSubscriptionSnapshotDTO] {
-        let all = store.bootstrap?.remoteSubscriptions ?? []
         if let devId = store.selectedDeviceId {
-            return all.filter { $0.deviceId == devId }
+            return (store.bootstrap?.remoteSubscriptions ?? []).filter { $0.deviceId == devId }
         }
-        return all
+        return store.bootstrap?.mergedSubscriptions ?? []
     }
 
     private var filteredRemotePayg: [RemotePaygSnapshotDTO] {
@@ -329,7 +328,7 @@ public struct QuotasAndModelsView: View {
     }
 
     private func subscriptionWindowRow(_ sub: RemoteSubscriptionSnapshotDTO) -> some View {
-        let isPinned = store.pinnedWatchKeys.contains(sub.id)
+        let isPinned = sub.isPinned(in: store.pinnedWatchKeys)
         let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: sub.usedPercent)
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -862,7 +861,7 @@ private struct QuotaWindowDetailSheet: View {
     let subscription: RemoteSubscriptionSnapshotDTO
 
     var body: some View {
-        let isPinned = store.pinnedWatchKeys.contains(subscription.id)
+        let isPinned = subscription.isPinned(in: store.pinnedWatchKeys)
         let severityColor = TokenVaneFormatters.quotaSeverityColor(usedPercent: subscription.usedPercent)
 
         NavigationStack {

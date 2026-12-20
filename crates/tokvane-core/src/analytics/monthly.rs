@@ -183,23 +183,16 @@ impl Storage {
                 0
             };
 
-            let mut fee_sql = String::from(
-                "SELECT COALESCE(SUM(max_fee), 0) FROM (SELECT MAX(monthly_fee_micro_usd) AS max_fee FROM remote_subscription_snapshots WHERE monthly_fee_micro_usd > 0 AND device_id != ?1",
-            );
-            let mut fee_params: Vec<Value> = vec![Value::Text(local_dev.device_id)];
-            let mut next_param = 2usize;
-            if let Some(prov) = provider {
-                fee_sql.push_str(&format!(" AND LOWER(provider_id) = LOWER(?{next_param})"));
-                fee_params.push(Value::Text(prov.to_string()));
-                next_param += 1;
-            }
-            if let Some(dev) = device_id {
-                fee_sql.push_str(&format!(" AND device_id = ?{next_param}"));
-                fee_params.push(Value::Text(dev.to_string()));
-            }
-            fee_sql.push_str(" GROUP BY device_id, plan_id)");
-            let remote_fee_micro_usd: i64 =
-                conn.query_row(&fee_sql, params_from_iter(fee_params), |r| r.get(0))?;
+            let remote_fee_micro_usd: i64 = models::load_remote_paid_plans(
+                conn,
+                &local_dev.device_id,
+                if include_local_plans { &plans } else { &[] },
+                provider,
+                device_id,
+            )?
+            .iter()
+            .map(|p| p.monthly_fee_micro_usd)
+            .sum();
             let subscription_monthly_fee_micro_usd =
                 local_fee_micro_usd.saturating_add(remote_fee_micro_usd);
 

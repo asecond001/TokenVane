@@ -1576,6 +1576,7 @@ async fn cloud_sync_client_supports_plaintext_e2ee_and_realtime_sse() {
             observed_at_ms: now_ms,
             source: Some("official_api".to_string()),
             plan_hint: Some("pro".to_string()),
+            account_key: None,
         }])
         .expect("upsert authoritative observed snapshot");
 

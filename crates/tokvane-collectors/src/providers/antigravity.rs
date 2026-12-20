@@ -446,6 +446,7 @@ fn push_cli_bucket_window(
         observed_at_ms: now_ms,
         source: Some("official_cli".to_string()),
         plan_hint: plan_hint.clone(),
+        account_key: None,
     });
 }
 
@@ -1047,6 +1048,7 @@ fn extract_antigravity_rate_limits(
             observed_at_ms,
             source: Some("local_log".to_string()),
             plan_hint: obj_hint.clone(),
+            account_key: None,
         });
     }
 
@@ -1542,6 +1544,7 @@ impl ProviderLogParser for AntigravityParser {
                     observed_at_ms: ts_ms,
                     source: Some("local_log_hint".to_string()),
                     plan_hint: Some(hint),
+                    account_key: None,
                 });
             }
         }

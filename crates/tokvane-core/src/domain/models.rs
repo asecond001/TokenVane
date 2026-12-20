@@ -316,6 +316,9 @@ pub struct SubscriptionWindowStatus {
     pub source: String,
     /// `"normal"` | `"warning"` | `"critical"` | `"exhausted"`.
     pub alert_level: String,
+    /// When the provider was asked, `None` for `"local_estimation"`.
+    #[serde(default)]
+    pub observed_at_ms: Option<i64>,
 }
 
 /// User-configurable or auto-discovered subscription plan definition.
@@ -360,6 +363,9 @@ pub struct ObservedRateLimitWindow {
     pub source: Option<String>,
     #[serde(default)]
     pub plan_hint: Option<String>,
+    /// Fingerprint of the account this reading belongs to, see `compute_account_key`.
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 fn default_bg_mode() -> String {

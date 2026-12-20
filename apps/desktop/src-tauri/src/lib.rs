@@ -125,6 +125,7 @@ pub fn run() {
             commands::clear_sync_credentials,
             commands::trigger_cloud_sync_now,
             commands::get_remote_subscription_snapshots,
+            commands::get_other_account_subscriptions,
             commands::open_main_workspace,
             commands::quit_application,
             commands::toggle_floating_window,

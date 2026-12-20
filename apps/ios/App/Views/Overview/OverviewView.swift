@@ -645,7 +645,7 @@ public struct OverviewView: View {
     }
 
     private var topQuotasCard: some View {
-        let sorted = (store.bootstrap?.remoteSubscriptions ?? [])
+        let sorted = (store.bootstrap?.mergedSubscriptions ?? [])
             .sorted { $0.usedPercent > $1.usedPercent }
         return VStack(alignment: .leading, spacing: 14) {
             HStack {

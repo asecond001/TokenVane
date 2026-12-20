@@ -259,6 +259,8 @@ mod tests {
                 resets_at_ms: Some(1_760_010_000_000),
                 source: "local_estimation".to_string(),
                 monthly_fee_micro_usd: 15_000_000,
+                account_key: None,
+                observed_at_ms: None,
             }],
             deleted_hourly_buckets: Vec::new(),
             replace_all_rollups: false,

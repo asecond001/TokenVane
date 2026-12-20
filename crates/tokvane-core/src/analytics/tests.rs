@@ -255,6 +255,7 @@ fn all_time_trends_auto_observed_fallback_and_speed_outliers() {
         observed_at_ms: base_ts,
         source: Some("local_log".to_string()),
         plan_hint: Some("plus".to_string()),
+        account_key: None,
     }];
     storage
         .ingest_events_with_cursor(&outliers, None, &observed)
@@ -1471,6 +1472,8 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             resets_at_ms: Some(bucket + 4 * HOUR_MS),
             source: "official_api".to_string(),
             monthly_fee_micro_usd: 100_000_000,
+            account_key: None,
+            observed_at_ms: None,
         }],
         payg_snapshots: vec![SyncPaygSnapshot {
             account_id: "auto_deepseek_harness".to_string(),
@@ -1606,6 +1609,7 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             observed_at_ms: bucket + 65_000,
             source: Some("official_api".to_string()),
             plan_hint: Some("MiniMax Coding Plan".to_string()),
+            account_key: None,
         }])
         .expect("obs");
     let env_out = storage
@@ -1683,6 +1687,8 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
                 resets_at_ms: Some(bucket + 4 * HOUR_MS),
                 source: "official_api".to_string(),
                 monthly_fee_micro_usd: 100_000_000,
+                account_key: None,
+                observed_at_ms: None,
             },
             SyncSubscriptionSnapshot {
                 plan_id: "claude_max_5x".to_string(),
@@ -1694,6 +1700,8 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
                 resets_at_ms: Some(bucket + 5 * DAY_MS),
                 source: "official_api".to_string(),
                 monthly_fee_micro_usd: 100_000_000,
+                account_key: None,
+                observed_at_ms: None,
             },
         ],
         deleted_hourly_buckets: Vec::new(),

@@ -26,21 +26,19 @@ public final class LiveActivityManager {
         return resetDate > now ? resetDate : now.addingTimeInterval(60)
     }
 
-    public func isPinned(deviceId: String, planId: String, windowId: String) -> Bool {
-        activeActivity(deviceId: deviceId, planId: planId, windowId: windowId) != nil
-    }
-
     public func toggleWatch(
         subscription: RemoteSubscriptionSnapshotDTO,
         todayCostFormatted: String,
         latestTps: Double?
     ) async throws -> Bool {
-        if let existing = activeActivity(
-            deviceId: subscription.deviceId,
-            planId: subscription.planId,
-            windowId: subscription.windowId
-        ) {
-            await existing.end(nil, dismissalPolicy: .immediate)
+        // Two devices on one account may each have been pinned before their rows were merged.
+        let existing = Activity<CodingSessionAttributes>.activities.filter {
+            subscription.covers(Self.watchKey($0.attributes))
+        }
+        if !existing.isEmpty {
+            for activity in existing {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
             return false
         }
 
@@ -90,11 +88,8 @@ public final class LiveActivityManager {
 
         let now = Date()
         for activity in Activity<CodingSessionAttributes>.activities {
-            let match = subscriptions.first {
-                $0.deviceId == activity.attributes.deviceId &&
-                $0.planId == activity.attributes.planId &&
-                $0.windowId == activity.attributes.windowId
-            }
+            let key = Self.watchKey(activity.attributes)
+            let match = subscriptions.first { $0.covers(key) }
             guard let match else { continue }
             let normalizedResetMs = match.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
             let updatedState = CodingSessionAttributes.ContentState(
@@ -111,20 +106,10 @@ public final class LiveActivityManager {
     }
 
     public func activeWatchKeys() -> Set<String> {
-        Set(Activity<CodingSessionAttributes>.activities.map {
-            "\($0.attributes.deviceId)::\($0.attributes.planId)::\($0.attributes.windowId)"
-        })
+        Set(Activity<CodingSessionAttributes>.activities.map { Self.watchKey($0.attributes) })
     }
 
-    private func activeActivity(
-        deviceId: String,
-        planId: String,
-        windowId: String
-    ) -> Activity<CodingSessionAttributes>? {
-        Activity<CodingSessionAttributes>.activities.first {
-            $0.attributes.deviceId == deviceId &&
-            $0.attributes.planId == planId &&
-            $0.attributes.windowId == windowId
-        }
+    private static func watchKey(_ attributes: CodingSessionAttributes) -> String {
+        "\(attributes.deviceId)::\(attributes.planId)::\(attributes.windowId)"
     }
 }

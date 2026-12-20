@@ -412,6 +412,8 @@ export interface SubscriptionPlanStatus {
   week_cost_micro_usd: number;
   month_cost_micro_usd: number;
   month_tokens: number;
+  /** Other devices signed in to the same account; `windows` holds the freshest reading of all. */
+  shared_devices?: string[];
 }
 
 /**
@@ -751,6 +753,15 @@ export interface RemoteSubscriptionSnapshot {
   source: string;
   monthly_fee_micro_usd?: number;
   updated_at_ms: number;
+  /** When the device read the quota; missing from older versions. */
+  observed_at_ms?: number | null;
+}
+
+/** One window of one account, merged over every device that uses the account. */
+export interface MergedSubscriptionSnapshot extends RemoteSubscriptionSnapshot {
+  reported_by_device_id: string;
+  devices: Array<{ device_id: string; device_display_name: string }>;
+  member_ids: string[];
 }
 
 export type CliLoginSessionState =

@@ -559,15 +559,16 @@ impl Storage {
                 tx.execute(
                     r#"
                     INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                     ON CONFLICT(provider_id, window_name) DO UPDATE SET
                         used_percent = excluded.used_percent,
                         window_minutes = excluded.window_minutes,
                         resets_at_ms = excluded.resets_at_ms,
                         observed_at_ms = excluded.observed_at_ms,
                         source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint)
+                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
+                        account_key = excluded.account_key
                     WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
                     "#,
                     params![
@@ -579,6 +580,7 @@ impl Storage {
                         obs.observed_at_ms,
                         obs.source,
                         obs.plan_hint,
+                        obs.account_key,
                     ],
                 )?;
             }
@@ -616,15 +618,16 @@ impl Storage {
                 tx.execute(
                     r#"
                     INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                     ON CONFLICT(provider_id, window_name) DO UPDATE SET
                         used_percent = excluded.used_percent,
                         window_minutes = excluded.window_minutes,
                         resets_at_ms = excluded.resets_at_ms,
                         observed_at_ms = excluded.observed_at_ms,
                         source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint)
+                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
+                        account_key = excluded.account_key
                     WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
                     "#,
                     params![
@@ -636,6 +639,7 @@ impl Storage {
                         obs.observed_at_ms,
                         obs.source.as_deref().unwrap_or(trimmed_source),
                         obs.plan_hint,
+                        obs.account_key,
                     ],
                 )?;
             }
@@ -684,7 +688,7 @@ pub(crate) fn load_observed_rate_limits(
     let mut stmt = conn.prepare_cached(
         r#"
         SELECT provider_id, window_name, used_percent, window_minutes, resets_at_ms,
-               observed_at_ms, source, plan_hint
+               observed_at_ms, source, plan_hint, account_key
         FROM observed_rate_limits
         "#,
     )?;
@@ -698,6 +702,7 @@ pub(crate) fn load_observed_rate_limits(
             observed_at_ms: row.get(5)?,
             source: row.get(6)?,
             plan_hint: row.get(7)?,
+            account_key: row.get(8)?,
         })
     })?;
     let mut out = Vec::new();

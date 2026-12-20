@@ -358,37 +358,28 @@ impl Storage {
     pub fn list_remote_subscription_snapshots(
         &self,
     ) -> CoreResult<Vec<RemoteSubscriptionSnapshot>> {
+        self.with_conn(load_remote_subscription_snapshots)
+    }
+
+    /// Synced quotas of the other devices with devices on the same account merged, busiest first.
+    pub fn list_merged_remote_subscriptions(
+        &self,
+        now_ms: i64,
+    ) -> CoreResult<Vec<MergedSubscriptionSnapshot>> {
+        self.with_conn(|conn| Ok(merged_rows(load_remote_account_groups(conn, now_ms)?)))
+    }
+
+    /// Like [`Self::list_merged_remote_subscriptions`], without accounts this device also uses:
+    /// those are already covered by its own plans.
+    pub fn list_other_account_subscriptions(
+        &self,
+        now_ms: i64,
+    ) -> CoreResult<Vec<MergedSubscriptionSnapshot>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT device_id, device_display_name, plan_id, window_id, provider_id,
-                       plan_name, window_label, used_percent, resets_at_ms, source,
-                       monthly_fee_micro_usd, updated_at_ms
-                FROM remote_subscription_snapshots
-                ORDER BY device_display_name ASC, provider_id ASC, window_id ASC
-                "#,
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(RemoteSubscriptionSnapshot {
-                    device_id: row.get(0)?,
-                    device_display_name: row.get(1)?,
-                    plan_id: row.get(2)?,
-                    window_id: row.get(3)?,
-                    provider_id: row.get(4)?,
-                    plan_name: row.get(5)?,
-                    window_label: row.get(6)?,
-                    used_percent: row.get(7)?,
-                    resets_at_ms: row.get::<_, Option<i64>>(8)?.filter(|&ts| ts > 0),
-                    source: row.get(9)?,
-                    monthly_fee_micro_usd: row.get(10)?,
-                    updated_at_ms: row.get(11)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let local_id = query_local_device(conn)?.device_id;
+            let mut groups = load_all_account_groups(conn, now_ms)?;
+            groups.retain(|g| !g.includes_device(&local_id));
+            Ok(merged_rows(groups))
         })
     }
 
@@ -544,6 +535,7 @@ impl Storage {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let eval = evaluate_subscription_plan(plan, samples, &observed, now_ms);
+                let account_key = latest_account_key(&observed, &plan.provider_id);
                 for win in eval.windows {
                     subscription_snapshots.push(SyncSubscriptionSnapshot {
                         plan_id: plan.plan_id.clone(),
@@ -555,6 +547,8 @@ impl Storage {
                         resets_at_ms: win.resets_at_ms,
                         source: win.source,
                         monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
+                        account_key: account_key.clone(),
+                        observed_at_ms: win.observed_at_ms,
                     });
                 }
             }
@@ -616,6 +610,8 @@ impl Storage {
                     resets_at_ms: win.resets_at_ms,
                     source: win.source,
                     monthly_fee_micro_usd: 0,
+                    account_key: latest_account_key(&observed, &obs.provider_id),
+                    observed_at_ms: win.observed_at_ms,
                 });
             }
 
@@ -633,6 +629,39 @@ impl Storage {
             })
         })
     }
+}
+
+pub(crate) fn load_remote_subscription_snapshots(
+    conn: &Connection,
+) -> CoreResult<Vec<RemoteSubscriptionSnapshot>> {
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT device_id, device_display_name, plan_id, window_id, provider_id,
+               plan_name, window_label, used_percent, resets_at_ms, source,
+               monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms
+        FROM remote_subscription_snapshots
+        ORDER BY device_display_name ASC, provider_id ASC, window_id ASC
+        "#,
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(RemoteSubscriptionSnapshot {
+            device_id: row.get(0)?,
+            device_display_name: row.get(1)?,
+            plan_id: row.get(2)?,
+            window_id: row.get(3)?,
+            provider_id: row.get(4)?,
+            plan_name: row.get(5)?,
+            window_label: row.get(6)?,
+            used_percent: row.get(7)?,
+            resets_at_ms: row.get::<_, Option<i64>>(8)?.filter(|&ts| ts > 0),
+            source: row.get(9)?,
+            monthly_fee_micro_usd: row.get(10)?,
+            updated_at_ms: row.get(11)?,
+            account_key: row.get(12)?,
+            observed_at_ms: row.get(13)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub(crate) fn merge_remote_envelope_tx(
@@ -835,8 +864,8 @@ pub(crate) fn merge_remote_envelope_tx(
         INSERT INTO remote_subscription_snapshots (
             device_id, device_display_name, plan_id, window_id, provider_id,
             plan_name, window_label, used_percent, resets_at_ms, source,
-            monthly_fee_micro_usd, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         "#,
     )?;
     for snap in &envelope.subscription_snapshots {
@@ -853,8 +882,12 @@ pub(crate) fn merge_remote_envelope_tx(
             snap.source,
             snap.monthly_fee_micro_usd,
             envelope.generated_at_ms.max(received_at_ms),
+            snap.account_key,
+            // A device whose clock runs ahead must not look fresher than everyone else.
+            snap.observed_at_ms.map(|ts| ts.min(received_at_ms)),
         ])?;
     }
+    refresh_inferred_account_links(tx, received_at_ms)?;
 
     tx.execute(
         "DELETE FROM remote_payg_snapshots WHERE device_id = ?1",

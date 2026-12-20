@@ -6,6 +6,7 @@ use chrono::Utc;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokvane_core::account_quota::compute_account_key;
 use tokvane_core::domain::{
     provider_ids, ObservedRateLimitWindow, ProviderBalanceSnapshot,
 };
@@ -682,7 +683,7 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
         ));
     }
 
-    let (snapshot, rate_limits) =
+    let (snapshot, mut rate_limits) =
         match parse_official_balance_payload(provider_id, &selected_endpoint, &body, now_ms) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -695,6 +696,12 @@ pub async fn refresh_provider_balance_with_fetcher_inner(
                 return Err(err);
             }
         };
+
+    // The same API key on two devices reads the same quota.
+    let account_key = compute_account_key(provider_id, &[&api_key]);
+    for window in &mut rate_limits {
+        window.account_key = account_key.clone();
+    }
 
     storage.upsert_provider_balance(&snapshot)?;
     let rate_limits_updated = rate_limits.len();

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde_json::Value;
+use tokvane_core::account_quota::compute_account_key;
 use tokvane_core::domain::{provider_ids, ObservedRateLimitWindow, ProviderBalanceSnapshot};
 
 use crate::error::{CollectorError, CollectorResult};
@@ -24,8 +25,6 @@ pub const CLAUDE_CLI_ENDPOINT: &str = "claude auth status --json + claude -p -- 
 
 const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(40);
-/// Subscription tier rarely changes; reuse a successful `auth status` probe for this long.
-const AUTH_CACHE_TTL: Duration = Duration::from_secs(6 * 3_600);
 const CLAUDE_BACKOFF_BASE: Duration = Duration::from_secs(5 * 60);
 const CLAUDE_BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
 
@@ -36,7 +35,6 @@ struct ClaudeProbeBackoff {
     retry_after: Option<Instant>,
 }
 
-static AUTH_CACHE: Mutex<Option<(ClaudeAuthStatus, Instant)>> = Mutex::new(None);
 static CLAUDE_BACKOFF: Mutex<ClaudeProbeBackoff> = Mutex::new(ClaudeProbeBackoff {
     auth_paused: None,
     consecutive_failures: 0,
@@ -45,9 +43,6 @@ static CLAUDE_BACKOFF: Mutex<ClaudeProbeBackoff> = Mutex::new(ClaudeProbeBackoff
 
 /// Drop the cached `claude auth status` result and resume probing (e.g. after manual sync or login).
 pub fn invalidate_claude_auth_cache() {
-    if let Ok(mut guard) = AUTH_CACHE.lock() {
-        *guard = None;
-    }
     if let Ok(mut guard) = CLAUDE_BACKOFF.lock() {
         *guard = ClaudeProbeBackoff::default();
     }
@@ -103,18 +98,6 @@ fn record_claude_probe_result(err_msg: Option<&str>) {
     }
 }
 
-fn cached_auth_status() -> Option<ClaudeAuthStatus> {
-    let guard = AUTH_CACHE.lock().ok()?;
-    let (status, at) = guard.as_ref()?;
-    (at.elapsed() < AUTH_CACHE_TTL).then(|| status.clone())
-}
-
-fn store_auth_status(status: &ClaudeAuthStatus) {
-    if let Ok(mut guard) = AUTH_CACHE.lock() {
-        *guard = Some((status.clone(), Instant::now()));
-    }
-}
-
 /// Hardening flags: user-level settings only, no MCP servers, no tools, no session persistence.
 const USAGE_ARGS: &[&str] = &[
     "--setting-sources",
@@ -137,6 +120,8 @@ pub struct ClaudeAuthStatus {
     pub auth_method: Option<String>,
     pub subscription_type: Option<String>,
     pub plan_tier: Option<String>,
+    /// One-way fingerprint of organization + e-mail; the raw identity is dropped while parsing.
+    pub account_key: Option<String>,
 }
 
 impl ClaudeAuthStatus {
@@ -384,7 +369,8 @@ fn non_empty_str(val: Option<&Value>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Parse `claude auth status --json`. Personal identity fields (email, org) are ignored.
+/// Parse `claude auth status --json`. Personal identity fields (email, org) only feed the one-way
+/// `account_key` and are never kept.
 pub fn parse_claude_auth_status(raw: &str) -> CollectorResult<ClaudeAuthStatus> {
     let root = extract_json_object(raw).ok_or_else(|| {
         CollectorError::Compliance("claude auth status 待返回有效 JSON".to_string())
@@ -394,6 +380,14 @@ pub fn parse_claude_auth_status(raw: &str) -> CollectorResult<ClaudeAuthStatus> 
         auth_method: non_empty_str(root.get("authMethod")),
         subscription_type: non_empty_str(root.get("subscriptionType")),
         plan_tier: non_empty_str(root.get("planTier")),
+        account_key: non_empty_str(root.get("orgId"))
+            .zip(non_empty_str(root.get("email")))
+            .and_then(|(org, email)| {
+                compute_account_key(
+                    provider_ids::CLAUDE_CODE,
+                    &[&org.to_ascii_lowercase(), &email.to_ascii_lowercase()],
+                )
+            }),
     })
 }
 
@@ -699,6 +693,7 @@ fn push_parsed_usage_window(
         observed_at_ms: now_ms,
         source: Some("official_cli".to_string()),
         plan_hint: plan_hint.clone(),
+        account_key: None,
     });
 }
 
@@ -870,21 +865,14 @@ fn collect_claude_cli_usage_blocking(
 
     let cwd = claude_probe_dir()?;
 
-    let auth = match cached_auth_status() {
-        Some(cached) => cached,
-        None => {
-            let fresh = match probe_auth_status(bin_path, &cwd) {
-                Ok(st) => st,
-                Err(err) => {
-                    let msg = err.to_string();
-                    record_claude_probe_result(Some(&msg));
-                    return Err(err);
-                }
-            };
-            if fresh.logged_in && fresh.uses_subscription() {
-                store_auth_status(&fresh);
-            }
-            fresh
+    // Asked every time: the user can switch accounts in a terminal between two readings, and quotas
+    // filed under the previous account would be merged with the wrong devices.
+    let auth = match probe_auth_status(bin_path, &cwd) {
+        Ok(status) => status,
+        Err(err) => {
+            let msg = err.to_string();
+            record_claude_probe_result(Some(&msg));
+            return Err(err);
         }
     };
     if !auth.logged_in {
@@ -910,9 +898,12 @@ fn collect_claude_cli_usage_blocking(
         }
     };
     let windows = match parse_claude_usage_output(&usage_out.stdout, now_ms, plan_hint) {
-        Ok(w) => {
+        Ok(mut windows) => {
             record_claude_probe_result(None);
-            w
+            for window in &mut windows {
+                window.account_key = auth.account_key.clone();
+            }
+            windows
         }
         Err(err) => {
             let err_to_return = if usage_out.success {
@@ -934,9 +925,6 @@ fn collect_claude_cli_usage_blocking(
                 invalidate_claude_auth_cache();
                 pause_claude_probes(&msg);
             } else {
-                if let Ok(mut guard) = AUTH_CACHE.lock() {
-                    *guard = None;
-                }
                 record_claude_probe_result(Some(&msg));
             }
             return Err(err_to_return);
@@ -978,6 +966,21 @@ mod tests {
         assert!(status.logged_in);
         assert!(status.uses_subscription());
         assert_eq!(status.plan_hint().as_deref(), Some("pro"));
+        let key = status.account_key.clone().expect("account key");
+        assert!(!format!("{status:?}").contains("someone"), "identity must not be kept");
+        let same = parse_claude_auth_status(
+            r#"{"loggedIn":true,"email":"Someone@Example.com","orgId":"X"}"#,
+        )
+        .expect("parse");
+        assert_eq!(same.account_key.as_ref(), Some(&key));
+        // A colleague in the same organization has a separate quota.
+        let colleague =
+            parse_claude_auth_status(r#"{"loggedIn":true,"email":"b@example.com","orgId":"x"}"#)
+                .expect("parse");
+        assert_ne!(colleague.account_key, Some(key));
+        let no_org = parse_claude_auth_status(r#"{"loggedIn":true,"email":"b@example.com"}"#)
+            .expect("parse");
+        assert_eq!(no_org.account_key, None);
 
         let max = parse_claude_auth_status(
             r#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max","planTier":"max_20x"}"#,

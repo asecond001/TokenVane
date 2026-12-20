@@ -359,15 +359,16 @@ impl Storage {
                 let mut rl_stmt = tx.prepare_cached(
                     r#"
                     INSERT INTO observed_rate_limits
-                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                     ON CONFLICT(provider_id, window_name) DO UPDATE SET
                         used_percent = excluded.used_percent,
                         window_minutes = excluded.window_minutes,
                         resets_at_ms = excluded.resets_at_ms,
                         observed_at_ms = excluded.observed_at_ms,
                         source = COALESCE(excluded.source, observed_rate_limits.source),
-                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint)
+                        plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
+                        account_key = excluded.account_key
                     WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
                     "#,
                 )?;
@@ -382,6 +383,7 @@ impl Storage {
                         obs.observed_at_ms,
                         obs.source,
                         obs.plan_hint,
+                        obs.account_key,
                     ])?;
                 }
             }
