@@ -6,6 +6,9 @@ use super::*;
 /// the Worker's 1 MiB body limit even across months of history.
 pub const MAX_SYNC_BUCKETS_PER_ENVELOPE: usize = 1_200;
 
+/// "Today" and "this month" of the API accounts sent to other devices start at midnight in Beijing.
+const BEIJING_OFFSET_MINUTES: i32 = 8 * 60;
+
 /// Split a `SyncEnvelopeV1` into bounded chunks (`max_buckets_per_batch`).
 /// When `replace_all_rollups` is requested, batch 0 carries `replace_all_rollups = true`
 /// and subsequent continuation batches carry `replace_all_rollups = false`; every batch
@@ -486,7 +489,7 @@ impl Storage {
         since_watermark_ms: i64,
         now_ms: i64,
     ) -> CoreResult<SyncEnvelopeV1> {
-        let payg_statuses = self.query_payg_accounts(now_ms, 0)?;
+        let payg_statuses = self.query_payg_accounts(now_ms, BEIJING_OFFSET_MINUTES)?;
         let payg_snapshots: Vec<SyncPaygSnapshot> = payg_statuses
             .into_iter()
             .map(|st| SyncPaygSnapshot {

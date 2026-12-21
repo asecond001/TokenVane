@@ -1704,6 +1704,80 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
 }
 
 #[test]
+fn synced_payg_spending_follows_beijing_days_and_months() {
+    use crate::domain::PaygAccount;
+
+    let storage = Storage::open_in_memory().expect("db");
+    let device_id = storage.local_device().expect("device").device_id;
+    // 2026-12-01 00:00 in Beijing is still November 30 in UTC.
+    let midnight = Utc
+        .with_ymd_and_hms(2026, 11, 30, 16, 0, 0)
+        .single()
+        .expect("ts")
+        .timestamp_millis();
+    let event = |session: &str, timestamp_ms: i64| NormalizedUsageEvent {
+        event_id: compute_event_id("claude_code", session, "m", timestamp_ms),
+        device_id: device_id.clone(),
+        provider_id: "claude_code".to_string(),
+        session_id: session.to_string(),
+        project_label: "app".to_string(),
+        model_id: "claude-sonnet-4-5".to_string(),
+        timestamp_ms,
+        input_tokens: 100_000,
+        output_tokens: 20_000,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: None,
+        ttft_ms: None,
+        output_tps: None,
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .upsert_payg_account(&PaygAccount {
+            account_id: "claude".to_string(),
+            provider_id: "claude_code".to_string(),
+            account_name: "Claude API".to_string(),
+            enabled: true,
+            manual_balance_micro_usd: None,
+            balance_anchor_ms: None,
+            monthly_budget_micro_usd: None,
+            is_auto: false,
+            updated_at_ms: midnight,
+        })
+        .expect("account");
+    let spending = |now_ms: i64| {
+        let sent = storage
+            .build_sync_envelope_v1(0, now_ms)
+            .expect("envelope")
+            .payg_snapshots;
+        let account = sent
+            .iter()
+            .find(|p| p.account_id == "claude")
+            .expect("account");
+        (account.today_cost_micro_usd, account.month_cost_micro_usd)
+    };
+
+    storage
+        .ingest_events_with_cursor(&[event("before", midnight - HOUR_MS / 2)], None, &[])
+        .expect("ingest");
+    let (one, month) = spending(midnight - 1);
+    assert!(one > 0);
+    assert_eq!(month, one);
+    // At midnight both start over, not at eight in the morning.
+    assert_eq!(spending(midnight), (0, 0));
+
+    storage
+        .ingest_events_with_cursor(&[event("after", midnight + HOUR_MS / 2)], None, &[])
+        .expect("ingest");
+    assert_eq!(spending(midnight + 7 * HOUR_MS), (one, one));
+    assert_eq!(spending(midnight + 9 * HOUR_MS), (one, one));
+    assert_eq!(spending(midnight + 25 * HOUR_MS), (0, one));
+}
+
+#[test]
 fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
     use crate::domain::{SyncEnvelopeV1, SyncHourlyDelta, SyncSubscriptionSnapshot};
 
