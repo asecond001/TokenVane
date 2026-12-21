@@ -56,6 +56,7 @@ private struct TrendBucketBreakdown {
 private struct TrendsChartRenderKey: Equatable {
     let trends: TrendsReportDTO?
     let previousTrends: TrendsReportDTO?
+    let windows: TrendWindows?
     let granularity: TrendGranularityDTO
     let dimension: StackDimensionDTO
     let metric: TrendMetricMode
@@ -125,6 +126,7 @@ public struct AnalyticsView: View {
         TrendsChartRenderKey(
             trends: store.trends,
             previousTrends: store.previousPeriodTrends,
+            windows: store.trendWindows,
             granularity: store.trendGranularity,
             dimension: store.trendDimension,
             metric: store.trendMetric,
@@ -850,8 +852,7 @@ public struct AnalyticsView: View {
            key.timeRange != .all,
            let current = report,
            let previous = key.previousTrends,
-           !current.buckets.isEmpty,
-           !previous.buckets.isEmpty {
+           let windows = key.windows {
             let onlySeries = key.focusedSeriesKey ?? (key.metric == .cacheHit ? selectedSeries.first?.key : nil)
             let targetPrevSeries = previous.series.filter { onlySeries == nil || onlySeries == $0.key }
             let pointMaps: [[Int64: TrendPointDTO]] = targetPrevSeries.map { s in
@@ -860,11 +861,11 @@ public struct AnalyticsView: View {
             // Hit rates of several series do not add up to one, so the earlier line needs a single series.
             let previousRuns = key.metric == .cacheHit && selectedSeries.count == 1 && hiddenSeries.isEmpty
                 ? runs(targetPrevSeries.first?.points ?? []) : [:]
-            let count = min(current.buckets.count, previous.buckets.count)
-            overlayPoints.reserveCapacity(count)
-            for i in 0..<count {
-                let curMs = current.buckets[i]
-                let prevMs = previous.buckets[i]
+            let pairs = TrendComparison.aligned(
+                current: current.buckets, previous: previous.buckets, windows: windows, stepMs: stepMs
+            )
+            overlayPoints.reserveCapacity(pairs.count)
+            for (prevMs, curMs) in pairs {
                 let date = Date(timeIntervalSince1970: Double(curMs) / 1000.0 + stepSec * 0.5)
                 if key.metric == .cacheHit {
                     guard let run = previousRuns[prevMs], let pt = pointMaps.first?[prevMs] else { continue }

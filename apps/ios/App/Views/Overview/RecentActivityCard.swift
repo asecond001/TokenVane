@@ -58,6 +58,7 @@ private struct RecentActivityList: View {
                     ForEach(rows) { ActivityRow(store: store, session: $0, now: timeline.date) }
                 }
             }
+            .faded(unless: store.overviewIsCurrent, store)
         }
         .navigationTitle(L10n.tr("activity.title", default: "最近活动"))
         .navigationBarTitleDisplayMode(.inline)

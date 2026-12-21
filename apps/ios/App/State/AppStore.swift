@@ -232,6 +232,7 @@ public final class AppStore {
     public var overview: OverviewReportDTO?
     public var trends: TrendsReportDTO?
     public var previousPeriodTrends: TrendsReportDTO?
+    private(set) var trendWindows: TrendWindows?
     public var monthly: MonthlyReportDTO?
     public var modelsReport: ModelStatsReportDTO?
     public var speedReport: SpeedLatencyReportDTO?
@@ -336,7 +337,7 @@ public final class AppStore {
     private var loadedModelsRangeRevision = -1
 
     private static let maxReportCacheEntries = 24
-    private var trendsCache: [String: (current: TrendsReportDTO, previous: TrendsReportDTO?)] = [:]
+    private var trendsCache: [String: (current: TrendsReportDTO, previous: TrendsReportDTO?, windows: TrendWindows?)] = [:]
     private var monthlyCache: [String: MonthlyReportDTO] = [:]
     private var modelsCache: [String: (models: ModelStatsReportDTO, speed: SpeedLatencyReportDTO)] = [:]
 
@@ -622,9 +623,11 @@ public final class AppStore {
             let results = try await (ov, tr, mo, md, sp, localSubs, templates, payg)
 
             var prevTrends: TrendsReportDTO? = nil
+            var windows: TrendWindows?
             if comparePreviousPeriod && !filter.allTime {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 let prevFilter = makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+                windows = TrendWindows(currentStartMs: filter.startMs, previousStartMs: prevFilter.startMs)
                 let prevQuery = TrendsQueryDTO(
                     filter: prevFilter,
                     granularity: results.1.effectiveGranularity,
@@ -646,6 +649,7 @@ public final class AppStore {
             if tGen == trendsGeneration {
                 self.trends = results.1
                 self.previousPeriodTrends = prevTrends
+                trendWindows = windows
                 shownTrends = (targetRangeRev, trendsQuery.dimension, trendsQuery.granularity)
                 if targetRangeRev == rangeRevision {
                     loadedTrendsRangeRevision = targetRangeRev
@@ -730,6 +734,7 @@ public final class AppStore {
         if useCache, let cached = trendsCache[cacheKey] {
             self.trends = cached.current
             self.previousPeriodTrends = cached.previous
+            trendWindows = cached.windows
             shownTrends = (targetRev, trendDimension, trendGranularity)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
@@ -746,6 +751,7 @@ public final class AppStore {
         let prevFilter = (comparePreviousPeriod && !filter.allTime)
             ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
             : nil
+        let windows = prevFilter.map { TrendWindows(currentStartMs: filter.startMs, previousStartMs: $0.startMs) }
 
         do {
             let outcome = try await core.queryTrendsWithPrevious(query: query, previousFilter: prevFilter)
@@ -753,9 +759,10 @@ public final class AppStore {
             if trendsCache.count >= Self.maxReportCacheEntries {
                 trendsCache.removeAll(keepingCapacity: true)
             }
-            trendsCache[cacheKey] = outcome
+            trendsCache[cacheKey] = (outcome.current, outcome.previous, windows)
             self.trends = outcome.current
             self.previousPeriodTrends = outcome.previous
+            trendWindows = windows
             shownTrends = (targetRev, query.dimension, query.granularity)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev

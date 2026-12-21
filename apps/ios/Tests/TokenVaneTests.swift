@@ -3142,6 +3142,24 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(TrendComparison.hitRateRuns(points.filter { $0.tokens > 0 }, stepMs: 1).map { $0.map(\.bucketStartMs) }, [[0, 1], [4]])
     }
 
+    func testPreviousPeriodKeepsItsPlaceWhenEmptyBucketsAreMissing() {
+        let hour: Int64 = 3_600_000
+        func map(_ current: [Int64], _ previous: [Int64], _ windows: TrendWindows) -> [Int64: Int64] {
+            Dictionary(uniqueKeysWithValues: TrendComparison.aligned(
+                current: current.map { $0 * hour }, previous: previous.map { $0 * hour }, windows: windows, stepMs: hour
+            ).map { ($0.previousMs / hour, $0.currentMs / hour) })
+        }
+        let long = TrendWindows(currentStartMs: 2_160 * hour, previousStartMs: 0)
+        // Hour 48 of the previous period belongs over hour 48, whatever else either period recorded.
+        XCTAssertEqual(map([2_160, 2_208], [48], long), [48: 2_208])
+        XCTAssertEqual(map([2_160, 2_208], [0, 1], long), [0: 2_160, 1: 2_161])
+        XCTAssertEqual(map([2_170, 2_208], [48, 60], long), [48: 2_208])
+        // Complete lists still match one to one, also when a period starts within a bucket.
+        XCTAssertEqual(map([10, 11, 12], [7, 8, 9], TrendWindows(currentStartMs: 10 * hour, previousStartMs: 7 * hour + 60_000)),
+                       [7: 10, 8: 11, 9: 12])
+        XCTAssertTrue(map([], [1], long).isEmpty && map([1], [], long).isEmpty)
+    }
+
     func testAmountInputRejectsWhatItCannotRead() throws {
         XCTAssertNil(try AmountInput.micro("  ", decimalSeparator: "."))
         XCTAssertEqual(try AmountInput.micro("1.25", decimalSeparator: "."), 1_250_000)
