@@ -247,7 +247,7 @@ export function TimeRangeControl({ className = '' }: TimeRangeControlProps) {
             ref={popoverRef}
             role="dialog"
             aria-label="自定义日期范围"
-            className="liquid-popover fixed z-[70] p-3 space-y-3"
+            className="liquid-popover popover-enter fixed z-[70] p-3 space-y-3"
             style={{
               top: position?.top ?? 0,
               left: position?.left ?? 0,

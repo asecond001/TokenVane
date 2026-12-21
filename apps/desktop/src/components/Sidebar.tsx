@@ -66,6 +66,7 @@ export function Sidebar({ traySummary, hasBackdrop = false }: SidebarProps) {
 
   return (
     <aside
+      data-slide-group
       className={`${hasBackdrop ? 'liquid-chrome' : 'chrome-surface'} relative z-10 flex flex-col justify-between shrink-0 h-full`}
       style={{
         width: '208px',

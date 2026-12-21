@@ -5490,6 +5490,7 @@ dependencies = [
  "tokvane-core",
  "tracing",
  "tracing-subscriber",
+ "windows-version",
 ]
 
 [[package]]

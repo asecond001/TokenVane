@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type EventCallback, listen } from '@tauri-apps/api/event';
 import { ProviderAuthModal } from './components/ProviderAuthModal';
+import { AmbientGlow } from './components/AmbientGlow';
 import { CliAuthAlertBar } from './components/CliAuthAlertBar';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -20,6 +21,7 @@ import {
   applyThemeAccentToDocument,
 } from './lib/themeAccent';
 import { checkForUpdates } from './lib/updater';
+import { syncWindowMaterial, watchSystemTransparency } from './lib/windowMaterial';
 
 // Secondary pages and the auxiliary tray / floating windows are split into
 // their own chunks so each webview only downloads the code it renders.
@@ -270,6 +272,13 @@ export function App() {
     void ipc.revealMainWindow();
     return undefined;
   }, [isAuxView, bootstrap, bootstrapError]);
+
+  // Put the translucent system material behind the workspace (the auxiliary windows keep theirs)
+  useEffect(() => {
+    if (isAuxView || !isTauriRuntime()) return;
+    void syncWindowMaterial();
+    return watchSystemTransparency();
+  }, [isAuxView]);
 
   // Sync theme accent CSS tokens on load and across main/tray/floating windows
   useEffect(() => {
@@ -554,16 +563,11 @@ export function App() {
     <div
       className="relative h-screen w-screen flex flex-col overflow-hidden"
       style={{
-        backgroundColor: 'var(--bg-canvas)',
+        backgroundColor: 'var(--canvas-tint)',
         color: 'var(--text-primary)',
       }}
     >
-      {/* Clean flat canvas */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-0"
-        style={{ background: 'var(--ambient-mesh)' }}
-      />
+      <AmbientGlow page={activePage} />
 
       <div className="relative z-10 flex flex-col flex-1 min-h-0">
         <TitleBar

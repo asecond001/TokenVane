@@ -42,6 +42,7 @@ import type {
   TraySummary,
   TrendsQuery,
   TrendsReport,
+  WindowMaterialState,
 } from '../types/ipc';
 
 declare global {
@@ -824,6 +825,8 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
       return previewFloatingVisible as T;
     case 'get_floating_window_visible':
       return previewFloatingVisible as T;
+    case 'set_window_material':
+      return { supported: false, active: false } as T;
     case 'set_floating_window_compact':
     case 'reveal_main_window':
       return undefined as T;
@@ -1165,4 +1168,7 @@ export const ipc = {
     ),
 
   revealMainWindow: (): Promise<void> => callIpc('reveal_main_window'),
+
+  setWindowMaterial: (enabled: boolean): Promise<WindowMaterialState> =>
+    callIpc('set_window_material', { enabled }),
 };

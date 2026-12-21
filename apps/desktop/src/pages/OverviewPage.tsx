@@ -540,7 +540,7 @@ export function OverviewPage() {
             {(data?.provider_shares ?? []).length > 0 ? (
               <>
                 <div
-                  className="h-2 w-full rounded-sm overflow-hidden flex"
+                  className="progress-fill h-2 w-full rounded-sm overflow-hidden flex"
                   style={{ backgroundColor: 'var(--bg-hover)' }}
                 >
                   {(data?.provider_shares ?? []).map((share) => (

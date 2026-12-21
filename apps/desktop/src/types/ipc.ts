@@ -784,3 +784,9 @@ export interface CliLoginSessionStatus {
   message: string | null;
   error: string | null;
 }
+
+/** Translucent system material (Mica / vibrancy) behind the main window. */
+export interface WindowMaterialState {
+  supported: boolean;
+  active: boolean;
+}

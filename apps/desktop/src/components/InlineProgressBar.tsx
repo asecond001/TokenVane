@@ -34,7 +34,7 @@ export function InlineProgressBar({
       }}
     >
       <div
-        className="h-full rounded-full"
+        className="progress-fill h-full rounded-full"
         style={{
           width: `${clamped}%`,
           backgroundColor: fillColor,

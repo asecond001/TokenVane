@@ -5,6 +5,7 @@ pub mod commands;
 mod refresh_rate;
 pub mod state;
 pub mod tray;
+pub mod window_material;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -130,6 +131,7 @@ pub fn run() {
             commands::get_floating_window_visible,
             commands::set_floating_window_compact,
             commands::reveal_main_window,
+            commands::set_window_material,
         ])
         .setup(|app| {
             if let Err(err) = setup_tray(app.handle()) {

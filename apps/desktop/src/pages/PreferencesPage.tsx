@@ -41,6 +41,7 @@ import {
   downloadAndInstallUpdate,
   useUpdaterStore,
 } from '../lib/updater';
+import { setWindowTranslucent, useWindowMaterialStore } from '../lib/windowMaterial';
 import { syncDocumentAndNativeTheme, useWorkspaceStore } from '../stores/workspaceStore';
 import type {
   AppPreferences,
@@ -121,6 +122,7 @@ export function PreferencesPage({
   onPersistPreferences,
 }: PreferencesPageProps) {
   const queryClient = useQueryClient();
+  const windowMaterial = useWindowMaterialStore();
   const {
     theme,
     themeAccentHex,
@@ -973,6 +975,32 @@ export function PreferencesPage({
             })}
           </div>
         </div>
+
+        {windowMaterial.supported && (
+          <div
+            className="py-3.5 grid grid-cols-12 gap-4 items-center"
+            style={{ borderBottom: '1px solid var(--border-hairline)' }}
+          >
+            <div className="col-span-4">
+              <div className="text-[13px] font-medium">窗口背景</div>
+            </div>
+            <div className="col-span-8 text-[12px]">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={windowMaterial.translucent}
+                  onChange={(e) => setWindowTranslucent(e.target.checked)}
+                />
+                <span>半透明，透出桌面的色调</span>
+              </label>
+              {windowMaterial.translucent && windowMaterial.blockedBySystem && (
+                <div className="mt-1 pl-5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  系统已关闭透明效果或开启了高对比度，当前显示为不透明
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <div
           className="py-3.5 grid grid-cols-12 gap-4 items-start"

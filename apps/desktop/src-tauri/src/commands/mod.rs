@@ -40,6 +40,7 @@ use crate::tray::{
     resize_floating_window_internal, set_floating_window_visible, show_main_window,
     toggle_floating_window_with, FLOATING_MONITOR_LABEL, TRAY_POPUP_LABEL,
 };
+use crate::window_material::{self, WindowMaterialState};
 
 const MAX_BG_IMAGE_BYTES: u64 = 15_728_640; // 15 MiB
 
@@ -70,9 +71,12 @@ pub fn apply_theme_to_app(app: &AppHandle, theme: &str) {
     for label in ["main", TRAY_POPUP_LABEL, FLOATING_MONITOR_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_theme(target);
-            if label != FLOATING_MONITOR_LABEL {
-                let _ = win.set_background_color(Some(theme_canvas_color(theme, Some(&win))));
-            }
+            let background = match label {
+                FLOATING_MONITOR_LABEL => continue,
+                "main" => window_material::main_background_color(theme, &win),
+                _ => theme_canvas_color(theme, Some(&win)),
+            };
+            let _ = win.set_background_color(Some(background));
         }
     }
 }
@@ -1900,6 +1904,19 @@ pub fn set_floating_window_compact(
 #[tauri::command]
 pub fn reveal_main_window(app: AppHandle) {
     crate::tray::reveal_main_window_once(&app);
+}
+
+/// Shows or removes the translucent material behind the main window. Not async, so it runs on
+/// the main thread.
+#[tauri::command]
+pub fn set_window_material(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<WindowMaterialState, IpcError> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| IpcError::new("NOT_FOUND", "main window is not available"))?;
+    Ok(window_material::apply(&window, enabled))
 }
 
 #[cfg(test)]

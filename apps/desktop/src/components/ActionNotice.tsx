@@ -172,7 +172,7 @@ export function ActionNotice({
       data-testid="action-notice"
       data-kind={kind}
       data-placement={position?.placement ?? 'below'}
-      className="liquid-popover fixed z-[80] flex items-start gap-2 px-3 py-2 text-[12px] max-w-[min(420px,calc(100vw-16px))]"
+      className="liquid-popover popover-enter fixed z-[80] flex items-start gap-2 px-3 py-2 text-[12px] max-w-[min(420px,calc(100vw-16px))]"
       style={{
         top: position?.top ?? -9999,
         left: position?.left ?? -9999,

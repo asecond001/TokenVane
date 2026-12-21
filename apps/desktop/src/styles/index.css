@@ -15,7 +15,13 @@
   --surface-tonal-2: rgba(148, 163, 184, 0.08);
   --surface-tonal-hover: rgba(148, 163, 184, 0.07);
   --surface-glass: rgba(21, 25, 33, 0.84);
-  --surface-glass-chrome: #11141B;
+  --surface-glass-chrome: rgba(17, 20, 27, 0.72);
+  --surface-card-bg: rgba(21, 25, 33, 0.82);
+  --surface-card-hover-border: rgba(255, 255, 255, 0.12);
+  --surface-card-hover-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.6);
+  --surface-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.028) 0%, rgba(255, 255, 255, 0) 88px);
+  --canvas-tint: var(--bg-canvas);
+  --ambient-strength: 0.17;
   --surface-glass-elevated: rgba(24, 29, 39, 0.94);
   --accent-tonal-bg: rgba(43, 123, 244, 0.2);
   --accent-tonal-text: #74AEFF;
@@ -70,7 +76,12 @@
     --surface-tonal-2: #F0F2F5;
     --surface-tonal-hover: #F3F4F6;
     --surface-glass: rgba(255, 255, 255, 0.86);
-    --surface-glass-chrome: #F4F5F7;
+    --surface-glass-chrome: rgba(244, 245, 247, 0.72);
+    --surface-card-bg: rgba(255, 255, 255, 0.84);
+    --surface-card-hover-border: rgba(15, 23, 42, 0.1);
+    --surface-card-hover-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.2);
+    --surface-sheen: none;
+    --ambient-strength: 0.16;
     --surface-glass-elevated: rgba(255, 255, 255, 0.94);
     --accent-tonal-bg: rgba(43, 123, 244, 0.11);
     --accent-tonal-text: #1B64D2;
@@ -120,7 +131,12 @@
   --surface-tonal-2: #F0F2F5;
   --surface-tonal-hover: #F3F4F6;
   --surface-glass: rgba(255, 255, 255, 0.86);
-  --surface-glass-chrome: #F4F5F7;
+  --surface-glass-chrome: rgba(244, 245, 247, 0.72);
+  --surface-card-bg: rgba(255, 255, 255, 0.84);
+  --surface-card-hover-border: rgba(15, 23, 42, 0.1);
+  --surface-card-hover-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.2);
+  --surface-sheen: none;
+  --ambient-strength: 0.16;
   --surface-glass-elevated: rgba(255, 255, 255, 0.94);
   --accent-tonal-bg: rgba(43, 123, 244, 0.11);
   --accent-tonal-text: #1B64D2;
@@ -146,6 +162,19 @@
   --seg-pill-active-bg: #FFFFFF;
   --seg-pill-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   color-scheme: light;
+}
+
+/* The system material (Mica / vibrancy) sits behind the page: thin the canvas so it shows. */
+:root[data-window-material="on"] {
+  --canvas-tint: rgba(13, 16, 20, 0.34);
+  --surface-glass-chrome: rgba(17, 20, 27, 0.2);
+  --surface-card-bg: rgba(21, 25, 33, 0.74);
+}
+
+:root[data-window-material="on"][data-theme="light"] {
+  --canvas-tint: rgba(244, 245, 247, 0.4);
+  --surface-glass-chrome: rgba(244, 245, 247, 0.2);
+  --surface-card-bg: rgba(255, 255, 255, 0.76);
 }
 
 html,
@@ -247,6 +276,64 @@ select optgroup {
   background-color: transparent !important;
 }
 
+:root[data-window-material="on"],
+:root[data-window-material="on"] body,
+:root[data-window-material="on"] #root {
+  background-color: transparent;
+}
+
+/* Ambient light: two soft orbs in the accent color that glide to a new spot on every page.
+   Plain gradients moved by transform, so nothing is repainted and nothing runs at rest. */
+.ambient-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  opacity: var(--ambient-strength);
+  transition:
+    transform 1600ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 600ms ease;
+}
+
+.ambient-orb-a {
+  top: -520px;
+  left: -260px;
+  width: 1100px;
+  height: 1100px;
+  background: radial-gradient(closest-side, var(--accent-primary), transparent);
+}
+
+.ambient-orb-b {
+  right: -340px;
+  bottom: -620px;
+  width: 1200px;
+  height: 1200px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--accent-primary) 45%, var(--accent-emerald)),
+    transparent
+  );
+}
+
+.ambient-glow[data-page="trends"] .ambient-orb-a { transform: translate(26vw, -4vh); }
+.ambient-glow[data-page="trends"] .ambient-orb-b { transform: translate(-14vw, 6vh); }
+.ambient-glow[data-page="monthly"] .ambient-orb-a { transform: translate(52vw, 2vh); }
+.ambient-glow[data-page="monthly"] .ambient-orb-b { transform: translate(-46vw, 0); }
+.ambient-glow[data-page="models"] .ambient-orb-a { transform: translate(38vw, 14vh); }
+.ambient-glow[data-page="models"] .ambient-orb-b { transform: translate(-58vw, 8vh); }
+.ambient-glow[data-page="subscriptions"] .ambient-orb-a { transform: translate(8vw, 22vh); }
+.ambient-glow[data-page="subscriptions"] .ambient-orb-b { transform: translate(-6vw, -18vh); }
+.ambient-glow[data-page="sources"] .ambient-orb-a { transform: translate(60vw, -6vh); }
+.ambient-glow[data-page="sources"] .ambient-orb-b { transform: translate(-30vw, 4vh); }
+.ambient-glow[data-page="preferences"] .ambient-orb-a { transform: translate(18vw, 6vh); }
+.ambient-glow[data-page="preferences"] .ambient-orb-b { transform: translate(-64vw, -6vh); }
+
 .chrome-surface {
   background-color: var(--surface-glass-chrome);
   box-shadow: var(--border-specular);
@@ -259,11 +346,21 @@ select optgroup {
   box-shadow: var(--border-specular);
 }
 
+/* No transform or backdrop-filter here: either would re-anchor fixed popovers opened inside. */
 .surface-card {
-  background-color: var(--bg-surface);
+  background-color: var(--surface-card-bg);
+  background-image: var(--surface-sheen);
   border: 1px solid var(--surface-card-border);
   border-radius: var(--radius-surface);
   box-shadow: var(--surface-card-shadow);
+  transition:
+    border-color 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.surface-card:hover {
+  border-color: var(--surface-card-hover-border);
+  box-shadow: var(--surface-card-hover-shadow);
 }
 
 .surface-tonal-band {
@@ -433,6 +530,41 @@ select optgroup {
   box-shadow: var(--seg-pill-active-shadow);
 }
 
+/* Inside a group the highlight is its own layer, so it can slide between items
+   (lib/slidingSelection.ts). The selected item stays below the others while it passes them. */
+.seg-group > .seg-pill,
+.nav-item {
+  position: relative;
+  z-index: 1;
+}
+
+.seg-group > .seg-pill[data-active="true"],
+.nav-item[data-selected="true"] {
+  z-index: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.seg-group > .seg-pill[data-active="true"]::before,
+.nav-item[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  transform-origin: 0 0;
+}
+
+.seg-group > .seg-pill[data-active="true"]::before {
+  background-color: var(--seg-pill-active-bg);
+  box-shadow: var(--seg-pill-active-shadow);
+}
+
+.nav-item[data-selected="true"]::before {
+  background-color: var(--accent-tonal-bg);
+  box-shadow: var(--border-specular);
+}
+
 .tab-underline {
   position: relative;
   padding: 6px 2px;
@@ -499,19 +631,83 @@ select optgroup {
 }
 
 /* View & drawer motion primitives (expressive spring curves) */
-@keyframes page-transition-in {
+/* Sections rise in one after another. `backwards` (not `both`) leaves no transform behind, which
+   would re-anchor fixed drawers and popovers. */
+@keyframes page-section-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.992);
-  }
-  to {
-    opacity: 1;
-    transform: none;
+    transform: translateY(12px);
   }
 }
 
-.page-transition-enter {
-  animation: page-transition-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.page-transition-enter > * > :not(.fixed, .grid),
+.page-transition-enter > * > .surface-card,
+.page-transition-enter > * > .grid:not(.surface-card) > * {
+  animation: page-section-in 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.page-transition-enter > * > :nth-child(2),
+.page-transition-enter > * > .grid:not(.surface-card) > :nth-child(2) {
+  animation-delay: 45ms;
+}
+
+.page-transition-enter > * > :nth-child(3),
+.page-transition-enter > * > .grid:not(.surface-card) > :nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.page-transition-enter > * > :nth-child(4),
+.page-transition-enter > * > .grid:not(.surface-card) > :nth-child(4) {
+  animation-delay: 135ms;
+}
+
+.page-transition-enter > * > :nth-child(n + 5),
+.page-transition-enter > * > .grid:not(.surface-card) > :nth-child(n + 5) {
+  animation-delay: 180ms;
+}
+
+@keyframes progress-fill-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.progress-fill {
+  transform-origin: 0 50%;
+  animation: progress-fill-in 760ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.popover-enter {
+  animation: popover-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes dialog-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+
+.dialog-panel-enter {
+  animation: dialog-panel-in 360ms cubic-bezier(0.3, 1.2, 0.4, 1) backwards;
+}
+
+/* Theme change: surfaces fade to the new palette. Text color is left out because an inherited
+   transition restarts at every nesting level and would lag behind. */
+:root[data-theme-switching="true"] *,
+:root[data-theme-switching="true"] *::before,
+:root[data-theme-switching="true"] *::after {
+  transition:
+    background-color 300ms ease,
+    border-color 300ms ease,
+    box-shadow 300ms ease !important;
 }
 
 @keyframes drawer-backdrop-in {
@@ -662,7 +858,51 @@ select optgroup {
   outline: none;
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --surface-glass-chrome: var(--bg-sidebar) !important;
+    --surface-card-bg: var(--bg-surface) !important;
+    --surface-glass-elevated: var(--bg-elevated) !important;
+    --ambient-strength: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-transition-enter > * > *,
+  .page-transition-enter > * > .grid > *,
+  .progress-fill,
+  .popover-enter,
+  .dialog-panel-enter,
+  .drawer-backdrop-enter,
+  .drawer-panel-enter,
+  .hud-burst-badge,
+  .collector-dot-live,
+  .live-pulse-dot {
+    animation: none !important;
+  }
+  .ambient-orb {
+    transition: none;
+  }
+  .nav-item:hover,
+  .nav-item:active,
+  .seg-pill:hover,
+  .seg-pill:active,
+  .btn-tonal:hover,
+  .btn-tonal:active,
+  .btn-interactive:hover,
+  .btn-interactive:active,
+  .btn-primary:hover,
+  .btn-primary:active,
+  .btn-danger:hover,
+  .btn-danger:active {
+    transform: none !important;
+  }
+}
+
 @media (forced-colors: active) {
+  .ambient-glow {
+    display: none;
+  }
   .surface-card,
   .surface-tonal-band {
     border: 1px solid CanvasText;
@@ -674,7 +914,8 @@ select optgroup {
     color: HighlightText;
     box-shadow: none;
   }
-  .seg-pill[data-active="true"] {
+  .seg-pill[data-active="true"],
+  .nav-item[data-selected="true"] {
     outline: 2px solid Highlight;
   }
   .tab-underline[aria-selected="true"] {

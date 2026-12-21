@@ -109,7 +109,7 @@ export function ShareReceiptDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4"
+      className="drawer-backdrop-enter fixed inset-0 z-[75] flex items-center justify-center p-4"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -118,7 +118,7 @@ export function ShareReceiptDialog({
       <div
         role="dialog"
         aria-label="分享账单"
-        className="liquid-popover flex flex-col max-h-full w-[420px] max-w-full"
+        className="liquid-popover dialog-panel-enter flex flex-col max-h-full w-[420px] max-w-full"
       >
         <div
           className="flex items-center justify-between px-4 py-2.5"

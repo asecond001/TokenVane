@@ -511,7 +511,7 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+      className="drawer-backdrop-enter fixed inset-0 z-[80] flex items-center justify-center p-4"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.56)' }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) handleClose();
@@ -521,7 +521,7 @@ export function ProviderAuthModal({ providerId, onClose }: ProviderAuthModalProp
         role="dialog"
         aria-modal="true"
         aria-labelledby="provider-auth-modal-title"
-        className="w-full max-w-md rounded-lg shadow-xl overflow-hidden"
+        className="dialog-panel-enter w-full max-w-md rounded-lg shadow-xl overflow-hidden"
         style={{
           backgroundColor: 'var(--bg-surface)',
           border: '1px solid var(--border-subtle)',
