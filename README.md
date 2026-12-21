@@ -13,7 +13,7 @@ TokenVane 是一款面向开发者的桌面端与原生 iOS/iPadOS AI Token 用�
 - **高密度桌面工作台（Windows / macOS）**
   - 提供概览、趋势分析、统计（含 365 天热力图与账单小票分享）、模型对比（API 标价 / API 实付 / 订阅摊销三口径单价与生成速率拆解）以及用量与订阅配额视图。
   - 常驻系统托盘（macOS 为菜单栏），并提供可自定义展示模块与透明度的置顶桌面实时悬浮窗，随时掌握今日花费、活跃会话与订阅窗口余量。
-  - 支持跟随系统深浅色主题、自定义背景壁纸、半透明窗口（Windows 11 22H2 及以上与 macOS）、`USD` / `CNY` 实时换算、多设备汇总与单机筛选，以及应用内版本更新提示。
+  - 支持跟随系统深浅色主题、半透明窗口（Windows 11 22H2 及以上与 macOS）、`USD` / `CNY` 实时换算、多设备汇总与单机筛选，以及应用内版本更新提示。
 
 - **主流 AI 编程工具开箱即用**
   - 内置支持 **Claude Code**、**Codex**、**Antigravity**、**Kimi Code**、**Workbuddy**、**DeepSeek Harness (`dsh`)**、**QCode** 与 **MiniMax Code**。
@@ -47,7 +47,7 @@ TokenVane is a desktop and native iOS/iPadOS AI token usage monitor for develope
 - **High-Density Desktop Workspace (Windows / macOS)**
   - Includes Overview, Trends, Statistics (with a 365-day heatmap and shareable usage receipts), Model Comparison (API list price / effective API cost / amortized subscription unit cost and generation speed breakdown), and Quota & Usage views.
   - Lives in the system tray (menu bar on macOS) alongside an always-on-top translucent floating monitor with customizable modules and opacity for instant visibility into daily spend, active sessions, and quota windows.
-  - Supports system light/dark theme sync, custom workspace wallpapers, real-time `USD` / `CNY` conversion, multi-device aggregation and per-device filtering, plus in-app update notifications.
+  - Supports system light/dark theme sync, real-time `USD` / `CNY` conversion, multi-device aggregation and per-device filtering, plus in-app update notifications.
 
 - **Built-in Support for Popular AI Coding Tools**
   - Out-of-the-box support for **Claude Code**, **Codex**, **Antigravity**, **Kimi Code**, **Workbuddy**, **DeepSeek Harness (`dsh`)**, **QCode**, and **MiniMax Code**.
