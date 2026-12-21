@@ -1,12 +1,14 @@
 import Charts
 import SwiftUI
 
-/// Today at a glance: one number, its shape over the day, the tightest quotas and who is working right now.
+/// Today at a glance: one number, its shape over the day, active quotas and who is working right now.
 struct OverviewView: View {
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: AppStore
     var openSettings: (SettingsDestination) -> Void = { _ in }
     @State private var quotaDetail: RemoteSubscriptionSnapshotDTO?
+    @State private var showAllOverviewQuotas = false
 
     private var isUnpaired: Bool {
         !store.syncConfigConfigured && (store.bootstrap?.syncedDevices.isEmpty ?? true)
@@ -138,40 +140,98 @@ struct OverviewView: View {
 
     // MARK: - Quotas
 
+    private static let defaultVisibleQuotaCount = 6
+
     private var quotas: some View {
         let subscriptions = store.selectedDeviceId.map { device in
             (store.bootstrap?.remoteSubscriptions ?? []).filter { $0.deviceId == device }
         } ?? store.bootstrap?.mergedSubscriptions ?? []
-        let tightest = subscriptions
-            .filter { store.selectedProviderId == nil || $0.providerId == store.selectedProviderId }
-            .sorted { $0.usedPercent > $1.usedPercent }
-            .prefix(2)
-        return PageSection(L10n.tr("overview.quotas.title", default: "订阅余量")) {
-            Button { store.selectedTab = .quotas } label: {
-                TextLinkLabel(title: L10n.tr("overview.quotas.all", default: "全部"))
-            }
-            .buttonStyle(.plain)
-        } content: {
-            CardList {
-                if tightest.isEmpty {
-                    ValueRow(title: L10n.tr("overview.quotas.waiting", default: "还没有订阅余量"))
-                } else {
-                    ForEach(tightest) { item in
-                        Button { quotaDetail = item } label: {
-                            QuotaMeter(
-                                title: item.planName,
-                                usedPercent: item.usedPercent,
-                                resetsAtMs: item.resetsAtMs,
-                                estimated: item.isEstimated,
-                                window: TokenVaneFormatters.windowTitle(item.windowLabel),
-                                chevron: true
-                            )
-                        }
-                        .buttonStyle(RowButtonStyle())
+        let filtered = subscriptions.filter {
+            store.selectedProviderId == nil || $0.providerId == store.selectedProviderId
+        }
+        return TimelineView(.everyMinute) { timeline in
+            let nowMs = Int64(timeline.date.timeIntervalSince1970 * 1000)
+            let ranked = OverviewQuotaRanking.rank(filtered, nowMs: nowMs)
+            let visible = showAllOverviewQuotas
+                ? ranked
+                : Array(ranked.prefix(Self.defaultVisibleQuotaCount))
+            let hiddenCount = max(0, ranked.count - Self.defaultVisibleQuotaCount)
+
+            PageSection(L10n.tr("overview.quotas.title", default: "订阅余量")) {
+                Button { store.selectedTab = .quotas } label: {
+                    let allTitle = ranked.count > Self.defaultVisibleQuotaCount
+                        ? L10n.trFormat("overview.quotas.all_count", default: "全部 %lld 项", Int64(ranked.count))
+                        : L10n.tr("overview.quotas.all", default: "全部")
+                    TextLinkLabel(title: allTitle)
+                }
+                .buttonStyle(.plain)
+            } content: {
+                if visible.isEmpty {
+                    CardList {
+                        ValueRow(title: L10n.tr("overview.quotas.waiting", default: "还没有订阅余量"))
                     }
+                } else if sizeClass == .regular && textSize < .xxLarge && visible.count > 1 {
+                    VStack(spacing: 0) {
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(), spacing: 18, alignment: .top),
+                                GridItem(.flexible(), spacing: 18, alignment: .top)
+                            ],
+                            spacing: 6
+                        ) {
+                            ForEach(visible) { item in
+                                Button { quotaDetail = item } label: {
+                                    OverviewQuotaRow(item: item, now: timeline.date)
+                                }
+                                .buttonStyle(RowButtonStyle())
+                            }
+                        }
+                        if hiddenCount > 0 {
+                            HairlineDivider()
+                                .padding(.top, 4)
+                            overviewQuotaExpandButton(hiddenCount: hiddenCount)
+                        }
+                    }
+                    .modifier(SurfaceCardModifier(padding: EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18)))
+                    .accessibilityIdentifier("overview.quotasCard")
+                } else {
+                    CardList {
+                        ForEach(visible) { item in
+                            Button { quotaDetail = item } label: {
+                                OverviewQuotaRow(item: item, now: timeline.date)
+                            }
+                            .buttonStyle(RowButtonStyle())
+                        }
+                        if hiddenCount > 0 {
+                            overviewQuotaExpandButton(hiddenCount: hiddenCount)
+                        }
+                    }
+                    .accessibilityIdentifier("overview.quotasCard")
                 }
             }
         }
+    }
+
+    private func overviewQuotaExpandButton(hiddenCount: Int) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.24)) {
+                showAllOverviewQuotas.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(showAllOverviewQuotas
+                     ? L10n.tr("overview.quotas.collapse", default: "收起")
+                     : L10n.trFormat("overview.quotas.expand_more", default: "展开其余 %lld 项", Int64(hiddenCount)))
+                Image(systemName: showAllOverviewQuotas ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.tint)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityIdentifier("overview.quotas.expandToggle")
     }
 
     // MARK: - Where it went
@@ -212,4 +272,157 @@ extension AppStore {
 
 extension TimeBucketPointDTO {
     var totalTokens: Int64 { inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens }
+}
+
+/// Orders overview subscription windows by recent actual movement instead of raw depletion,
+/// preventing an exhausted idle subscription from remaining pinned at the top indefinitely.
+enum OverviewQuotaRanking {
+    static let recentExhaustionWindowMs: Int64 = 2 * 3_600_000
+
+    static func rank(_ items: [RemoteSubscriptionSnapshotDTO], nowMs: Int64) -> [RemoteSubscriptionSnapshotDTO] {
+        items.sorted { lhs, rhs in
+            let lt = tier(lhs, nowMs: nowMs)
+            let rt = tier(rhs, nowMs: nowMs)
+            if lt != rt { return lt < rt }
+
+            let lc = lhs.changedAtMs ?? 0
+            let rc = rhs.changedAtMs ?? 0
+            if lc != rc { return lc > rc }
+
+            if lt == 1 {
+                if lhs.usedPercent != rhs.usedPercent { return lhs.usedPercent > rhs.usedPercent }
+                let lf = lhs.observedAtMs ?? lhs.updatedAtMs
+                let rf = rhs.observedAtMs ?? rhs.updatedAtMs
+                if lf != rf { return lf > rf }
+            } else {
+                let lf = lhs.observedAtMs ?? lhs.updatedAtMs
+                let rf = rhs.observedAtMs ?? rhs.updatedAtMs
+                if lf != rf { return lf > rf }
+
+                let le = lhs.usedPercent >= 99.95
+                let re = rhs.usedPercent >= 99.95
+                if le != re { return !le }
+
+                if lhs.usedPercent != rhs.usedPercent { return lhs.usedPercent > rhs.usedPercent }
+            }
+            if lhs.planName != rhs.planName { return lhs.planName < rhs.planName }
+            return lhs.windowId < rhs.windowId
+        }
+    }
+
+    private static func windowHours(_ windowId: String) -> Int64 {
+        let id = windowId.lowercased()
+        let tokens = id.split { !$0.isLetter && !$0.isNumber }
+        for token in tokens {
+            if token.hasSuffix("h"), let n = Int64(token.dropLast()), (1...10_000).contains(n) {
+                return n
+            }
+            if token.hasSuffix("d"), let n = Int64(token.dropLast()), (1...10_000).contains(n) {
+                return n * 24
+            }
+        }
+        if id.contains("month") { return 720 }
+        if id.contains("week") { return 168 }
+        if id.contains("daily") { return 24 }
+        return 5
+    }
+
+    static func isExpired(_ item: RemoteSubscriptionSnapshotDTO, nowMs: Int64) -> Bool {
+        if let resetsAt = item.resetsAtMs, resetsAt > 0 {
+            return resetsAt <= nowMs
+        }
+        guard let observed = item.observedAtMs, observed > 0 else { return false }
+        let expiresAt = observed + windowHours(item.windowId) * 3_600_000
+        return expiresAt <= nowMs
+    }
+
+    private static func tier(_ item: RemoteSubscriptionSnapshotDTO, nowMs: Int64) -> Int {
+        if isExpired(item, nowMs: nowMs) {
+            return 5
+        }
+        let exhausted = item.usedPercent >= 99.95
+        if let changed = item.changedAtMs, changed > 0 {
+            let staleExhausted = exhausted && (nowMs - changed) > recentExhaustionWindowMs
+            return staleExhausted ? 2 : 0
+        }
+        if item.usedPercent > 0 && !exhausted {
+            return 1
+        }
+        return exhausted ? 4 : 3
+    }
+}
+
+private struct OverviewQuotaRow: View {
+    @Environment(\.vaneAccentText) private var accentText
+    @Environment(\.dynamicTypeSize) private var textSize
+    let item: RemoteSubscriptionSnapshotDTO
+    let now: Date
+
+    private var windowTitle: String {
+        TokenVaneFormatters.windowTitle(item.windowLabel)
+    }
+
+    var body: some View {
+        let headerLayout = textSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        let titleLayout = textSize >= .xLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(TokenVaneFormatters.providerColor(item.providerId))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                headerLayout {
+                    titleLayout {
+                        Text(item.planName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(windowTitle)
+                            .font(.caption)
+                            .foregroundStyle(SemanticColors.textSecondary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: item.usedPercent, decimals: 1))
+                        .font(.subheadline.weight(.semibold))
+                        .rollingMetrics(item.usedPercent)
+                        .foregroundStyle(TokenVaneFormatters.quotaTextColor(usedPercent: item.usedPercent, normal: accentText))
+                        .layoutPriority(1)
+                }
+                RowChevron()
+            }
+            LinearProgressStrip(
+                progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: item.usedPercent),
+                tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: item.usedPercent)
+            )
+            .accessibilityHidden(true)
+            HStack(spacing: 5) {
+                ResetText(resetsAtMs: item.resetsAtMs)
+                if let changedAt = item.changedAtMs, changedAt > 0 {
+                    Text(verbatim: "·")
+                    Text(L10n.trFormat(
+                        "overview.quotas.changed_relative",
+                        default: "%@变动",
+                        TokenVaneFormatters.formatRelativeSync(atMs: changedAt, now: now)
+                    ))
+                }
+                if item.isEstimated {
+                    Text(verbatim: "·")
+                    Text(L10n.tr("quota.estimated", default: "估算"))
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(SemanticColors.textSecondary)
+            .lineLimit(1)
+        }
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
 }

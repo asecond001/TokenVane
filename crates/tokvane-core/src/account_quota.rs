@@ -21,8 +21,9 @@ use crate::domain::{
 };
 use crate::error::CoreResult;
 use crate::storage::repository::{
-    load_observed_rate_limits, load_preferences, load_remote_subscription_snapshots,
-    load_subscription_plans, query_local_device, DAY_MS, HOUR_MS,
+    load_observed_rate_limit_change_times, load_observed_rate_limits, load_preferences,
+    load_remote_subscription_snapshots, load_subscription_plans, query_local_device, DAY_MS,
+    HOUR_MS,
 };
 use crate::subscription::{evaluate_subscription_plan, quota_alert_level, SubscriptionPlanStatus};
 
@@ -192,7 +193,7 @@ fn expires_at(row: &RemoteSubscriptionSnapshot) -> Option<i64> {
     })
 }
 
-fn is_expired(row: &RemoteSubscriptionSnapshot, now_ms: i64) -> bool {
+pub(crate) fn is_expired(row: &RemoteSubscriptionSnapshot, now_ms: i64) -> bool {
     expires_at(row).is_some_and(|ts| ts <= now_ms)
 }
 
@@ -370,6 +371,22 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
                 .map(|(_, r)| r.updated_at_ms)
                 .max()
                 .unwrap_or(best.updated_at_ms);
+            let best_expired = is_expired(best, now_ms);
+            snapshot.changed_at_ms = best.changed_at_ms.or_else(|| {
+                readings
+                    .iter()
+                    .filter(|(_, r)| {
+                        is_expired(r, now_ms) == best_expired
+                            && (r.used_percent - best.used_percent).abs() < 0.05
+                            && match (r.resets_at_ms, best.resets_at_ms) {
+                                (Some(a), Some(b)) => (a - b).abs() <= 60_000,
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    })
+                    .filter_map(|(_, r)| r.changed_at_ms)
+                    .max()
+            });
             Some(MergedSubscriptionSnapshot {
                 snapshot,
                 reported_by_device_id: reporter.device_id.clone(),
@@ -442,6 +459,7 @@ fn local_nodes(conn: &Connection, statuses: &[SubscriptionPlanStatus]) -> CoreRe
     let device = query_local_device(conn)?;
     let device_display_name = load_preferences(conn)?.device_display_name;
     let observed = load_observed_rate_limits(conn)?;
+    let change_times = load_observed_rate_limit_change_times(conn)?;
     Ok(statuses
         .iter()
         .filter(|s| s.plan.is_user_configured)
@@ -456,21 +474,35 @@ fn local_nodes(conn: &Connection, statuses: &[SubscriptionPlanStatus]) -> CoreRe
             let rows = status
                 .windows
                 .iter()
-                .map(|w| RemoteSubscriptionSnapshot {
-                    device_id: device.device_id.clone(),
-                    device_display_name: device_display_name.clone(),
-                    plan_id: plan.plan_id.clone(),
-                    window_id: w.window_id.clone(),
-                    provider_id: plan.provider_id.clone(),
-                    plan_name: plan.plan_name.clone(),
-                    window_label: w.label.clone(),
-                    used_percent: w.used_percent,
-                    resets_at_ms: w.resets_at_ms,
-                    source: w.source.clone(),
-                    monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
-                    updated_at_ms: w.observed_at_ms.unwrap_or(0),
-                    account_key: w.account_key.clone(),
-                    observed_at_ms: w.observed_at_ms,
+                .map(|w| {
+                    let changed_at_ms = w
+                        .observed_window_name
+                        .as_deref()
+                        .and_then(|window_name| {
+                            change_times
+                                .get(&(
+                                    plan.provider_id.to_ascii_lowercase(),
+                                    window_name.to_ascii_lowercase(),
+                                ))
+                                .copied()
+                        });
+                    RemoteSubscriptionSnapshot {
+                        device_id: device.device_id.clone(),
+                        device_display_name: device_display_name.clone(),
+                        plan_id: plan.plan_id.clone(),
+                        window_id: w.window_id.clone(),
+                        provider_id: plan.provider_id.clone(),
+                        plan_name: plan.plan_name.clone(),
+                        window_label: w.label.clone(),
+                        used_percent: w.used_percent,
+                        resets_at_ms: w.resets_at_ms,
+                        source: w.source.clone(),
+                        monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
+                        updated_at_ms: w.observed_at_ms.unwrap_or(0),
+                        account_key: w.account_key.clone(),
+                        observed_at_ms: w.observed_at_ms,
+                        changed_at_ms,
+                    }
                 })
                 .collect();
             QuotaNode {
@@ -691,6 +723,7 @@ fn apply_reading(
                 alert_level: String::new(),
                 observed_at_ms: None,
                 account_key: None,
+                observed_window_name: None,
             });
             windows.len() - 1
         }
@@ -749,6 +782,7 @@ mod tests {
             monthly_fee_micro_usd: 100_000_000,
             account_key: None,
             observed_at_ms: None,
+            changed_at_ms: None,
         }
     }
 

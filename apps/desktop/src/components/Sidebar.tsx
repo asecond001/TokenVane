@@ -63,7 +63,7 @@ export function Sidebar({ traySummary }: SidebarProps) {
   return (
     <aside
       data-slide-group
-      className="relative z-10 flex flex-col justify-between shrink-0 h-full"
+      className="workspace-chrome relative z-10 flex flex-col justify-between shrink-0 h-full"
       style={{ width: '212px' }}
     >
       <div className="px-3 pt-3 pb-2.5 space-y-6 overflow-y-auto">

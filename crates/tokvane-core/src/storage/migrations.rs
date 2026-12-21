@@ -9,7 +9,7 @@ use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 23;
+pub const CURRENT_SCHEMA_VERSION: i64 = 24;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -274,6 +274,9 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     }
     if current_version < 23 {
         migrate_v22_to_v23(conn, now_ms)?;
+    }
+    if current_version < 24 {
+        migrate_v23_to_v24(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1518,6 +1521,20 @@ fn migrate_v22_to_v23(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
         params![23i64, now_ms],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Tracks when a quota window's used percentage or reset cycle last actually changed, so overviews
+/// can surface recently active models instead of pinning exhausted idle subscriptions forever.
+fn migrate_v23_to_v24(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    add_column_if_missing(&tx, "observed_rate_limits", "changed_at_ms", "INTEGER")?;
+    add_column_if_missing(&tx, "remote_subscription_snapshots", "changed_at_ms", "INTEGER")?;
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![24i64, now_ms],
     )?;
     tx.commit()?;
     Ok(())

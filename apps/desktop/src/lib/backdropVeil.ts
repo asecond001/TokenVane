@@ -1,3 +1,4 @@
+import { cropLayout, type CropState, type Size } from './backgroundCrop';
 import type { ResolvedTheme } from '../stores/workspaceStore';
 
 const SAMPLE_WIDTH = 24;
@@ -17,6 +18,15 @@ const TARGETS: Record<ResolvedTheme, { canvas: number; limit: number }> = {
   light: { canvas: 245, limit: 204 },
 };
 
+function readCanvasBrightness(ctx: CanvasRenderingContext2D): number[] {
+  const { data } = ctx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+  const out: number[] = [];
+  for (let i = 0; i < data.length; i += 4) {
+    out.push(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
+  }
+  return out;
+}
+
 /** Brightness (0..255) of the picture on a coarse grid, row by row; empty when it cannot be read. */
 export function measureBrightness(image: HTMLImageElement): number[] {
   const canvas = document.createElement('canvas');
@@ -26,12 +36,34 @@ export function measureBrightness(image: HTMLImageElement): number[] {
   if (!ctx) return [];
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(image, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
-  const { data } = ctx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
-  const out: number[] = [];
-  for (let i = 0; i < data.length; i += 4) {
-    out.push(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
+  return readCanvasBrightness(ctx);
+}
+
+/** Brightness (0..255) of the currently framed crop region so preview dimming matches exported image. */
+export function measureCroppedBrightness(
+  image: HTMLImageElement,
+  crop: CropState,
+  frame: Size
+): number[] {
+  const natural = { width: image.naturalWidth, height: image.naturalHeight };
+  if (natural.width <= 0 || natural.height <= 0 || frame.width <= 0 || frame.height <= 0) {
+    return [];
   }
-  return out;
+  const canvas = document.createElement('canvas');
+  canvas.width = SAMPLE_WIDTH;
+  canvas.height = SAMPLE_HEIGHT;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+  const sampleSize = { width: SAMPLE_WIDTH, height: SAMPLE_HEIGHT };
+  const layout = cropLayout(crop, natural, sampleSize);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(SAMPLE_WIDTH / 2 + layout.offsetX, SAMPLE_HEIGHT / 2 + layout.offsetY);
+  ctx.scale(crop.flipped ? -1 : 1, 1);
+  ctx.rotate((crop.rotation * Math.PI) / 180);
+  const width = natural.width * layout.scale;
+  const height = natural.height * layout.scale;
+  ctx.drawImage(image, -width / 2, -height / 2, width, height);
+  return readCanvasBrightness(ctx);
 }
 
 /** The thinnest veil of canvas color that keeps text readable over this picture. */

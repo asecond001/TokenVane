@@ -209,6 +209,9 @@ function subscriptionRow(snap) {
             : 0,
         account_key: snap.account_key ?? null,
         observed_at_ms: snap.observed_at_ms ?? null,
+        changed_at_ms: typeof snap.changed_at_ms === 'number' && Number.isFinite(snap.changed_at_ms)
+            ? Math.round(snap.changed_at_ms)
+            : null,
     };
 }
 function paygRow(payg) {
@@ -303,6 +306,7 @@ export class SyncHubCore {
         monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0,
         account_key TEXT,
         observed_at_ms INTEGER,
+        changed_at_ms INTEGER,
         server_seq_ms INTEGER NOT NULL,
         PRIMARY KEY (device_id, plan_id, window_id)
       );
@@ -350,6 +354,7 @@ export class SyncHubCore {
         for (const [name, type] of [
             ['account_key', 'TEXT'],
             ['observed_at_ms', 'INTEGER'],
+            ['changed_at_ms', 'INTEGER'],
         ]) {
             if (!subCols.some((c) => c.name.toLowerCase() === name)) {
                 this.sql.exec(`ALTER TABLE device_subscriptions ADD COLUMN ${name} ${type}`);
@@ -634,7 +639,7 @@ export class SyncHubCore {
              ORDER BY bucket_start_ms ASC`, dev.device_id, safeSince);
             const subRows = this.sql.exec(`SELECT plan_id, provider_id, plan_name, window_id, window_label,
                 used_percent, resets_at_ms, source, monthly_fee_micro_usd,
-                account_key, observed_at_ms
+                account_key, observed_at_ms, changed_at_ms
          FROM device_subscriptions
          WHERE device_id = ?1
          ORDER BY provider_id ASC, window_id ASC`, dev.device_id);
@@ -697,6 +702,7 @@ export class SyncHubCore {
                         monthly_fee_micro_usd: Number(s.monthly_fee_micro_usd ?? 0),
                         ...(s.account_key === null ? {} : { account_key: s.account_key }),
                         ...(s.observed_at_ms === null ? {} : { observed_at_ms: Number(s.observed_at_ms) }),
+                        ...(s.changed_at_ms === null ? {} : { changed_at_ms: Number(s.changed_at_ms) }),
                     })),
                     payg_snapshots: paygRows.map((p) => ({
                         account_id: p.account_id,

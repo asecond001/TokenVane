@@ -22,7 +22,7 @@ public struct RootSplitOrTabView: View {
         }
         .tracking(VaneTypography.Tracking.body)
         .environment(\.workspaceOpacity, reduceTransparency || contrast == .increased || !store.appearance.translucent
-                     ? 1 : store.appearance.wallpaper == nil ? 0.85 : 0.76)
+                     ? 1 : store.appearance.hasCustomBackground ? store.appearance.cardOpacity : 0.85)
         .task { await store.appearance.load() }
         .tint(ThemeColorCodec.controlTint(forHex: store.themeAccentHex))
         .environment(\.vaneAccentColor, store.themeAccentColor)

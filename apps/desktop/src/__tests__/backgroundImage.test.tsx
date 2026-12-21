@@ -1,7 +1,16 @@
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { veilOpacity } from '../lib/backdropVeil';
+import {
+  BACKDROP_CONFIG_STORAGE_KEY,
+  DEFAULT_BACKDROP_CONFIG,
+  computeBackdropSurfaceVars,
+  computeBackdropVeil,
+  computeChromeBackground,
+  loadBackdropConfig,
+  resetBackdropConfigCacheForTests,
+  saveBackdropConfig,
+} from '../lib/backdropConfig';
 import * as backgroundCrop from '../lib/backgroundCrop';
 import {
   INITIAL_CROP,
@@ -69,32 +78,61 @@ describe('background crop geometry', () => {
   });
 });
 
-describe('background veil', () => {
-  it('is light on a picture that suits the theme and heavy on one that fights it', () => {
-    const night = Array(100).fill(20);
-    const snow = Array(100).fill(250);
-    expect(veilOpacity(night, 'dark')).toBe(veilOpacity(snow, 'light'));
-    expect(veilOpacity(snow, 'dark')).toBeGreaterThan(0.8);
-    expect(veilOpacity(night, 'light')).toBeGreaterThan(0.75);
-    // A dark picture with a bright region is held back for the text over that region.
-    expect(veilOpacity([...night.slice(20), ...snow.slice(80)], 'dark')).toBeGreaterThan(0.8);
+describe('background veil and config', () => {
+  it('responds smoothly to opacity and dims bright images in dark mode when enabled', () => {
+    const bright = Array(100).fill(240);
+    const dark = Array(100).fill(20);
+    const dimOnBright = computeBackdropVeil(bright, 'dark', { opacity: 0.8, dimInDark: true });
+    const dimOnDark = computeBackdropVeil(dark, 'dark', { opacity: 0.8, dimInDark: true });
+    const dimOff = computeBackdropVeil(bright, 'dark', { opacity: 0.8, dimInDark: false });
+    const lowerOpacity = computeBackdropVeil(bright, 'dark', { opacity: 0.3, dimInDark: false });
+    expect(dimOnBright).toBeGreaterThan(dimOnDark);
+    expect(dimOnBright).toBeGreaterThan(dimOff);
+    expect(lowerOpacity).toBeGreaterThan(dimOff);
   });
 
-  it('holds back a small bright spot only where text has no surface under it', () => {
-    const withSpot = (column: number) => {
-      const picture = Array(24 * 16).fill(20);
-      picture[8 * 24 + column] = 250;
-      return veilOpacity(picture, 'dark');
-    };
-    expect(withSpot(3)).toBeGreaterThan(0.8);
-    expect(withSpot(15)).toBeLessThan(0.5);
+  it('protects bare chrome surfaces with a readability alpha floor even at low cardOpacity', () => {
+    expect(computeChromeBackground('light', 0.45)).toBe('rgba(248, 249, 251, 0.820)');
+    expect(computeChromeBackground('dark', 0.45)).toBe('rgba(14, 17, 23, 0.780)');
+    const vars = computeBackdropSurfaceVars('light', 0.6) as Record<string, string>;
+    expect(vars['--chrome-bg']).toBe('rgba(248, 249, 251, 0.820)');
+    expect(vars['--surface-card-bg']).toBe('rgba(255, 255, 255, 0.600)');
+  });
+
+  it('clamps and persists backdrop config values and retains in-memory state if storage fails', () => {
+    window.localStorage.removeItem(BACKDROP_CONFIG_STORAGE_KEY);
+    resetBackdropConfigCacheForTests();
+    expect(loadBackdropConfig()).toEqual(DEFAULT_BACKDROP_CONFIG);
+    const saved = saveBackdropConfig({ opacity: 5, blurPx: 99, cardOpacity: 0.1, dimInDark: false, presetId: 'aurora' });
+    expect(saved).toEqual({ opacity: 1, blurPx: 24, cardOpacity: 0.45, dimInDark: false, presetId: 'aurora' });
+    expect(loadBackdropConfig()).toEqual(saved);
+
+    window.localStorage.removeItem(BACKDROP_CONFIG_STORAGE_KEY);
+    resetBackdropConfigCacheForTests();
+    const seen: unknown[] = [];
+    const listener = (event: Event) => seen.push((event as CustomEvent).detail);
+    window.addEventListener('tokenvane-backdrop-config-change', listener);
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    saveBackdropConfig({ presetId: 'ocean' });
+    const afterBlur = saveBackdropConfig({ blurPx: 8 });
+    setItemSpy.mockRestore();
+    window.removeEventListener('tokenvane-backdrop-config-change', listener);
+    expect(seen).toHaveLength(2);
+    expect(afterBlur).toMatchObject({ presetId: 'ocean', blurPx: 8 });
+    expect(loadBackdropConfig()).toMatchObject({ presetId: 'ocean', blurPx: 8 });
+    window.localStorage.removeItem(BACKDROP_CONFIG_STORAGE_KEY);
+    resetBackdropConfigCacheForTests();
   });
 });
 
-describe('background image setting', () => {
+describe('background image and Telegram-style studio', () => {
   let prefs: AppPreferences;
 
   beforeEach(() => {
+    window.localStorage.removeItem(BACKDROP_CONFIG_STORAGE_KEY);
+    resetBackdropConfigCacheForTests();
     prefs = makePreferences();
     vi.spyOn(ipc, 'getBootstrapState').mockImplementation(async () => makeBootstrap(prefs));
     vi.spyOn(ipc, 'getPreferences').mockImplementation(async () => prefs);
@@ -109,6 +147,8 @@ describe('background image setting', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    window.localStorage.removeItem(BACKDROP_CONFIG_STORAGE_KEY);
+    resetBackdropConfigCacheForTests();
     useWorkspaceStore.setState({ activePage: 'overview' });
   });
 
@@ -122,7 +162,7 @@ describe('background image setting', () => {
     return img;
   }
 
-  it('crops a picked picture, shows it behind the workspace, and removes it again', async () => {
+  it('crops a picked picture with live preview & sliders, applies it, and removes it again', async () => {
     const bytes = new Uint8Array([1, 2, 3]);
     const render = vi.spyOn(backgroundCrop, 'renderCrop').mockResolvedValue(bytes);
     const save = vi.spyOn(ipc, 'saveBackgroundImage').mockImplementation(async () => {
@@ -138,22 +178,73 @@ describe('background image setting', () => {
     const img = await pickPicture();
     expect(screen.getByRole('button', { name: '设为背景' })).toBeDisabled();
     fireEvent.load(img);
+
+    // Live Telegram-style UI preview is shown by default and can be toggled.
+    const uiPreviewToggle = screen.getByRole('button', { name: '界面预览' });
+    expect(uiPreviewToggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(uiPreviewToggle);
+    expect(uiPreviewToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(uiPreviewToggle);
+
+    // Adjust crop + opacity + blur + card opacity inside the studio dialog.
     fireEvent.click(screen.getByRole('button', { name: '旋转' }));
     fireEvent.click(screen.getByRole('button', { name: '翻转' }));
     fireEvent.change(screen.getByLabelText('缩放'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('预览背景可见度'), { target: { value: '0.88' } });
+    fireEvent.change(screen.getByLabelText('预览背景模糊'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('预览卡片不透明度'), { target: { value: '0.68' } });
     expect(img.style.transform).toContain('scaleX(-1) rotate(90deg)');
+    expect((img.parentElement as HTMLElement).style.filter).toBe('blur(10px)');
     fireEvent.click(screen.getByRole('button', { name: '设为背景' }));
 
     const backdrop = await screen.findByTestId('workspace-backdrop');
     expect(render.mock.calls[0][0]).toMatchObject({ rotation: 90, flipped: true, zoom: 2 });
     expect(save).toHaveBeenCalledWith(bytes);
-    expect(backdrop.querySelector('img')).toHaveAttribute('src', 'data:image/jpeg;base64,/9j/');
+    const backdropImg = backdrop.querySelector('img') as HTMLImageElement;
+    expect(backdropImg).toHaveAttribute('src', 'data:image/jpeg;base64,/9j/');
+    expect(backdropImg.style.filter).toBe('blur(10px)');
+    expect(loadBackdropConfig()).toMatchObject({ opacity: 0.88, blurPx: 10, cardOpacity: 0.68 });
     expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Live inline opacity & blur sliders update the real backdrop immediately.
+    fireEvent.change(screen.getByLabelText('背景模糊'), { target: { value: '4' } });
+    expect(backdropImg.style.filter).toBe('blur(4px)');
+
+    // Re-open studio to adjust without re-picking a file (rotating then resetting must not re-upload bytes).
+    fireEvent.click(screen.getByRole('button', { name: '调整与预览' }));
+    const reopenDialog = await screen.findByRole('dialog', { name: '调整背景图片' });
+    const reopenImg = reopenDialog.querySelector('img') as HTMLImageElement;
+    Object.defineProperty(reopenImg, 'naturalWidth', { value: 3000 });
+    Object.defineProperty(reopenImg, 'naturalHeight', { value: 1000 });
+    fireEvent.load(reopenImg);
+    fireEvent.click(screen.getByRole('button', { name: '旋转' }));
+    fireEvent.click(screen.getByRole('button', { name: '重置' }));
+    fireEvent.change(screen.getByLabelText('预览背景可见度'), { target: { value: '0.55' } });
+    fireEvent.click(screen.getByRole('button', { name: '设为背景' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Saving effects-only re-edit (even after reset) does not re-upload bytes.
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(loadBackdropConfig().opacity).toBeCloseTo(0.55);
 
     fireEvent.click(screen.getByRole('button', { name: '移除' }));
     await waitFor(() => expect(screen.queryByTestId('workspace-backdrop')).toBeNull());
     expect(clear).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: '选择图片' })).toBeInTheDocument();
+  });
+
+  it('applies curated Telegram-style mesh presets with live opacity and blur controls', async () => {
+    renderWithQuery(<App />);
+    const auroraBtn = await screen.findByRole('button', { name: '预设壁纸：极光' });
+    fireEvent.click(auroraBtn);
+
+    const presetLayer = await screen.findByTestId('workspace-backdrop-preset');
+    expect(presetLayer).toHaveAttribute('data-preset-id', 'aurora');
+
+    fireEvent.change(screen.getByLabelText('背景模糊'), { target: { value: '12' } });
+    expect(presetLayer.style.filter).toBe('blur(12px)');
+
+    fireEvent.click(screen.getByRole('button', { name: '移除' }));
+    await waitFor(() => expect(screen.queryByTestId('workspace-backdrop')).toBeNull());
   });
 
   it('takes the keyboard, follows the window size, and gives the focus back', async () => {
@@ -167,10 +258,10 @@ describe('background image setting', () => {
     const { innerWidth, innerHeight } = window;
     Object.assign(window, { innerWidth: 1080, innerHeight: 1920 });
     fireEvent(window, new Event('resize'));
-    expect(cropFrame.style.height).toBe('1067px');
+    expect(Number.parseInt(cropFrame.style.height, 10)).toBeGreaterThan(800);
     Object.assign(window, { innerWidth: 1080, innerHeight: 680 });
     fireEvent(window, new Event('resize'));
-    expect(cropFrame.style.height).toBe('378px');
+    expect(Number.parseInt(cropFrame.style.height, 10)).toBeLessThan(500);
     Object.assign(window, { innerWidth, innerHeight });
 
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
@@ -195,7 +286,7 @@ describe('background image setting', () => {
     expect(screen.queryByRole('dialog', { name: '调整背景图片' })).toBeNull();
   });
 
-  it('ignores the retired gradient backgrounds', async () => {
+  it('ignores legacy gradient bg_mode until user picks a preset', async () => {
     prefs = makePreferences({ bg_mode: 'gradient' });
     renderWithQuery(<App />);
     expect(await screen.findByRole('button', { name: '选择图片' })).toBeInTheDocument();

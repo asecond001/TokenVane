@@ -8,6 +8,10 @@ import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { WorkspaceBackdrop, useBackgroundImage } from './components/WorkspaceBackdrop';
 import {
+  computeBackdropSurfaceVars,
+  useBackdropConfig,
+} from './lib/backdropConfig';
+import {
   ipc,
   isTauriRuntime,
   onFloatingVisibilityChanged,
@@ -525,6 +529,12 @@ export function App() {
 
   const activePreferences = preferences ?? bootstrap?.preferences ?? null;
   const backgroundImage = useBackgroundImage(isAuxView ? null : activePreferences);
+  const [backdropConfig] = useBackdropConfig();
+  const activePresetId = !backgroundImage ? backdropConfig.presetId : null;
+  const hasBackdrop = Boolean(backgroundImage || activePresetId);
+  const backdropSurfaceVars = hasBackdrop
+    ? computeBackdropSurfaceVars(resolvedTheme, backdropConfig.cardOpacity)
+    : undefined;
 
   if (isTrayView) {
     return (
@@ -569,15 +579,20 @@ export function App() {
 
   return (
     <div
-      data-backdrop={backgroundImage ? 'image' : undefined}
+      data-backdrop={hasBackdrop ? 'image' : undefined}
       className="relative h-screen w-screen flex flex-col overflow-hidden"
       style={{
         backgroundColor: 'var(--canvas-tint)',
         color: 'var(--text-primary)',
+        ...backdropSurfaceVars,
       }}
     >
-      {backgroundImage ? (
-        <WorkspaceBackdrop src={backgroundImage} />
+      {hasBackdrop ? (
+        <WorkspaceBackdrop
+          src={backgroundImage}
+          presetId={activePresetId}
+          config={backdropConfig}
+        />
       ) : (
         backgroundImage === null && <AmbientGlow page={activePage} />
       )}

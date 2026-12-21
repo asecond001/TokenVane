@@ -1558,6 +1558,7 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             monthly_fee_micro_usd: 100_000_000,
             account_key: None,
             observed_at_ms: None,
+            changed_at_ms: None,
         }],
         payg_snapshots: vec![SyncPaygSnapshot {
             account_id: "auto_deepseek_harness".to_string(),
@@ -1848,6 +1849,7 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
                 monthly_fee_micro_usd: 100_000_000,
                 account_key: None,
                 observed_at_ms: None,
+                changed_at_ms: None,
             },
             SyncSubscriptionSnapshot {
                 plan_id: "claude_max_5x".to_string(),
@@ -1861,6 +1863,7 @@ fn models_report_allocates_remote_synced_subscription_fees_on_mobile() {
                 monthly_fee_micro_usd: 100_000_000,
                 account_key: None,
                 observed_at_ms: None,
+                changed_at_ms: None,
             },
         ],
         deleted_hourly_buckets: Vec::new(),

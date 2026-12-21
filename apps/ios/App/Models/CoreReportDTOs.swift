@@ -261,6 +261,10 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
     public let memberIds: [String]
     /// One-way account fingerprint, if the provider names the account.
     public let accountKey: String?
+    /// When the provider was last asked for this reading.
+    public let observedAtMs: Int64?
+    /// When this window's usage or reset cycle last actually changed.
+    public let changedAtMs: Int64?
 
     public var id: String { "\(deviceId)::\(planId)::\(windowId)" }
 
@@ -284,6 +288,8 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         case updatedAtMs = "updated_at_ms"
         case memberIds = "member_ids"
         case accountKey = "account_key"
+        case observedAtMs = "observed_at_ms"
+        case changedAtMs = "changed_at_ms"
     }
 
     public init(
@@ -300,7 +306,9 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         monthlyFeeMicroUsd: Int64 = 0,
         updatedAtMs: Int64,
         memberIds: [String] = [],
-        accountKey: String? = nil
+        accountKey: String? = nil,
+        observedAtMs: Int64? = nil,
+        changedAtMs: Int64? = nil
     ) {
         self.deviceId = deviceId
         self.deviceDisplayName = deviceDisplayName
@@ -316,6 +324,8 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         self.updatedAtMs = updatedAtMs
         self.memberIds = memberIds
         self.accountKey = accountKey
+        self.observedAtMs = observedAtMs
+        self.changedAtMs = changedAtMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -334,6 +344,8 @@ public struct RemoteSubscriptionSnapshotDTO: Codable, Equatable, Identifiable, S
         self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
         self.memberIds = try container.decodeIfPresent([String].self, forKey: .memberIds) ?? []
         self.accountKey = try container.decodeIfPresent(String.self, forKey: .accountKey)
+        self.observedAtMs = try container.decodeIfPresent(Int64.self, forKey: .observedAtMs)
+        self.changedAtMs = try container.decodeIfPresent(Int64.self, forKey: .changedAtMs)
     }
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
 import { BackgroundImageDialog } from '../components/BackgroundImageDialog';
+import { WorkspaceMiniPreview, useBackgroundImage } from '../components/WorkspaceBackdrop';
 import { PageHeader } from '../components/PageLayout';
 import { SettingsNav, SettingsSection } from '../components/SettingsLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,9 +18,23 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Wand2,
 } from 'lucide-react';
+import {
+  BACKDROP_PRESETS,
+  MAX_BACKDROP_BLUR_PX,
+  MAX_BACKDROP_OPACITY,
+  MAX_CARD_OPACITY,
+  MIN_BACKDROP_OPACITY,
+  MIN_CARD_OPACITY,
+  hasCustomBackdropEffects,
+  resetBackdropEffects,
+  useBackdropConfig,
+  type BackdropConfig,
+  type BackdropPresetId,
+} from '../lib/backdropConfig';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { ProvisionProgress } from '../components/ProvisionProgress';
 import {
@@ -138,6 +153,7 @@ export function PreferencesPage({
   const windowMaterial = useWindowMaterialStore();
   const {
     theme,
+    resolvedTheme,
     themeAccentHex,
     setCurrency,
     setUsdToCnyRate,
@@ -145,6 +161,7 @@ export function PreferencesPage({
     setThemeAccentHex,
   } = useWorkspaceStore();
   const [floatingConfig, updateFloatingConfig] = useFloatingConfig();
+  const [backdropConfig, updateBackdropConfig] = useBackdropConfig();
 
   const { data: bootstrap } = useQuery({
     queryKey: ['bootstrap'],
@@ -195,8 +212,12 @@ export function PreferencesPage({
   const updater = useUpdaterStore();
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const [backgroundFile, setBackgroundFile] = useState<File | null>(null);
+  const [editingExistingBackground, setEditingExistingBackground] = useState(false);
   const [removingBackground, setRemovingBackground] = useState(false);
-  const closeBackgroundDialog = useCallback(() => setBackgroundFile(null), []);
+  const closeBackgroundDialog = useCallback(() => {
+    setBackgroundFile(null);
+    setEditingExistingBackground(false);
+  }, []);
 
   const lastSyncedSnapshotRef = useRef<SyncedFormSnapshot | null>(null);
   const savedDeviceNameRef = useRef('');
@@ -212,6 +233,9 @@ export function PreferencesPage({
   const activePrefs = prefs ?? bootstrap?.preferences ?? null;
   const hasBackgroundImage =
     activePrefs?.bg_mode === 'image' && Boolean(activePrefs.bg_image_path);
+  const backgroundImageUrl = useBackgroundImage(activePrefs);
+  const activePresetId = !hasBackgroundImage ? backdropConfig.presetId : null;
+  const hasAnyBackdrop = hasBackgroundImage || Boolean(activePresetId);
 
   useEffect(() => {
     const src = prefs ?? bootstrap?.preferences;
@@ -442,15 +466,40 @@ export function PreferencesPage({
     previewPreferences({ bg_mode: saved.bg_mode, bg_image_path: saved.bg_image_path });
   };
 
-  const saveBackground = async (bytes: Uint8Array) => {
-    showBackground(await ipc.saveBackgroundImage(bytes));
+  const saveBackground = async (bytes: Uint8Array | null, config: BackdropConfig) => {
+    if (bytes) {
+      showBackground(await ipc.saveBackgroundImage(bytes));
+    }
+    updateBackdropConfig({ ...config, presetId: null });
     setBackgroundFile(null);
+    setEditingExistingBackground(false);
+  };
+
+  const selectBackdropPreset = async (presetId: BackdropPresetId | null) => {
+    if (hasBackgroundImage) {
+      setRemovingBackground(true);
+      try {
+        showBackground(await ipc.clearBackgroundImage());
+      } catch (err: unknown) {
+        setNotice({
+          text: err instanceof Error ? err.message : '切换预设背景失败',
+          kind: 'error',
+        });
+        return;
+      } finally {
+        setRemovingBackground(false);
+      }
+    }
+    updateBackdropConfig({ presetId });
   };
 
   const removeBackground = async () => {
     setRemovingBackground(true);
     try {
-      showBackground(await ipc.clearBackgroundImage());
+      if (hasBackgroundImage) {
+        showBackground(await ipc.clearBackgroundImage());
+      }
+      updateBackdropConfig({ presetId: null });
     } catch (err: unknown) {
       setNotice({
         text: err instanceof Error ? err.message : '移除背景图片失败',
@@ -958,9 +1007,11 @@ export function PreferencesPage({
       </PageHeader>
 
       <ActionNotice text={notice?.text ?? null} kind={notice?.kind} onClose={clearNotice} />
-      {backgroundFile && (
+      {(backgroundFile || (editingExistingBackground && backgroundImageUrl)) && (
         <BackgroundImageDialog
           file={backgroundFile}
+          imageUrl={backgroundFile ? null : backgroundImageUrl}
+          initialConfig={backdropConfig}
           onClose={closeBackgroundDialog}
           onSave={saveBackground}
           onError={(text) => setNotice({ text, kind: 'error' })}
@@ -1033,49 +1084,238 @@ export function PreferencesPage({
           className="settings-row"
         >
           <div className="settings-label">
-            <div className="text-[13px] font-medium">背景图片</div>
+            <div className="text-[13px] font-medium">自定义背景</div>
+            <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              图片、预设壁纸与透明度预览
+            </div>
           </div>
-          <div className="settings-control flex flex-wrap items-center gap-2">
-            <input
-              ref={backgroundInputRef}
-              type="file"
-              accept="image/*"
-              aria-label="背景图片文件"
-              className="hidden"
-              onChange={(e) => {
-                setBackgroundFile(e.target.files?.[0] ?? null);
-                // Lets the same file be picked again.
-                e.target.value = '';
-              }}
+          <div className="settings-control space-y-3.5">
+            <WorkspaceMiniPreview
+              src={hasBackgroundImage ? backgroundImageUrl : null}
+              presetId={activePresetId}
+              config={backdropConfig}
+              theme={resolvedTheme}
+              onClick={
+                hasBackgroundImage && backgroundImageUrl
+                  ? () => setEditingExistingBackground(true)
+                  : undefined
+              }
             />
-            <button
-              type="button"
-              onClick={() => backgroundInputRef.current?.click()}
-              className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                border: '1px solid var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <ImagePlus className="w-3.5 h-3.5" />
-              <span>{hasBackgroundImage ? '更换图片' : '选择图片'}</span>
-            </button>
-            {hasBackgroundImage && (
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={backgroundInputRef}
+                type="file"
+                accept="image/*"
+                aria-label="背景图片文件"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] ?? null;
+                  setEditingExistingBackground(false);
+                  setBackgroundFile(picked);
+                  // Lets the same file be picked again.
+                  e.target.value = '';
+                }}
+              />
               <button
                 type="button"
-                disabled={removingBackground}
-                onClick={() => void removeBackground()}
-                className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
+                onClick={() => backgroundInputRef.current?.click()}
+                className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   border: '1px solid var(--border-subtle)',
-                  color: 'var(--text-secondary)',
+                  color: 'var(--text-primary)',
                 }}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>移除</span>
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>{hasBackgroundImage ? '更换图片' : '选择图片'}</span>
               </button>
+              {hasBackgroundImage && backgroundImageUrl && (
+                <button
+                  type="button"
+                  onClick={() => setEditingExistingBackground(true)}
+                  className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>调整与预览</span>
+                </button>
+              )}
+              {hasAnyBackdrop && (
+                <button
+                  type="button"
+                  disabled={removingBackground}
+                  onClick={() => void removeBackground()}
+                  className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>移除</span>
+                </button>
+              )}
+            </div>
+
+            {/* Telegram-style curated mesh wallpaper strip */}
+            <div className="space-y-1.5">
+              <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                预设壁纸
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={!hasAnyBackdrop}
+                  disabled={removingBackground}
+                  onClick={() => void selectBackdropPreset(null)}
+                  className="btn-interactive inline-flex flex-col items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <span
+                    className="w-11 h-8 rounded-lg flex items-center justify-center text-[10.5px]"
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      color: 'var(--text-muted)',
+                      border: !hasAnyBackdrop
+                        ? '2px solid var(--accent-primary)'
+                        : '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    默认
+                  </span>
+                </button>
+                {BACKDROP_PRESETS.map((preset) => {
+                  const selected = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-label={`预设壁纸：${preset.label}`}
+                      aria-pressed={selected}
+                      disabled={removingBackground}
+                      onClick={() => void selectBackdropPreset(preset.id)}
+                      className="btn-interactive inline-flex flex-col items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <span
+                        className="relative w-11 h-8 rounded-lg overflow-hidden flex items-center justify-center"
+                        style={{
+                          backgroundImage: preset.backgrounds[resolvedTheme],
+                          border: selected
+                            ? '2px solid var(--accent-primary)'
+                            : '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 stroke-[2.5] text-white drop-shadow" />
+                        )}
+                      </span>
+                      <span
+                        className="text-[10.5px]"
+                        style={{
+                          color: selected ? 'var(--accent-tonal-text)' : 'var(--text-muted)',
+                          fontWeight: selected ? 500 : 400,
+                        }}
+                      >
+                        {preset.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {hasAnyBackdrop && (
+              <div className="max-w-md space-y-2.5 pt-1 text-[12px]">
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span style={{ color: 'var(--text-secondary)' }}>背景可见度</span>
+                    <span className="font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      {Math.round(backdropConfig.opacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="背景可见度"
+                    min={MIN_BACKDROP_OPACITY}
+                    max={MAX_BACKDROP_OPACITY}
+                    step={0.01}
+                    value={backdropConfig.opacity}
+                    onChange={(e) => updateBackdropConfig({ opacity: Number(e.target.value) })}
+                    className="w-full cursor-pointer accent-[var(--accent-primary)]"
+                  />
+                </label>
+
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span style={{ color: 'var(--text-secondary)' }}>背景模糊</span>
+                    <span className="font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      {backdropConfig.blurPx === 0 ? '关闭' : `${backdropConfig.blurPx}px`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="背景模糊"
+                    min={0}
+                    max={MAX_BACKDROP_BLUR_PX}
+                    step={1}
+                    value={backdropConfig.blurPx}
+                    onChange={(e) => updateBackdropConfig({ blurPx: Number(e.target.value) })}
+                    className="w-full cursor-pointer accent-[var(--accent-primary)]"
+                  />
+                </label>
+
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span style={{ color: 'var(--text-secondary)' }}>卡片不透明度</span>
+                    <span className="font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      {Math.round(backdropConfig.cardOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="卡片不透明度"
+                    min={MIN_CARD_OPACITY}
+                    max={MAX_CARD_OPACITY}
+                    step={0.01}
+                    value={backdropConfig.cardOpacity}
+                    onChange={(e) => updateBackdropConfig({ cardOpacity: Number(e.target.value) })}
+                    className="w-full cursor-pointer accent-[var(--accent-primary)]"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label className="toggle-row">
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      aria-label="深色模式调暗"
+                      checked={backdropConfig.dimInDark}
+                      onChange={(e) => updateBackdropConfig({ dimInDark: e.target.checked })}
+                    />
+                    <span>深色模式自动调暗</span>
+                  </label>
+                  {hasCustomBackdropEffects(backdropConfig) && (
+                    <button
+                      type="button"
+                      onClick={() => updateBackdropConfig(resetBackdropEffects())}
+                      className="btn-interactive inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11.5px] cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-input)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>重置效果</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         </div>

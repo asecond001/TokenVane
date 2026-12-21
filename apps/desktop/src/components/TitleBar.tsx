@@ -212,7 +212,7 @@ export function TitleBar({
 
   return (
     <header
-      className="relative z-20 flex items-center justify-between pl-5 pr-2.5 shrink-0 select-none"
+      className="workspace-chrome relative z-20 flex items-center justify-between pl-5 pr-2.5 shrink-0 select-none"
       style={{
         height: '48px',
         // Leave room for the native traffic-light buttons overlaid on the title bar.

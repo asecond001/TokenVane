@@ -581,6 +581,7 @@ impl Storage {
 
             let plans = load_subscription_plans(conn)?;
             let observed = load_observed_rate_limits(conn)?;
+            let observed_change_times = load_observed_rate_limit_change_times(conn)?;
             let samples_by_provider = load_window_samples_map(conn, now_ms)?;
 
             let mut configured_providers: std::collections::HashSet<String> =
@@ -594,6 +595,17 @@ impl Storage {
                     .unwrap_or(&[]);
                 let eval = evaluate_subscription_plan(plan, samples, &observed, now_ms);
                 for win in eval.windows {
+                    let changed_at_ms = win
+                        .observed_window_name
+                        .as_deref()
+                        .and_then(|window_name| {
+                            observed_change_times
+                                .get(&(
+                                    plan.provider_id.to_ascii_lowercase(),
+                                    window_name.to_ascii_lowercase(),
+                                ))
+                                .copied()
+                        });
                     subscription_snapshots.push(SyncSubscriptionSnapshot {
                         plan_id: plan.plan_id.clone(),
                         provider_id: plan.provider_id.clone(),
@@ -606,6 +618,7 @@ impl Storage {
                         monthly_fee_micro_usd: plan.monthly_fee_micro_usd,
                         account_key: win.account_key,
                         observed_at_ms: win.observed_at_ms,
+                        changed_at_ms,
                     });
                 }
             }
@@ -669,6 +682,12 @@ impl Storage {
                     monthly_fee_micro_usd: 0,
                     account_key: win.account_key,
                     observed_at_ms: win.observed_at_ms,
+                    changed_at_ms: observed_change_times
+                        .get(&(
+                            obs.provider_id.to_ascii_lowercase(),
+                            obs.window_name.to_ascii_lowercase(),
+                        ))
+                        .copied(),
                 });
             }
 
@@ -695,7 +714,7 @@ pub(crate) fn load_remote_subscription_snapshots(
         r#"
         SELECT device_id, device_display_name, plan_id, window_id, provider_id,
                plan_name, window_label, used_percent, resets_at_ms, source,
-               monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms
+               monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms, changed_at_ms
         FROM remote_subscription_snapshots
         ORDER BY device_display_name ASC, provider_id ASC, window_id ASC
         "#,
@@ -716,6 +735,7 @@ pub(crate) fn load_remote_subscription_snapshots(
             updated_at_ms: row.get(11)?,
             account_key: row.get(12)?,
             observed_at_ms: row.get(13)?,
+            changed_at_ms: row.get(14)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1039,6 +1059,43 @@ pub(crate) fn merge_remote_envelope_tx(
         }
     }
 
+    struct PreviousRemoteSub {
+        provider_id: String,
+        account_key: Option<String>,
+        used_percent: f64,
+        resets_at_ms: Option<i64>,
+        changed_at_ms: Option<i64>,
+    }
+
+    let mut previous_subs: HashMap<(String, String), PreviousRemoteSub> = HashMap::new();
+    {
+        let mut prev_stmt = tx.prepare_cached(
+            r#"
+            SELECT plan_id, window_id, provider_id, account_key, used_percent, resets_at_ms, changed_at_ms
+            FROM remote_subscription_snapshots
+            WHERE device_id = ?1
+            "#,
+        )?;
+        let prev_rows = prev_stmt.query_map(params![remote_device_id], |row| {
+            let plan_id: String = row.get(0)?;
+            let window_id: String = row.get(1)?;
+            Ok((
+                (plan_id.to_ascii_lowercase(), window_id.to_ascii_lowercase()),
+                PreviousRemoteSub {
+                    provider_id: row.get(2)?,
+                    account_key: row.get(3)?,
+                    used_percent: row.get(4)?,
+                    resets_at_ms: row.get::<_, Option<i64>>(5)?.filter(|&ts| ts > 0),
+                    changed_at_ms: row.get(6)?,
+                },
+            ))
+        })?;
+        for row in prev_rows {
+            let (key, val) = row?;
+            previous_subs.insert(key, val);
+        }
+    }
+
     tx.execute(
         "DELETE FROM remote_subscription_snapshots WHERE device_id = ?1",
         params![remote_device_id],
@@ -1048,11 +1105,65 @@ pub(crate) fn merge_remote_envelope_tx(
         INSERT INTO remote_subscription_snapshots (
             device_id, device_display_name, plan_id, window_id, provider_id,
             plan_name, window_label, used_percent, resets_at_ms, source,
-            monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            monthly_fee_micro_usd, updated_at_ms, account_key, observed_at_ms, changed_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         "#,
     )?;
     for snap in &envelope.subscription_snapshots {
+        let normalized_reset = snap.resets_at_ms.filter(|&ts| ts > 0);
+        // A device whose clock runs ahead must not look fresher than everyone else.
+        let clamped_observed = snap.observed_at_ms.map(|ts| ts.min(received_at_ms));
+        let incoming_changed = snap.changed_at_ms.map(|ts| ts.min(received_at_ms));
+        let same_baseline = previous_subs
+            .get(&(
+                snap.plan_id.to_ascii_lowercase(),
+                snap.window_id.to_ascii_lowercase(),
+            ))
+            .filter(|prev| {
+                prev.provider_id.eq_ignore_ascii_case(&snap.provider_id)
+                    && prev.account_key == snap.account_key
+            });
+        let effective_changed = match same_baseline {
+            Some(prev) => {
+                let used_moved = (snap.used_percent - prev.used_percent).abs() > 1e-6;
+                let reset_moved = match (prev.resets_at_ms, normalized_reset) {
+                    (Some(a), Some(b)) => (a - b).abs() > 60_000,
+                    (None, None) => false,
+                    _ => true,
+                };
+                if used_moved || reset_moved {
+                    // Prefer the sender's authoritative change time when present; only infer from
+                    // observation/envelope timestamps for older peers that omit `changed_at_ms`.
+                    incoming_changed.or_else(|| {
+                        Some(
+                            clamped_observed
+                                .unwrap_or_else(|| envelope.generated_at_ms.min(received_at_ms))
+                                .min(received_at_ms),
+                        )
+                    })
+                } else {
+                    // Accept a legitimate newer sender `changed_at_ms` even when the net percentage
+                    // returned to its previous value (e.g. 0% -> 33% -> 0% while offline), while
+                    // preventing future-clock replays from drifting forward.
+                    let observation_ceiling = snap
+                        .observed_at_ms
+                        .unwrap_or(envelope.generated_at_ms);
+                    match snap.changed_at_ms {
+                        Some(raw_changed)
+                            if raw_changed <= received_at_ms && raw_changed <= observation_ceiling =>
+                        {
+                            [prev.changed_at_ms, Some(raw_changed)]
+                                .into_iter()
+                                .flatten()
+                                .max()
+                        }
+                        Some(_) => prev.changed_at_ms.or(incoming_changed),
+                        None => prev.changed_at_ms,
+                    }
+                }
+            }
+            None => incoming_changed,
+        };
         sub_stmt.execute(params![
             remote_device_id,
             display_name,
@@ -1062,13 +1173,13 @@ pub(crate) fn merge_remote_envelope_tx(
             snap.plan_name,
             snap.window_label,
             snap.used_percent,
-            snap.resets_at_ms.filter(|&ts| ts > 0),
+            normalized_reset,
             snap.source,
             snap.monthly_fee_micro_usd,
             envelope.generated_at_ms.max(received_at_ms),
             snap.account_key,
-            // A device whose clock runs ahead must not look fresher than everyone else.
-            snap.observed_at_ms.map(|ts| ts.min(received_at_ms)),
+            clamped_observed,
+            effective_changed,
         ])?;
     }
     refresh_inferred_account_links(tx, received_at_ms)?;

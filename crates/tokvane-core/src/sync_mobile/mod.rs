@@ -550,7 +550,9 @@ impl Storage {
                 })
                 .collect();
 
-            let primary_quotas = merged_rows(load_synced_account_groups(conn, now_ms)?)
+            let mut merged_quotas = merged_rows(load_synced_account_groups(conn, now_ms)?);
+            merged_quotas.sort_by(|a, b| compare_overview_quota_priority(&a.snapshot, &b.snapshot, now_ms));
+            let primary_quotas = merged_quotas
                 .into_iter()
                 .take(6)
                 .map(|row| row.snapshot)
@@ -803,6 +805,70 @@ impl Storage {
     }
 }
 
+/// Rank quota windows by recent actual movement rather than lowest remaining quota alone,
+/// so an exhausted idle subscription does not stay pinned ahead of actively moving models.
+fn compare_overview_quota_priority(
+    a: &RemoteSubscriptionSnapshot,
+    b: &RemoteSubscriptionSnapshot,
+    now_ms: i64,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    const RECENT_EXHAUSTION_MS: i64 = 2 * HOUR_MS;
+
+    let tier = |s: &RemoteSubscriptionSnapshot| -> u8 {
+        if crate::account_quota::is_expired(s, now_ms) {
+            return 5;
+        }
+        let exhausted = s.used_percent >= 99.95;
+        if let Some(changed) = s.changed_at_ms.filter(|&ts| ts > 0) {
+            let stale_exhausted = exhausted && now_ms.saturating_sub(changed) > RECENT_EXHAUSTION_MS;
+            if stale_exhausted {
+                2
+            } else {
+                0
+            }
+        } else if s.used_percent > 0.0 && !exhausted {
+            1
+        } else if !exhausted {
+            3
+        } else {
+            4
+        }
+    };
+
+    let freshness = |s: &RemoteSubscriptionSnapshot| -> i64 {
+        s.observed_at_ms.unwrap_or(s.updated_at_ms)
+    };
+
+    let ta = tier(a);
+    let tb = tier(b);
+    ta.cmp(&tb)
+        .then_with(|| b.changed_at_ms.unwrap_or(0).cmp(&a.changed_at_ms.unwrap_or(0)))
+        .then_with(|| {
+            if ta == 1 {
+                // Cold start (no recorded change yet): among in-use non-exhausted windows,
+                // show the tighter one first, then the fresher reading.
+                b.used_percent
+                    .partial_cmp(&a.used_percent)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| freshness(b).cmp(&freshness(a)))
+            } else {
+                freshness(b).cmp(&freshness(a)).then_with(|| {
+                    let a_ex = a.used_percent >= 99.95;
+                    let b_ex = b.used_percent >= 99.95;
+                    a_ex.cmp(&b_ex).then_with(|| {
+                        b.used_percent
+                            .partial_cmp(&a.used_percent)
+                            .unwrap_or(Ordering::Equal)
+                    })
+                })
+            }
+        })
+        .then_with(|| a.plan_name.cmp(&b.plan_name))
+        .then_with(|| a.window_id.cmp(&b.window_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,6 +916,7 @@ mod tests {
                 monthly_fee_micro_usd: 100_000_000,
                 account_key: None,
                 observed_at_ms: None,
+                changed_at_ms: None,
             }],
             payg_snapshots: vec![crate::domain::SyncPaygSnapshot {
                 account_id: "auto_deepseek_harness".to_string(),
@@ -1159,6 +1226,7 @@ mod tests {
                         monthly_fee_micro_usd: 0,
                         account_key: None,
                         observed_at_ms: None,
+                        changed_at_ms: None,
                     }],
                     payg_snapshots: vec![],
                     deleted_hourly_buckets: Vec::new(),
@@ -1367,5 +1435,48 @@ mod tests {
                 Ok(())
             })
             .expect("verify purged rollups");
+    }
+
+    #[test]
+    fn overview_quota_priority_expires_resetless_windows_after_their_duration() {
+        let now_ms = 1_770_000_000_000i64;
+        let stale_resetless = RemoteSubscriptionSnapshot {
+            device_id: "d1".to_string(),
+            device_display_name: "Mac".to_string(),
+            plan_id: "stale".to_string(),
+            window_id: "5h".to_string(),
+            provider_id: "codex".to_string(),
+            plan_name: "Stale".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: 0.0,
+            resets_at_ms: None,
+            source: "official_cli".to_string(),
+            monthly_fee_micro_usd: 0,
+            updated_at_ms: now_ms - 60_000,
+            account_key: None,
+            observed_at_ms: Some(now_ms - 3 * 24 * HOUR_MS),
+            changed_at_ms: Some(now_ms - 3 * 24 * HOUR_MS),
+        };
+        let active_cold = RemoteSubscriptionSnapshot {
+            device_id: "d1".to_string(),
+            device_display_name: "Mac".to_string(),
+            plan_id: "active".to_string(),
+            window_id: "5h".to_string(),
+            provider_id: "claude_code".to_string(),
+            plan_name: "Active".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: 42.0,
+            resets_at_ms: Some(now_ms + 3 * HOUR_MS),
+            source: "official_cli".to_string(),
+            monthly_fee_micro_usd: 0,
+            updated_at_ms: now_ms - 30_000,
+            account_key: None,
+            observed_at_ms: Some(now_ms - 30_000),
+            changed_at_ms: None,
+        };
+        assert_eq!(
+            compare_overview_quota_priority(&active_cold, &stale_resetless, now_ms),
+            std::cmp::Ordering::Less
+        );
     }
 }

@@ -42,6 +42,9 @@ pub struct SyncSubscriptionSnapshot {
     /// When the device read this value, as opposed to when it was synced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at_ms: Option<i64>,
+    /// When this window's usage or reset cycle last actually changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at_ms: Option<i64>,
 }
 
 /// Desensitized pay-as-you-go account balance & spend snapshot for multi-device sync.
@@ -140,6 +143,8 @@ pub struct RemoteSubscriptionSnapshot {
     pub account_key: Option<String>,
     #[serde(default)]
     pub observed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at_ms: Option<i64>,
 }
 
 /// Remote device pay-as-you-go account balance snapshot synced via `SyncEnvelopeV1`.

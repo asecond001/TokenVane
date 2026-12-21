@@ -273,6 +273,7 @@ mod tests {
                 monthly_fee_micro_usd: 15_000_000,
                 account_key: None,
                 observed_at_ms: None,
+                changed_at_ms: None,
             }],
             deleted_hourly_buckets: Vec::new(),
             replace_all_rollups: false,

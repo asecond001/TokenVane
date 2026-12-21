@@ -498,6 +498,7 @@ mod tests {
                         monthly_fee_micro_usd: 200_000_000,
                         account_key: None,
                         observed_at_ms: None,
+                        changed_at_ms: None,
                     }],
                     payg_snapshots: vec![tokvane_core::domain::SyncPaygSnapshot {
                         account_id: "auto_deepseek_harness".to_string(),

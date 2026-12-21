@@ -1209,4 +1209,47 @@ describe('live relay', () => {
     ]);
     db.close();
   });
+
+  it('persists and returns subscription changed_at_ms across plaintext push/pull and older schemas', () => {
+    const db = new DatabaseSync(':memory:');
+    // Simulate a pre-upgrade device_subscriptions table without changed_at_ms.
+    db.exec(`
+      CREATE TABLE device_subscriptions (
+        device_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        window_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        plan_name TEXT NOT NULL,
+        window_label TEXT NOT NULL,
+        used_percent REAL NOT NULL,
+        resets_at_ms INTEGER,
+        source TEXT NOT NULL,
+        monthly_fee_micro_usd INTEGER NOT NULL DEFAULT 0,
+        account_key TEXT,
+        observed_at_ms INTEGER,
+        server_seq_ms INTEGER NOT NULL,
+        PRIMARY KEY (device_id, plan_id, window_id)
+      );
+    `);
+    const hub = new SyncHubCore(new NodeSqliteAdapter(db));
+    const t = 1_770_000_000_000;
+    const baseEnv = makeEnvelope('mac', 'Mac', 1);
+    const envelope = {
+      ...baseEnv,
+      subscription_snapshots: [
+        {
+          ...baseEnv.subscription_snapshots[0],
+          observed_at_ms: t,
+          changed_at_ms: t - 10_000_000,
+        },
+      ],
+    };
+    hub.push({ mode: 'plaintext', envelope });
+    const [pulled] = hub.pull(0, null).items;
+    expect(pulled.envelope?.subscription_snapshots[0]).toMatchObject({
+      observed_at_ms: t,
+      changed_at_ms: t - 10_000_000,
+    });
+    db.close();
+  });
 });

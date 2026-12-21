@@ -640,16 +640,16 @@ impl Storage {
                     params![provider_id],
                 )?;
             }
-            if is_complete {
-                tx.execute(
-                    "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = 'official_api'",
-                    params![provider_id],
-                )?;
-            }
+            let mut incoming_windows: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             for obs in rate_limits.iter().chain(tier_hint) {
                 let mut obs = obs.clone();
                 obs.account_key = account_key.map(str::to_string);
+                incoming_windows.insert(obs.window_name.clone());
                 upsert_rate_limit_conn(&tx, &obs)?;
+            }
+            if is_complete {
+                prune_vanished_rate_limits_conn(&tx, provider_id, "official_api", &incoming_windows)?;
             }
             sync_auto_subscription_for_provider_conn(&tx, provider_id, now_ms)?;
             tx.commit()?;
@@ -674,16 +674,16 @@ impl Storage {
         let now_ms = Utc::now().timestamp_millis();
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = ?2",
-                params![trimmed_provider, trimmed_source],
-            )?;
+            let mut incoming_windows: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             for obs in rate_limits {
                 let mut obs = obs.clone();
                 obs.provider_id = trimmed_provider.to_string();
                 obs.source.get_or_insert_with(|| trimmed_source.to_string());
+                incoming_windows.insert(obs.window_name.clone());
                 upsert_rate_limit_conn(&tx, &obs)?;
             }
+            prune_vanished_rate_limits_conn(&tx, trimmed_provider, trimmed_source, &incoming_windows)?;
             sync_auto_subscription_for_provider_conn(&tx, trimmed_provider, now_ms)?;
             if is_matched_by_cycle(trimmed_provider) {
                 refresh_inferred_account_links(&tx, now_ms)?;
@@ -692,6 +692,39 @@ impl Storage {
             Ok(())
         })
     }
+}
+
+/// Remove observed windows for `(provider_id, source)` that are absent from a complete snapshot,
+/// keeping surviving rows in place so `upsert_rate_limit_conn` can diff them and preserve `changed_at_ms`.
+fn prune_vanished_rate_limits_conn(
+    conn: &Connection,
+    provider_id: &str,
+    source: &str,
+    keep_windows: &std::collections::HashSet<String>,
+) -> CoreResult<()> {
+    if keep_windows.is_empty() {
+        conn.execute(
+            "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = ?2",
+            params![provider_id, source],
+        )?;
+        return Ok(());
+    }
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT window_name FROM observed_rate_limits WHERE provider_id = ?1 AND source = ?2",
+        )?;
+        let rows = stmt.query_map(params![provider_id, source], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut del_stmt = conn.prepare_cached(
+        "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source = ?2 AND window_name = ?3",
+    )?;
+    for window_name in existing {
+        if !keep_windows.contains(&window_name) {
+            del_stmt.execute(params![provider_id, source, window_name])?;
+        }
+    }
+    Ok(())
 }
 
 /// Store one observed window unless a newer reading is already there.
@@ -730,6 +763,16 @@ pub(super) fn upsert_rate_limit_conn(
             (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(provider_id, window_name) DO UPDATE SET
+            changed_at_ms = CASE
+                WHEN ABS(excluded.used_percent - observed_rate_limits.used_percent) > 1e-6
+                  OR ((excluded.resets_at_ms IS NOT NULL AND excluded.resets_at_ms > 0)
+                      != (observed_rate_limits.resets_at_ms IS NOT NULL AND observed_rate_limits.resets_at_ms > 0))
+                  OR (excluded.resets_at_ms IS NOT NULL AND excluded.resets_at_ms > 0
+                      AND observed_rate_limits.resets_at_ms IS NOT NULL AND observed_rate_limits.resets_at_ms > 0
+                      AND ABS(excluded.resets_at_ms - observed_rate_limits.resets_at_ms) > 60000)
+                THEN excluded.observed_at_ms
+                ELSE observed_rate_limits.changed_at_ms
+            END,
             used_percent = excluded.used_percent,
             window_minutes = excluded.window_minutes,
             resets_at_ms = excluded.resets_at_ms,
@@ -812,6 +855,36 @@ pub(crate) fn load_observed_rate_limits(
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn load_observed_rate_limit_change_times(
+    conn: &Connection,
+) -> CoreResult<HashMap<(String, String), i64>> {
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT provider_id, window_name, changed_at_ms
+        FROM observed_rate_limits
+        WHERE changed_at_ms IS NOT NULL
+        "#,
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let provider_id: String = row.get(0)?;
+        let window_name: String = row.get(1)?;
+        let changed_at_ms: i64 = row.get(2)?;
+        Ok((
+            (
+                provider_id.to_ascii_lowercase(),
+                window_name.to_ascii_lowercase(),
+            ),
+            changed_at_ms,
+        ))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (key, ts) = row?;
+        out.insert(key, ts);
     }
     Ok(out)
 }

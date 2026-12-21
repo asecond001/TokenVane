@@ -320,20 +320,40 @@ select optgroup {
   transition: opacity 260ms ease;
 }
 
-.workspace-backdrop > div {
+.workspace-backdrop-preset {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+}
+
+.workspace-backdrop > div.workspace-backdrop-veil {
   position: absolute;
   inset: 0;
   background-color: var(--bg-canvas);
 }
 
 [data-backdrop="image"] {
-  --sheet-bg: rgba(17, 21, 28, 0.7);
-  --surface-card-bg: rgba(21, 25, 33, 0.84);
+  --chrome-bg: rgba(14, 17, 23, 0.80);
+  --sheet-bg: rgba(17, 21, 28, 0.56);
+  --surface-card-bg: rgba(21, 25, 33, 0.78);
+}
+
+[data-backdrop="image"] .workspace-chrome {
+  background-color: var(--chrome-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+[data-backdrop="image"] .content-sheet {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 :root[data-theme="light"] [data-backdrop="image"] {
-  --sheet-bg: rgba(252, 252, 253, 0.7);
-  --surface-card-bg: rgba(255, 255, 255, 0.84);
+  --chrome-bg: rgba(248, 249, 251, 0.84);
+  --sheet-bg: rgba(252, 252, 253, 0.56);
+  --surface-card-bg: rgba(255, 255, 255, 0.78);
 }
 
 :root[data-window-material="on"] [data-backdrop="image"] {
@@ -1115,6 +1135,23 @@ select optgroup {
   .btn-danger:hover,
   .btn-danger:active {
     transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  [data-backdrop="image"] {
+    --chrome-bg: var(--bg-canvas) !important;
+    --sheet-bg: var(--bg-canvas) !important;
+    --surface-card-bg: var(--bg-elevated) !important;
+  }
+  [data-backdrop="image"] .workspace-chrome,
+  [data-backdrop="image"] .content-sheet {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .workspace-backdrop > img,
+  .workspace-backdrop-preset {
+    opacity: 0.1 !important;
   }
 }
 

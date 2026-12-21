@@ -14,6 +14,162 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景图片" } }
       }
     },
+    "overview.quotas.all_count": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部 %lld 项" } }
+      }
+    },
+    "overview.quotas.collapse": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show Less" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "收起" } }
+      }
+    },
+    "overview.quotas.expand_more": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show %lld More" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "展开其余 %lld 项" } }
+      }
+    },
+    "overview.quotas.changed_relative": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changed %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@变动" } }
+      }
+    },
+    "wallpaper.preset.default": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Default" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "默认" } }
+      }
+    },
+    "wallpaper.preset.aurora": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Aurora" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "极光" } }
+      }
+    },
+    "wallpaper.preset.dusk": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Dusk" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暮光" } }
+      }
+    },
+    "wallpaper.preset.ocean": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ocean" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "深海" } }
+      }
+    },
+    "wallpaper.preset.forest": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Forest" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "松林" } }
+      }
+    },
+    "wallpaper.preset.sakura": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sakura" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "樱霞" } }
+      }
+    },
+    "wallpaper.preset.graphite": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Graphite" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "石墨" } }
+      }
+    },
+    "wallpaper.tab.crop": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Crop" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "裁剪" } }
+      }
+    },
+    "wallpaper.tab.effects": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Effects" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "透明度与效果" } }
+      }
+    },
+    "wallpaper.preview_open": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Live background preview" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景实时预览" } }
+      }
+    },
+    "wallpaper.replace": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Change Photo" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更换照片" } }
+      }
+    },
+    "wallpaper.edit_preview": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Adjust & Preview" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整与预览" } }
+      }
+    },
+    "wallpaper.presets": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Preset Wallpapers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预设壁纸" } }
+      }
+    },
+    "wallpaper.opacity": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Background Visibility" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景可见度" } }
+      }
+    },
+    "wallpaper.blur": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Background Blur" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景模糊" } }
+      }
+    },
+    "wallpaper.blur.off": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭" } }
+      }
+    },
+    "wallpaper.card_opacity": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Card Opacity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "卡片不透明度" } }
+      }
+    },
+    "wallpaper.dim_dark": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Dim in Dark Mode" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "深色模式调暗" } }
+      }
+    },
+    "wallpaper.reset_effects": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reset Effects" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置背景效果" } }
+      }
+    },
+    "wallpaper.ui_preview": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "UI Preview" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "界面预览" } }
+      }
+    },
+    "wallpaper.preview_theme": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Preview Appearance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预览外观" } }
+      }
+    },
+    "wallpaper.studio_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom Background" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义背景" } }
+      }
+    },
     "wallpaper.choose": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Choose Photo" } },

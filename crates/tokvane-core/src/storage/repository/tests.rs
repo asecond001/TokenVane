@@ -686,6 +686,7 @@ fn apply_remote_sync_envelope_is_idempotent_and_multi_device_safe() {
             monthly_fee_micro_usd: 0,
             account_key: None,
             observed_at_ms: None,
+            changed_at_ms: None,
         }],
         deleted_hourly_buckets: Vec::new(),
         replace_all_rollups: false,
@@ -3070,6 +3071,7 @@ fn split_sync_envelope_batches_chunks_deltas_and_tombstones_preserving_snapshots
             monthly_fee_micro_usd: 20_000_000,
             account_key: None,
             observed_at_ms: None,
+            changed_at_ms: None,
         }],
         payg_snapshots: vec![SyncPaygSnapshot {
             account_id: "payg-1".to_string(),
@@ -3294,4 +3296,404 @@ fn v23_migration_drops_titles_that_are_notes_of_a_host_app() {
         .expect("titles");
     let expected = [("codex:bg", "后台会话"), ("codex:orca", "检查悬浮窗"), ("codex:own", "[输入说明] 把 CSV 转成 JSON")];
     assert_eq!(titles, expected.map(|(k, t)| (k.to_string(), t.to_string())));
+}
+
+#[test]
+fn quota_changed_at_tracks_actual_movement_locally_and_across_sync() {
+    let storage = Storage::open_in_memory().expect("open");
+    let t0 = 1_770_000_000_000i64;
+    let reset_a = t0 + 5 * HOUR_MS;
+
+    // Initial observation has no prior value to diff against.
+    storage
+        .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: "5h".to_string(),
+            used_percent: 100.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(reset_a),
+            observed_at_ms: t0,
+            source: Some("official_log_snapshot".to_string()),
+            plan_hint: Some("ChatGPT Plus".to_string()),
+            account_key: None,
+        }])
+        .expect("initial");
+    let env0 = storage.build_sync_envelope_v1(0, t0 + 1_000).expect("env0");
+    assert_eq!(env0.subscription_snapshots[0].changed_at_ms, None);
+
+    // Identical poll later does not fabricate a change.
+    storage
+        .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: "5h".to_string(),
+            used_percent: 100.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(reset_a + 15_000), // small clock jitter (<60s)
+            observed_at_ms: t0 + 60_000,
+            source: Some("official_log_snapshot".to_string()),
+            plan_hint: Some("ChatGPT Plus".to_string()),
+            account_key: None,
+        }])
+        .expect("unchanged");
+    let env1 = storage.build_sync_envelope_v1(0, t0 + 61_000).expect("env1");
+    assert_eq!(env1.subscription_snapshots[0].changed_at_ms, None);
+
+    // An actual used_percent movement stamps changed_at_ms.
+    storage
+        .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: "5h".to_string(),
+            used_percent: 25.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(reset_a + 5 * HOUR_MS),
+            observed_at_ms: t0 + 120_000,
+            source: Some("official_log_snapshot".to_string()),
+            plan_hint: Some("ChatGPT Plus".to_string()),
+            account_key: None,
+        }])
+        .expect("changed");
+    let env2 = storage.build_sync_envelope_v1(0, t0 + 121_000).expect("env2");
+    assert_eq!(env2.subscription_snapshots[0].changed_at_ms, Some(t0 + 120_000));
+
+    // A later poll without movement preserves the previous changed_at_ms.
+    storage
+        .upsert_observed_rate_limits(&[ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: "5h".to_string(),
+            used_percent: 25.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(reset_a + 5 * HOUR_MS),
+            observed_at_ms: t0 + 180_000,
+            source: Some("official_log_snapshot".to_string()),
+            plan_hint: Some("ChatGPT Plus".to_string()),
+            account_key: None,
+        }])
+        .expect("steady");
+    let env3 = storage.build_sync_envelope_v1(0, t0 + 181_000).expect("env3");
+    assert_eq!(env3.subscription_snapshots[0].changed_at_ms, Some(t0 + 120_000));
+
+    // Peer sync also detects movement even when sender omits changed_at_ms.
+    let peer = Storage::open_in_memory().expect("peer");
+    let make_env = |used_a: f64, used_b: f64, gen_ms: i64| SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-mac".to_string(),
+        device_display_name: "Mac".to_string(),
+        generated_at_ms: gen_ms,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![],
+        deleted_hourly_buckets: vec![],
+        replace_all_rollups: false,
+        subscription_snapshots: vec![
+            SyncSubscriptionSnapshot {
+                plan_id: "plan-a".to_string(),
+                provider_id: "claude_code".to_string(),
+                plan_name: "Claude".to_string(),
+                window_id: "5h".to_string(),
+                window_label: "5h".to_string(),
+                used_percent: used_a,
+                resets_at_ms: Some(t0 + 4 * HOUR_MS),
+                source: "official_cli".to_string(),
+                monthly_fee_micro_usd: 0,
+                account_key: None,
+                observed_at_ms: Some(gen_ms - 5_000),
+                changed_at_ms: None,
+            },
+            SyncSubscriptionSnapshot {
+                plan_id: "plan-b".to_string(),
+                provider_id: "codex".to_string(),
+                plan_name: "Codex".to_string(),
+                window_id: "5h".to_string(),
+                window_label: "5h".to_string(),
+                used_percent: used_b,
+                resets_at_ms: Some(t0 + 4 * HOUR_MS),
+                source: "official_log_snapshot".to_string(),
+                monthly_fee_micro_usd: 0,
+                account_key: None,
+                observed_at_ms: Some(gen_ms - 5_000),
+                changed_at_ms: None,
+            },
+        ],
+        payg_snapshots: vec![],
+    };
+
+    peer.apply_remote_sync_envelope_v1(&make_env(100.0, 20.0, t0 + 10_000), t0 + 10_000)
+        .expect("sync1");
+    peer.apply_remote_sync_envelope_v1(&make_env(100.0, 28.0, t0 + 70_000), t0 + 70_000)
+        .expect("sync2");
+    peer.apply_remote_sync_envelope_v1(&make_env(100.0, 28.0, t0 + 130_000), t0 + 130_000)
+        .expect("sync3");
+
+    let remote = peer.list_remote_subscription_snapshots().expect("list");
+    let claude = remote.iter().find(|r| r.plan_id == "plan-a").expect("claude");
+    let codex = remote.iter().find(|r| r.plan_id == "plan-b").expect("codex");
+    assert_eq!(claude.changed_at_ms, None);
+    assert_eq!(codex.changed_at_ms, Some(t0 + 65_000));
+}
+
+#[test]
+fn full_refresh_preserves_changed_at_and_syncs_all_antigravity_pools() {
+    let storage = Storage::open_in_memory().expect("open");
+    let t0 = 1_770_000_000_000i64;
+    let reset5 = t0 + 5 * HOUR_MS;
+    let reset7 = t0 + 7 * DAY_MS;
+
+    // Configure manual Google AI Pro plan (2 template rules) while CLI reports 4 model pools.
+    let template = crate::subscription::subscription_plan_templates()
+        .into_iter()
+        .find(|t| t.template_id == "google_ai_pro")
+        .expect("google_ai_pro template");
+    storage
+        .upsert_subscription_plan(&SubscriptionPlan {
+            plan_id: "manual_antigravity".to_string(),
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            plan_name: template.plan_name,
+            enabled: true,
+            monthly_fee_micro_usd: template.monthly_fee_micro_usd,
+            windows: template.windows,
+            is_user_configured: true,
+            auto_source: None,
+            updated_at_ms: t0,
+        })
+        .expect("upsert plan");
+
+    let mk = |name: &str, mins: i64, pct: f64, reset: i64, at: i64, acc: Option<&str>| {
+        ObservedRateLimitWindow {
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            window_name: name.to_string(),
+            used_percent: pct,
+            window_minutes: Some(mins),
+            resets_at_ms: Some(reset),
+            observed_at_ms: at,
+            source: Some("official_cli".to_string()),
+            plan_hint: Some("Google AI Pro".to_string()),
+            account_key: acc.map(str::to_string),
+        }
+    };
+
+    // First full CLI refresh: 4 pools, no prior values so changed_at_ms is None.
+    storage
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[
+                mk("gemini-5h", 300, 10.0, reset5, t0, Some("v1:accA")),
+                mk("gemini-7d", 10080, 5.0, reset7, t0, Some("v1:accA")),
+                mk("3p-5h", 300, 40.0, reset5, t0, Some("v1:accA")),
+                mk("3p-7d", 10080, 20.0, reset7, t0, Some("v1:accA")),
+            ],
+        )
+        .expect("refresh 1");
+
+    // Second full CLI refresh: only gemini-5h moves (10% -> 25%); others unchanged.
+    storage
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[
+                mk("gemini-5h", 300, 25.0, reset5, t0 + 60_000, Some("v1:accA")),
+                mk("gemini-7d", 10080, 5.0, reset7, t0 + 60_000, Some("v1:accA")),
+                mk("3p-5h", 300, 40.0, reset5, t0 + 60_000, Some("v1:accA")),
+                mk("3p-7d", 10080, 20.0, reset7, t0 + 60_000, Some("v1:accA")),
+            ],
+        )
+        .expect("refresh 2");
+
+    let env = storage
+        .build_sync_envelope_v1(0, t0 + 65_000)
+        .expect("build env");
+    assert_eq!(env.subscription_snapshots.len(), 4);
+    let gem5 = env
+        .subscription_snapshots
+        .iter()
+        .find(|s| s.window_id == "gemini-5h")
+        .expect("gemini-5h");
+    let p35 = env
+        .subscription_snapshots
+        .iter()
+        .find(|s| s.window_id == "3p-5h")
+        .expect("3p-5h");
+    assert_eq!(gem5.changed_at_ms, Some(t0 + 60_000));
+    assert_eq!(p35.changed_at_ms, None);
+
+    // Third refresh: same values preserve changed_at_ms; vanished pool is pruned.
+    storage
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[
+                mk("gemini-5h", 300, 25.0, reset5, t0 + 120_000, Some("v1:accA")),
+                mk("3p-5h", 300, 40.0, reset5, t0 + 120_000, Some("v1:accA")),
+            ],
+        )
+        .expect("refresh 3");
+    let env2 = storage
+        .build_sync_envelope_v1(0, t0 + 125_000)
+        .expect("build env2");
+    assert_eq!(env2.subscription_snapshots.len(), 2);
+    assert_eq!(
+        env2.subscription_snapshots
+            .iter()
+            .find(|s| s.window_id == "gemini-5h")
+            .unwrap()
+            .changed_at_ms,
+        Some(t0 + 60_000)
+    );
+
+    // Account switch resets changed_at_ms baseline.
+    storage
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[mk("gemini-5h", 300, 30.0, reset5, t0 + 180_000, Some("v1:accB"))],
+        )
+        .expect("refresh account B");
+    let env3 = storage
+        .build_sync_envelope_v1(0, t0 + 185_000)
+        .expect("build env3");
+    assert_eq!(env3.subscription_snapshots[0].changed_at_ms, None);
+}
+
+#[test]
+fn remote_sync_trusts_sender_changed_at_is_idempotent_on_replay_and_resets_on_account_switch() {
+    let peer = Storage::open_in_memory().expect("peer");
+    let t0 = 1_770_000_000_000i64;
+    let reset = Some(t0 + 20 * HOUR_MS);
+
+    let make = |used: f64, observed: i64, changed: Option<i64>, acc: Option<&str>, gen_ms: i64| SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-mac".to_string(),
+        device_display_name: "Mac".to_string(),
+        generated_at_ms: gen_ms,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![],
+        deleted_hourly_buckets: vec![],
+        replace_all_rollups: false,
+        subscription_snapshots: vec![SyncSubscriptionSnapshot {
+            plan_id: "auto_claude".to_string(),
+            provider_id: "claude_code".to_string(),
+            plan_name: "Claude".to_string(),
+            window_id: "5h".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: used,
+            resets_at_ms: reset,
+            source: "official_cli".to_string(),
+            monthly_fee_micro_usd: 0,
+            account_key: acc.map(str::to_string),
+            observed_at_ms: Some(observed),
+            changed_at_ms: changed,
+        }],
+        payg_snapshots: vec![],
+    };
+
+    // Offline device: went 20% -> 100% at t0 + 1_000, kept polling until t0 + 10_000_000.
+    peer.apply_remote_sync_envelope_v1(&make(20.0, t0, None, Some("v1:A"), t0), t0)
+        .expect("sync 1");
+    peer.apply_remote_sync_envelope_v1(
+        &make(100.0, t0 + 10_000_000, Some(t0 + 1_000), Some("v1:A"), t0 + 10_000_000),
+        t0 + 10_000_000,
+    )
+    .expect("sync 2");
+    assert_eq!(
+        peer.list_remote_subscription_snapshots().unwrap()[0].changed_at_ms,
+        Some(t0 + 1_000),
+        "must not inflate old exhaustion change time to latest poll time"
+    );
+
+    // Identical replay with a future sender clock must stay idempotent.
+    let future_env = make(100.0, t0 + 20_000_000, Some(t0 + 20_000_000), Some("v1:C"), t0 + 20_000_000);
+    peer.apply_remote_sync_envelope_v1(&future_env, t0 + 11_000_000)
+        .expect("future 1");
+    assert_eq!(
+        peer.list_remote_subscription_snapshots().unwrap()[0].changed_at_ms,
+        Some(t0 + 11_000_000)
+    );
+    peer.apply_remote_sync_envelope_v1(&future_env, t0 + 11_500_000)
+        .expect("future replay");
+    assert_eq!(
+        peer.list_remote_subscription_snapshots().unwrap()[0].changed_at_ms,
+        Some(t0 + 11_000_000),
+        "replaying identical snapshot must not drift changed_at_ms forward"
+    );
+
+    // Switching from account C (+11_000_000) to account B (+2_000) must not inherit C's timestamp.
+    peer.apply_remote_sync_envelope_v1(
+        &make(100.0, t0 + 11_600_000, Some(t0 + 2_000), Some("v1:B"), t0 + 11_600_000),
+        t0 + 11_600_000,
+    )
+    .expect("switch to B");
+    assert_eq!(
+        peer.list_remote_subscription_snapshots().unwrap()[0].changed_at_ms,
+        Some(t0 + 2_000)
+    );
+
+    // Offline 0% -> 33% -> 0% cycle returning to the same value still adopts legitimate newer changed_at_ms.
+    let resetless = |used: f64, observed: i64, changed: Option<i64>, gen_ms: i64| SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-mac".to_string(),
+        device_display_name: "Mac".to_string(),
+        generated_at_ms: gen_ms,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![],
+        deleted_hourly_buckets: vec![],
+        replace_all_rollups: false,
+        subscription_snapshots: vec![SyncSubscriptionSnapshot {
+            plan_id: "auto_claude".to_string(),
+            provider_id: "claude_code".to_string(),
+            plan_name: "Claude".to_string(),
+            window_id: "5h".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: used,
+            resets_at_ms: None,
+            source: "official_cli".to_string(),
+            monthly_fee_micro_usd: 0,
+            account_key: Some("v1:D".to_string()),
+            observed_at_ms: Some(observed),
+            changed_at_ms: changed,
+        }],
+        payg_snapshots: vec![],
+    };
+    peer.apply_remote_sync_envelope_v1(
+        &resetless(0.0, t0 + 4_000_000, Some(t0 + 4_000_000), t0 + 4_000_000),
+        t0 + 4_100_000,
+    )
+    .expect("baseline 0%");
+    peer.apply_remote_sync_envelope_v1(
+        &resetless(0.0, t0 + 7_000_000, Some(t0 + 7_000_000), t0 + 7_000_000),
+        t0 + 7_100_000,
+    )
+    .expect("returned to 0% after offline cycle");
+    assert_eq!(
+        peer.list_remote_subscription_snapshots().unwrap()[0].changed_at_ms,
+        Some(t0 + 7_000_000)
+    );
+
+    // Gradual 0.02% increments (e.g. Antigravity gemini-7d) must record changed_at_ms.
+    let local = Storage::open_in_memory().expect("local");
+    let mk_small = |pct: f64, at: i64| ObservedRateLimitWindow {
+        provider_id: provider_ids::ANTIGRAVITY.to_string(),
+        window_name: "gemini-7d".to_string(),
+        used_percent: pct,
+        window_minutes: Some(10080),
+        resets_at_ms: Some(t0 + 7 * DAY_MS),
+        observed_at_ms: at,
+        source: Some("official_cli".to_string()),
+        plan_hint: Some("Google AI Pro".to_string()),
+        account_key: Some("v1:grad".to_string()),
+    };
+    local
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[mk_small(10.00, t0)],
+        )
+        .expect("grad 0");
+    local
+        .replace_provider_source_rate_limits(
+            provider_ids::ANTIGRAVITY,
+            "official_cli",
+            &[mk_small(10.02, t0 + 60_000)],
+        )
+        .expect("grad 1");
+    let grad_env = local.build_sync_envelope_v1(0, t0 + 65_000).expect("grad env");
+    assert_eq!(grad_env.subscription_snapshots[0].changed_at_ms, Some(t0 + 60_000));
 }

@@ -57,6 +57,78 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    @MainActor
+    func testWallpaperStylePresetAndDimmingPersistence() throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appending(path: id)
+        let url = folder.appending(path: "workspace.jpg")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+
+        let appearance = WorkspaceAppearance(defaults: defaults, file: url)
+        XCTAssertFalse(appearance.hasCustomBackground)
+        try appearance.selectPreset(.aurora, style: WallpaperStyle(opacity: 0.86, blur: 10, cardOpacity: 0.64, dimInDark: false))
+        XCTAssertTrue(appearance.hasCustomBackground)
+        XCTAssertEqual(appearance.preset, .aurora)
+
+        let restored = WorkspaceAppearance(defaults: defaults, file: url)
+        XCTAssertEqual(restored.preset, .aurora)
+        XCTAssertEqual(restored.wallpaperOpacity, 0.86, accuracy: 0.001)
+        XCTAssertEqual(restored.wallpaperBlur, 10, accuracy: 0.001)
+        XCTAssertEqual(restored.cardOpacity, 0.64, accuracy: 0.001)
+        XCTAssertFalse(restored.dimInDark)
+
+        let brightDimOn = WorkspaceAppearance.effectiveImageOpacity(
+            style: WallpaperStyle(opacity: 0.8, blur: 0, cardOpacity: 0.76, dimInDark: true),
+            brightness: 0.95,
+            isDark: true,
+            reduceTransparency: false,
+            increasedContrast: false
+        )
+        let brightDimOff = WorkspaceAppearance.effectiveImageOpacity(
+            style: WallpaperStyle(opacity: 0.8, blur: 0, cardOpacity: 0.76, dimInDark: false),
+            brightness: 0.95,
+            isDark: true,
+            reduceTransparency: false,
+            increasedContrast: false
+        )
+        XCTAssertLessThan(brightDimOn, brightDimOff)
+
+        restored.resetEffects()
+        XCTAssertTrue(restored.style.isDefault)
+        try restored.remove()
+        XCTAssertFalse(restored.hasCustomBackground)
+    }
+
+    @MainActor
+    func testSelectingPresetBeforeLoadFinishesRemovesStoredPhoto() async throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appending(path: id)
+        let url = folder.appending(path: "workspace.jpg")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).jpegData(withCompressionQuality: 0.9) { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try data.write(to: url)
+
+        let appearance = WorkspaceAppearance(defaults: defaults, file: url)
+        // Before `load()` finishes, wallpaper is still nil; selecting a preset must still delete the file.
+        try appearance.selectPreset(.ocean)
+        await appearance.load()
+        XCTAssertNil(appearance.wallpaper)
+        XCTAssertEqual(appearance.preset, .ocean)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testActivityTitlesAndFreshness() throws {
         let json = #"{"session_key":"abc","session_title":" Test ","provider_id":"codex","model_id":"gpt","project_label":"workspace","activity_state":"active","started_at_ms":0,"last_active_at_ms":1000,"request_count":1,"total_tokens":42,"input_tokens":40,"output_tokens":2,"cache_read_tokens":0,"estimated_cost_micro_usd":1}"#
         let decoder = JSONDecoder()
@@ -136,5 +208,58 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(store.lastErrorMessage, "newer failure")
         await store.reloadAllData(includingWidgets: false)
         XCTAssertNil(store.lastErrorMessage)
+    }
+
+    func testOverviewQuotaRankingPrefersRecentlyChangedOverStagnantExhausted() {
+        let nowMs: Int64 = 1_770_000_000_000
+        let hourMs: Int64 = 3_600_000
+        let futureReset = nowMs + 4 * hourMs
+
+        func row(
+            id: String,
+            used: Double,
+            observedAgoMs: Int64 = 60_000,
+            changedAgoMs: Int64? = nil,
+            resetsAtMs: Int64? = futureReset
+        ) -> RemoteSubscriptionSnapshotDTO {
+            RemoteSubscriptionSnapshotDTO(
+                deviceId: "dev",
+                deviceDisplayName: "Mac",
+                planId: id,
+                windowId: "5h",
+                providerId: id,
+                planName: id,
+                windowLabel: "5h",
+                usedPercent: used,
+                resetsAtMs: resetsAtMs,
+                source: "official_cli",
+                updatedAtMs: nowMs - observedAgoMs,
+                observedAtMs: nowMs - observedAgoMs,
+                changedAtMs: changedAgoMs.map { nowMs - $0 }
+            )
+        }
+
+        let items = [
+            row(id: "exhausted-old", used: 100.0, observedAgoMs: 10_000, changedAgoMs: 4 * hourMs),
+            row(id: "exhausted-cold", used: 100.0, observedAgoMs: 10_000, changedAgoMs: nil),
+            row(id: "unused-cold", used: 0.0, observedAgoMs: 30_000, changedAgoMs: nil),
+            row(id: "in-use-cold", used: 42.0, observedAgoMs: 20_000, changedAgoMs: nil),
+            row(id: "active-older", used: 65.0, observedAgoMs: 60_000, changedAgoMs: 15 * 60_000),
+            row(id: "active-newest", used: 18.0, observedAgoMs: 30_000, changedAgoMs: 2 * 60_000),
+            row(id: "expired", used: 90.0, observedAgoMs: 5_000, changedAgoMs: 60_000, resetsAtMs: nowMs - 1_000),
+            row(id: "stale-resetless", used: 0.0, observedAgoMs: 48 * hourMs, changedAgoMs: 48 * hourMs, resetsAtMs: nil)
+        ]
+
+        let ranked = OverviewQuotaRanking.rank(items, nowMs: nowMs).map(\.planId)
+        XCTAssertEqual(ranked, [
+            "active-newest",
+            "active-older",
+            "in-use-cold",
+            "exhausted-old",
+            "unused-cold",
+            "exhausted-cold",
+            "expired",
+            "stale-resetless"
+        ])
     }
 }

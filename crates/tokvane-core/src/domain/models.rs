@@ -322,6 +322,9 @@ pub struct SubscriptionWindowStatus {
     /// Account the reading belongs to, if the source names it.
     #[serde(skip)]
     pub account_key: Option<String>,
+    /// Matched `observed_rate_limits.window_name` when backed by an observed snapshot.
+    #[serde(skip)]
+    pub observed_window_name: Option<String>,
 }
 
 /// User-configurable or auto-discovered subscription plan definition.
