@@ -429,6 +429,9 @@ pub fn tail_file_incremental_cached(
         }
     }
 
+    if lines_processed > 0 {
+        parser.refresh_session_name(path, &mut ctx);
+    }
     if let Some(title_rec) = ctx.take_session_title_record(parser.provider_id()) {
         pending_titles.push(title_rec);
     }

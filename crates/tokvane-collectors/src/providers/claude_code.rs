@@ -12,7 +12,7 @@ use tokvane_core::domain::{
 use crate::error::CollectorResult;
 use crate::providers::{
     cindy, collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content, get_i64,
-    now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
+    logged_session_name, now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
     ProviderLogParser,
 };
 
@@ -109,13 +109,15 @@ impl ProviderLogParser for ClaudeCodeParser {
             ctx.mark_background_session("Claude Subagent", ts_ms);
         }
 
-        if let Some(explicit_title) = val
-            .get("customTitle")
-            .or_else(|| (entry_type == "custom-title").then(|| val.get("title")).flatten())
-            .or_else(|| (entry_type == "summary").then(|| val.get("summary")).flatten())
-            .and_then(|v| v.as_str())
-        {
-            ctx.record_session_title(explicit_title, "explicit", ts_ms);
+        if let Some((name, source)) = logged_session_name(&val) {
+            ctx.record_session_title(name, source, ts_ms);
+        } else if let Some(name) = val.get("customTitle").and_then(|v| v.as_str()) {
+            ctx.record_session_title(name, "explicit", ts_ms);
+        } else if entry_type == "summary" {
+            // Older versions name a session by its summary.
+            if let Some(name) = val.get("summary").and_then(|v| v.as_str()) {
+                ctx.record_session_title(name, "generated", ts_ms);
+            }
         }
 
         if entry_type == "user" || entry_type == "tool_result" {
@@ -455,5 +457,28 @@ mod tests {
             ctx.session_title.as_ref().map(|t| (t.0.as_str(), t.1.as_str())),
             Some(("Speed Spike Investigation", "explicit"))
         );
+    }
+
+    #[test]
+    fn generated_session_name_beats_the_prompt_but_not_a_rename() {
+        let parser = ClaudeCodeParser;
+        let mut ctx = parser.init_context(Path::new("/tmp/.claude/projects/alpha/s1.jsonl"), "dev-1");
+        let title = |ctx: &FileParseContext| ctx.session_title.clone().map(|t| (t.0, t.1));
+        let named = |name: &str, source: &str| Some((name.to_string(), source.to_string()));
+
+        parser.parse_line(r#"{"type":"user","timestamp":"2026-12-20T10:00:00Z","message":{"role":"user","content":"please fix this"}}"#, &mut ctx);
+        // After a restart the first prompt is locked, but names are still accepted.
+        ctx.lock_non_explicit_title = true;
+        parser.parse_line(r#"{"type":"ai-title","aiTitle":"Heatmap","sessionId":"s1"}"#, &mut ctx);
+        assert_eq!(title(&ctx), named("Heatmap", "generated"));
+        parser.parse_line(r#"{"type":"ai-title","aiTitle":"Heatmap aspect","sessionId":"s1"}"#, &mut ctx);
+        assert_eq!(title(&ctx), named("Heatmap aspect", "generated"));
+        assert!(ctx.take_session_title_record("claude_code").is_some());
+        // Claude Code repeats the name every turn.
+        parser.parse_line(r#"{"type":"ai-title","aiTitle":"Heatmap aspect","sessionId":"s1"}"#, &mut ctx);
+        assert!(ctx.take_session_title_record("claude_code").is_none());
+        parser.parse_line(r#"{"type":"custom-title","customTitle":"My heatmap","sessionId":"s1"}"#, &mut ctx);
+        parser.parse_line(r#"{"type":"ai-title","aiTitle":"Heatmap aspect","sessionId":"s1"}"#, &mut ctx);
+        assert_eq!(title(&ctx), named("My heatmap", "explicit"));
     }
 }

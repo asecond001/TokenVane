@@ -15,6 +15,7 @@ use walkdir::WalkDir;
 
 use crate::error::CollectorResult;
 use crate::providers::antigravity::AntigravityParser;
+use crate::providers::app_titles::AppTitles;
 use crate::providers::claude_code::ClaudeCodeParser;
 use crate::providers::codex::{
     codex_session_index_paths, load_codex_session_index_titles, CodexParser,
@@ -56,6 +57,7 @@ pub struct CollectorCoordinator {
     scan_lock: Arc<Mutex<()>>,
     tail_cache: Arc<Mutex<TailCache>>,
     codex_index_stat: Arc<Mutex<HashMap<PathBuf, (u64, u128)>>>,
+    app_titles: Arc<Mutex<AppTitles>>,
     last_report: Arc<RwLock<Option<ScanReport>>>,
     watcher_running: Arc<RwLock<bool>>,
     dirty_notify: Arc<Notify>,
@@ -74,7 +76,10 @@ impl CollectorCoordinator {
             Arc::new(QCodeParser::new()),
             Arc::new(MiniMaxCodeParser::new()),
         ];
-        Self::with_parsers(storage, parsers)
+        Self {
+            app_titles: Arc::new(Mutex::new(AppTitles::with_cindy())),
+            ..Self::with_parsers(storage, parsers)
+        }
     }
 
     /// Build a coordinator over an explicit parser set.
@@ -88,6 +93,7 @@ impl CollectorCoordinator {
             scan_lock: Arc::new(Mutex::new(())),
             tail_cache: Arc::new(Mutex::new(TailCache::new())),
             codex_index_stat: Arc::new(Mutex::new(HashMap::new())),
+            app_titles: Arc::new(Mutex::new(AppTitles::default())),
             last_report: Arc::new(RwLock::new(None)),
             watcher_running: Arc::new(RwLock::new(false)),
             dirty_notify: Arc::new(Notify::new()),
@@ -223,6 +229,8 @@ impl CollectorCoordinator {
                 }
             }
         }
+
+        self.save_app_titles(&configs, true);
 
         if let Ok(custom_rules) = self.storage.list_custom_provider_rules() {
             for rule in custom_rules.into_iter().filter(|r| r.enabled) {
@@ -433,6 +441,8 @@ impl CollectorCoordinator {
             }
         }
 
+        self.save_app_titles(&configs, false);
+
         report.active_providers = active_set.into_iter().collect();
         if report.events_inserted > 0 || report.rate_limits_updated > 0 || !report.errors.is_empty()
         {
@@ -441,6 +451,38 @@ impl CollectorCoordinator {
             }
         }
         Ok(report)
+    }
+
+    /// Save the session names that apps keep outside the logs. Unless `now` is set, a read shortly
+    /// after the previous one is left to a later scan.
+    fn save_app_titles(&self, configs: &[ProviderConfig], now: bool) {
+        let Ok(mut app_titles) = self.app_titles.lock() else {
+            return;
+        };
+        if !now && !app_titles.is_due() {
+            return;
+        }
+        let enabled = |provider_id: &str| {
+            configs
+                .iter()
+                .find(|c| c.provider_id == provider_id)
+                .is_none_or(|c| c.enabled)
+        };
+        let antigravity_roots = self
+            .parsers
+            .iter()
+            .find(|p| p.provider_id() == provider_ids::ANTIGRAVITY && enabled(p.provider_id()))
+            .map(|p| {
+                let cfg = configs.iter().find(|c| c.provider_id == p.provider_id());
+                parser_roots(p.as_ref(), cfg)
+            })
+            .unwrap_or_default();
+        let mut titles = app_titles.changed(&antigravity_roots);
+        titles.retain(|t| enabled(&t.provider_id));
+        match self.storage.upsert_session_titles(&titles) {
+            Ok(_) => app_titles.mark_saved(titles),
+            Err(_) => app_titles.forget(),
+        }
     }
 
     fn codex_session_index_changed(&self, roots: &[PathBuf]) -> bool {
@@ -693,20 +735,22 @@ fn is_relevant_watcher_path(path: &Path, parsers: &[Arc<dyn ProviderLogParser>])
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jsonl" | "ndjson" | "log"))
 }
 
+/// Default and user-configured log locations of a provider.
+fn parser_roots(parser: &dyn ProviderLogParser, config: Option<&ProviderConfig>) -> Vec<PathBuf> {
+    let custom = config.into_iter().flat_map(|c| &c.custom_log_paths);
+    parser
+        .default_roots()
+        .into_iter()
+        .chain(custom.map(|p| p.trim()).filter(|p| !p.is_empty()).map(PathBuf::from))
+        .collect()
+}
+
 fn path_under_parser_roots(
     path: &Path,
     parser: &dyn ProviderLogParser,
     config: Option<&ProviderConfig>,
 ) -> bool {
-    let mut roots = parser.default_roots();
-    if let Some(cfg) = config {
-        for p in &cfg.custom_log_paths {
-            let trimmed = p.trim();
-            if !trimmed.is_empty() {
-                roots.push(PathBuf::from(trimmed));
-            }
-        }
-    }
+    let roots = parser_roots(parser, config);
     roots.iter().any(|root| path == root || path.starts_with(root))
 }
 
@@ -715,15 +759,7 @@ pub fn discover_files_for_parser(
     parser: &dyn ProviderLogParser,
     config: Option<&ProviderConfig>,
 ) -> Vec<PathBuf> {
-    let mut roots = parser.default_roots();
-    if let Some(cfg) = config {
-        for p in &cfg.custom_log_paths {
-            let trimmed = p.trim();
-            if !trimmed.is_empty() {
-                roots.push(PathBuf::from(trimmed));
-            }
-        }
-    }
+    let roots = parser_roots(parser, config);
 
     let mut matched = BTreeSet::new();
     for root in roots {

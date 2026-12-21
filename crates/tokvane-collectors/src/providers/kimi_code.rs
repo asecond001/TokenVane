@@ -37,31 +37,52 @@ fn push_kimi_base_dir(roots: &mut BTreeSet<PathBuf>, base: PathBuf) {
     roots.insert(base.join("logs"));
 }
 
-fn read_session_metadata(
-    meta_path: &Path,
-) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
-    let Ok(meta) = std::fs::metadata(meta_path) else {
-        return (None, None, None, None);
-    };
-    if !meta.is_file() || meta.len() > 65_536 {
-        return (None, None, None, None);
+fn read_small_json(path: &Path, max_bytes: u64) -> Option<Value> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
     }
-    let Ok(raw) = std::fs::read_to_string(meta_path) else {
-        return (None, None, None, None);
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return (None, None, None, None);
-    };
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
 
-    let non_empty = |keys: &[&str]| -> Option<String> {
-        keys.iter().find_map(|k| {
-            val.get(*k)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
+fn first_non_empty(val: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| {
+        val.get(*k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    })
+}
+
+/// Name Kimi shows for a session. The CLI and Kimi Code keep it in `state.json`.
+fn read_session_name(session_dir: &Path) -> Option<String> {
+    read_small_json(&session_dir.join("state.json"), 1_048_576)
+        .and_then(|state| first_non_empty(&state, &["custom_title", "title"]))
+        .or_else(|| {
+            let meta = read_small_json(&session_dir.join("metadata.json"), 65_536)?;
+            first_non_empty(&meta, &["title", "name", "summary", "session_title", "topic"])
         })
+}
+
+/// Session folder of a `wire.jsonl` / `context.jsonl`: `<session>/` or `<session>/agents/<agent>/`.
+fn session_dir_of(log_path: &Path) -> Option<&Path> {
+    let name = log_path.file_name()?.to_str()?.to_ascii_lowercase();
+    if !matches!(name.as_str(), "wire.jsonl" | "context.jsonl") {
+        return None;
+    }
+    let parent = log_path.parent()?;
+    match parent.parent() {
+        Some(agents) if is_named_dir(agents, "agents") => agents.parent(),
+        _ => Some(parent),
+    }
+}
+
+fn read_session_metadata(meta_path: &Path) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(val) = read_small_json(meta_path, 65_536) else {
+        return (None, None, None);
     };
+    let non_empty = |keys: &[&str]| first_non_empty(&val, keys);
 
     let session_id = non_empty(&["session_id", "id"]);
     let work_dir = non_empty(&[
@@ -73,8 +94,7 @@ fn read_session_metadata(
         "project_root",
     ]);
     let model = non_empty(&["model", "model_id", "model_name", "modelName"]);
-    let title = non_empty(&["title", "name", "summary", "session_title", "topic"]);
-    (session_id, work_dir, model, title)
+    (session_id, work_dir, model)
 }
 
 fn read_kimi_sibling_prompt(session_dir: &Path) -> Option<String> {
@@ -263,7 +283,7 @@ impl ProviderLogParser for KimiCodeParser {
                                         sanitize_project_label(ws_dir.file_name().and_then(|n| n.to_str()));
                                 }
                             }
-                            let (meta_sid, meta_work_dir, meta_model, meta_title) =
+                            let (meta_sid, meta_work_dir, meta_model) =
                                 read_session_metadata(&session_dir.join("metadata.json"));
                             let base_sid = meta_sid.or_else(|| {
                                 session_dir
@@ -284,7 +304,7 @@ impl ProviderLogParser for KimiCodeParser {
                             if let Some(m) = meta_model {
                                 ctx.current_model = Some(m);
                             }
-                            if let Some(t) = meta_title {
+                            if let Some(t) = read_session_name(session_dir) {
                                 ctx.record_session_title(&t, "explicit", now_ms());
                             } else if let Some(prompt) = read_kimi_sibling_prompt(session_dir) {
                                 ctx.record_session_title(&prompt, "user_prompt", 1);
@@ -308,7 +328,7 @@ impl ProviderLogParser for KimiCodeParser {
                         }
                     }
                 }
-                let (meta_sid, meta_work_dir, meta_model, meta_title) =
+                let (meta_sid, meta_work_dir, meta_model) =
                     read_session_metadata(&parent.join("metadata.json"));
                 if let Some(sid) = meta_sid {
                     ctx.session_id = sid;
@@ -319,7 +339,7 @@ impl ProviderLogParser for KimiCodeParser {
                 if let Some(m) = meta_model {
                     ctx.current_model = Some(m);
                 }
-                if let Some(t) = meta_title {
+                if let Some(t) = read_session_name(parent) {
                     ctx.record_session_title(&t, "explicit", now_ms());
                 } else if ctx.session_title.is_none() {
                     if let Some(prompt) = read_kimi_sibling_prompt(parent) {
@@ -425,6 +445,12 @@ impl ProviderLogParser for KimiCodeParser {
         })
     }
 
+    fn refresh_session_name(&self, path: &Path, ctx: &mut FileParseContext) {
+        if let Some(name) = session_dir_of(path).and_then(read_session_name) {
+            ctx.record_session_title(&name, "explicit", now_ms());
+        }
+    }
+
     fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
         collapse_duplicate_events_keep_last(events)
     }
@@ -483,5 +509,28 @@ mod tests {
         assert!(parser.parse_line(&other_step, &mut ctx).is_none());
         // The mismatch consumed the pending event, so a late matching step.end cannot attach.
         assert!(parser.parse_line(STEP_END, &mut ctx).is_none());
+    }
+
+    #[test]
+    fn picks_up_the_session_name_kimi_writes_after_the_first_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = dir.path().join("sessions").join("ws").join("sess-1");
+        let agent = session.join("agents").join("main");
+        std::fs::create_dir_all(&agent).expect("mkdir");
+        let parser = KimiCodeParser::new();
+        for (log, state) in [
+            (agent.join("wire.jsonl"), r#"{"title":"Auth module"}"#),
+            (session.join("context.jsonl"), r#"{"custom_title":"Auth module","title_generated":true}"#),
+        ] {
+            let _ = std::fs::remove_file(session.join("state.json"));
+            std::fs::write(&log, "{\"role\":\"user\",\"content\":\"please refactor\"}\n").expect("write");
+            let mut ctx = parser.init_context(&log, "dev");
+            assert_eq!(ctx.session_title.as_ref().map(|t| t.0.as_str()), Some("please refactor"));
+
+            std::fs::write(session.join("state.json"), state).expect("write");
+            parser.refresh_session_name(&log, &mut ctx);
+            assert_eq!(ctx.session_title.as_ref().map(|t| t.0.as_str()), Some("Auth module"));
+            std::fs::remove_file(&log).expect("remove");
+        }
     }
 }

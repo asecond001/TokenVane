@@ -12,14 +12,15 @@ use crate::account_quota::{
     is_matched_by_cycle, refresh_inferred_account_links, MergedSubscriptionSnapshot,
 };
 use crate::domain::{
-    canonical_model_id, is_valid_tps_sample, provider_ids, sanitize_session_title, AppPreferences, CollectionMode,
+    canonical_model_id, is_valid_tps_sample, provider_ids, sanitize_session_title,
+    session_title_rank, AppPreferences, CollectionMode,
     CurrencyCode, CustomProtocolKind, CustomProviderRule, DeclarativeMappingSpec, DeviceRecord,
     IngestionCursor, ModelPricingEntry, NormalizedUsageEvent, ObservedRateLimitWindow, PaygAccount,
     PaygAccountStatus, ProviderBalanceSnapshot, ProviderConfig, QuotaUnit, RemotePaygSnapshot,
     RemoteSubscriptionSnapshot, RemoteSyncApplyResult, SessionTitleRecord, SubscriptionPlan,
     SubscriptionPlanTemplate, SubscriptionWindowRule, SyncConfigState, SyncDeletedHourlyBucket,
     SyncEnvelopeV1, SyncHourlyDelta, SyncPaygSnapshot, SyncSubscriptionSnapshot, MAX_VALID_OUTPUT_TPS,
-    MIN_VALID_TPS_DURATION_MS, MIN_VALID_TPS_OUTPUT_TOKENS,
+    MIN_VALID_TPS_DURATION_MS, MIN_VALID_TPS_OUTPUT_TOKENS, SESSION_TITLE_SOURCES,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::pricing::{

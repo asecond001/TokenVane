@@ -948,6 +948,23 @@ pub struct CatalogSyncResult {
     pub warning: Option<String>,
 }
 
+/// Where a session title came from, least to most trusted: text taken from the log, the user's first
+/// message, a name the tool made up, a name the user chose, the name shown by the app that runs the
+/// tool (Cindy), and the mark of an automated session.
+pub const SESSION_TITLE_SOURCES: [&str; 6] =
+    ["derived", "user_prompt", "generated", "explicit", "host", "background"];
+
+/// Position in [`SESSION_TITLE_SOURCES`]; unknown sources count as `derived`.
+pub fn session_title_rank(source: &str) -> usize {
+    SESSION_TITLE_SOURCES.iter().position(|s| *s == source).unwrap_or(0)
+}
+
+/// Names follow what the app shows now, so a later one replaces an earlier one. Of titles taken
+/// from messages the earliest stays.
+pub fn is_session_name(source: &str) -> bool {
+    session_title_rank(source) >= session_title_rank("generated")
+}
+
 /// Persisted display title for an observed session (`(provider_id, session_id)`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTitleRecord {

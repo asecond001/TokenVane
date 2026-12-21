@@ -6,7 +6,8 @@ use tokvane_core::domain::{
 };
 
 use crate::providers::{
-    compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms, user_home_dir,
+    compute_tps, extract_text_from_content, get_i64, logged_session_name, now_ms,
+    parse_timestamp_ms, user_home_dir,
     FileParseContext, ParsedLineResult,
 };
 
@@ -92,7 +93,7 @@ fn non_empty_str(val: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn first_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+pub(crate) fn first_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
     for k in keys {
         if let Some(s) = non_empty_str(obj.get(*k)) {
             return Some(s);
@@ -402,6 +403,10 @@ pub fn parse_compatible_jsonl_line(
         .unwrap_or("")
         .to_ascii_lowercase();
 
+    if let Some((name, source)) = logged_session_name(&val) {
+        ctx.record_session_title(name, source, ts_ms);
+        return None;
+    }
     if let Some(explicit_title) = first_str(&val, &["title", "session_title"])
         .or_else(|| envelope.and_then(|e| first_str(e, &["title", "session_title"])))
         .or_else(|| nested_payload.and_then(|p| first_str(p, &["title", "session_title"])))
@@ -571,4 +576,30 @@ pub fn parse_compatible_jsonl_line(
         rate_limits: Vec::new(),
         balance: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_session_names_compatible_tools_log() {
+        let profile = CompatibleParserProfile {
+            provider_id: "workbuddy",
+            default_model: "m",
+            prefer_routed_model: false,
+        };
+        for (line, name, source) in [
+            (r#"{"type":"ai-title","aiTitle":"Weekly report"}"#, "Weekly report", "generated"),
+            (r#"{"type":"custom-title","customTitle":"Report"}"#, "Report", "explicit"),
+            (r#"{"type":"session/title","data":"Port the parser"}"#, "Port the parser", "explicit"),
+            (r#"{"type":"session/title","data":{"title":"Parser"}}"#, "Parser", "explicit"),
+            (r#"{"type":"system","subtype":"custom_title","systemPayload":{"customTitle":"Qwen"}}"#, "Qwen", "explicit"),
+        ] {
+            let mut ctx = init_generic_context(Path::new("/logs/s1.jsonl"), "dev", "s", "m");
+            assert!(parse_compatible_jsonl_line(line, &mut ctx, profile).is_none());
+            let (title, title_source, _) = ctx.session_title.expect(line);
+            assert_eq!((title.as_str(), title_source.as_str()), (name, source));
+        }
+    }
 }

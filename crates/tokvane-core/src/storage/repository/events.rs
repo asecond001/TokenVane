@@ -744,7 +744,15 @@ pub(crate) fn upsert_session_titles_conn(
     if session_titles.is_empty() {
         return Ok(0);
     }
-    let mut stmt = conn.prepare_cached(
+    let rank_of = |column: &str| {
+        let ranks: String = SESSION_TITLE_SOURCES
+            .iter()
+            .enumerate()
+            .map(|(rank, source)| format!(" WHEN '{source}' THEN {rank}"))
+            .collect();
+        format!("CASE {column}{ranks} ELSE 0 END")
+    };
+    let mut stmt = conn.prepare_cached(&format!(
         r#"
         INSERT INTO session_titles (session_key, provider_id, title, source, updated_at_ms)
         VALUES (?1, ?2, ?3, ?4, ?5)
@@ -752,34 +760,21 @@ pub(crate) fn upsert_session_titles_conn(
             title = excluded.title,
             source = excluded.source,
             updated_at_ms = excluded.updated_at_ms
-        WHERE excluded.source = 'background'
-           OR (session_titles.source != 'background' AND (
-                (excluded.source = 'explicit' AND (
-                    session_titles.source != 'explicit'
-                    OR excluded.updated_at_ms >= session_titles.updated_at_ms
-                ))
-               OR (excluded.source = 'user_prompt' AND (
-                    session_titles.source = 'derived'
-                    OR (session_titles.source = 'user_prompt' AND (
-                        excluded.updated_at_ms < session_titles.updated_at_ms
-                        OR LENGTH(TRIM(session_titles.title)) = 0
-                    ))
-                ))
-               OR (excluded.source = 'derived' AND session_titles.source = 'derived' AND (
-                    excluded.updated_at_ms < session_titles.updated_at_ms
-                    OR LENGTH(TRIM(session_titles.title)) = 0
-                ))
-           ))
+        WHERE {new_rank} > {old_rank}
+           OR (excluded.source = session_titles.source AND CASE
+                WHEN {new_rank} >= {first_name_rank}
+                THEN excluded.updated_at_ms >= session_titles.updated_at_ms
+                ELSE excluded.updated_at_ms < session_titles.updated_at_ms
+                     OR LENGTH(TRIM(session_titles.title)) = 0
+               END)
         "#,
-    )?;
+        new_rank = rank_of("excluded.source"),
+        old_rank = rank_of("session_titles.source"),
+        first_name_rank = session_title_rank("generated"),
+    ))?;
     let mut affected = 0usize;
     for rec in session_titles {
-        let source = match rec.source.as_str() {
-            "background" => "background",
-            "explicit" => "explicit",
-            "user_prompt" => "user_prompt",
-            _ => "derived",
-        };
+        let source = SESSION_TITLE_SOURCES[session_title_rank(&rec.source)];
         let clean_title = sanitize_session_title(&rec.title).or_else(|| {
             if source == "background" {
                 Some("后台会话".to_string())

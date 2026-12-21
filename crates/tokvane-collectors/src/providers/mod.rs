@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub(crate) mod app_titles;
 pub(crate) mod cindy;
 pub mod claude_cli;
 pub mod cli_login;
@@ -20,8 +21,8 @@ use std::sync::{Mutex, OnceLock};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 use tokvane_core::domain::{
-    sanitize_session_title, NormalizedUsageEvent, ObservedRateLimitWindow, ProviderBalanceSnapshot,
-    SessionTitleRecord,
+    is_session_name, sanitize_session_title, session_title_rank, NormalizedUsageEvent,
+    ObservedRateLimitWindow, ProviderBalanceSnapshot, SessionTitleRecord, SESSION_TITLE_SOURCES,
 };
 
 /// Active turn timestamps & baseline output counter retained per streaming `message.id`
@@ -73,15 +74,6 @@ pub struct FileParseContext {
     pub line_number: u64,
 }
 
-fn title_source_priority(source: &str) -> u8 {
-    match source {
-        "background" => 4,
-        "explicit" => 3,
-        "user_prompt" => 2,
-        _ => 1,
-    }
-}
-
 impl FileParseContext {
     pub const MAX_ACTIVE_MESSAGE_TURNS: usize = 32;
 
@@ -128,16 +120,12 @@ impl FileParseContext {
         let _ = self.record_session_title(label, "background", ts_ms);
     }
 
-    /// Record a candidate session title (`background` > `explicit` > `user_prompt` > `derived`;
-    /// within non-explicit tiers, the earliest user prompt observed in the session wins).
+    /// Record a candidate session title. A source further back in [`SESSION_TITLE_SOURCES`] wins;
+    /// within one source the latest name, or the earliest message, does.
     pub fn record_session_title(&mut self, raw_title: &str, source: &str, ts_ms: i64) -> bool {
-        let norm_source = match source {
-            "background" => "background",
-            "explicit" => "explicit",
-            "user_prompt" => "user_prompt",
-            _ => "derived",
-        };
-        if !matches!(norm_source, "explicit" | "background") && self.lock_non_explicit_title {
+        let new_rank = session_title_rank(source);
+        let norm_source = SESSION_TITLE_SOURCES[new_rank];
+        if !is_session_name(norm_source) && self.lock_non_explicit_title {
             return false;
         }
         let clean = sanitize_session_title(raw_title).or_else(|| {
@@ -150,13 +138,17 @@ impl FileParseContext {
         let Some(clean) = clean else {
             return false;
         };
-        let new_prio = title_source_priority(norm_source);
         let should_replace = match &self.session_title {
             None => true,
-            Some((_, prev_source, prev_ts)) => {
-                let prev_prio = title_source_priority(prev_source);
-                new_prio > prev_prio
-                    || (new_prio == prev_prio && (new_prio >= 3 || ts_ms < *prev_ts))
+            Some((prev_title, prev_source, prev_ts)) => {
+                let prev_rank = session_title_rank(prev_source);
+                new_rank > prev_rank
+                    || (new_rank == prev_rank
+                        && if is_session_name(norm_source) {
+                            clean != *prev_title
+                        } else {
+                            ts_ms < *prev_ts
+                        })
             }
         };
         if should_replace {
@@ -189,6 +181,28 @@ impl FileParseContext {
             source,
             updated_at_ms,
         })
+    }
+}
+
+/// Session name a tool writes to its log as a line of its own, with its title source.
+///
+/// Claude Code and WorkBuddy log `custom-title` and `ai-title`, DeepSeek Harness `session/title`,
+/// Qwen Code a `custom_title` system record.
+pub(crate) fn logged_session_name(entry: &Value) -> Option<(&str, &'static str)> {
+    use compatible_common::first_str as text;
+    let kind = |key: &str| entry.get(key).and_then(Value::as_str);
+    match kind("type") {
+        Some("custom-title") => Some((text(entry, &["customTitle", "title"])?, "explicit")),
+        Some("ai-title") => Some((text(entry, &["aiTitle", "title"])?, "generated")),
+        Some("session/title") => {
+            let data = entry.get("data")?;
+            let name = data.as_str().or_else(|| text(data, &["title", "text", "value"]))?;
+            Some((name, "explicit"))
+        }
+        _ if kind("subtype") == Some("custom_title") => {
+            Some((text(entry.get("systemPayload")?, &["customTitle"])?, "explicit"))
+        }
+        _ => None,
     }
 }
 
@@ -257,6 +271,9 @@ pub trait ProviderLogParser: Send + Sync {
     }
     fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext;
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult>;
+    /// Called after new lines were read, for tools that keep the session name in a file next to the
+    /// log and may write it well after the session started.
+    fn refresh_session_name(&self, _path: &Path, _ctx: &mut FileParseContext) {}
     /// Optional post-batch deduplication (e.g. collapsing multiple streaming chunks for the same message ID).
     fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
         events
