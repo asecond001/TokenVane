@@ -173,6 +173,39 @@ struct PairingSettings: View {
     }
 }
 
+/// Checks a sync service without saving anything.
+private struct TestConnectionRow: View {
+    let store: AppStore
+    let url: String
+    @Binding var status: String?
+    let token: () -> String
+    @State private var testing = false
+
+    var body: some View {
+        Button(action: test) {
+            HStack {
+                TextLinkLabel(title: L10n.tr("settings.diag.test_health", default: "测试连接"))
+                Spacer()
+                if testing { ProgressView() }
+            }
+        }
+        .disabled(testing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .accessibilityIdentifier("settings.testConnection")
+    }
+
+    private func test() {
+        testing = true
+        Task {
+            let result = await store.testWorkerHealth(url: url, token: token())
+            testing = false
+            switch result {
+            case .success(let text): status = L10n.trFormat("settings.diag.health_ok", default: "连接正常：%@", text)
+            case .failure(let error): status = L10n.trFormat("settings.diag.health_fail", default: "连接失败：%@", error.localizedDescription)
+            }
+        }
+    }
+}
+
 // MARK: - Sync service
 
 private enum SyncSetupMode: String, CaseIterable, Identifiable {
@@ -247,6 +280,7 @@ struct SyncSettings: View {
             LabeledField(title: L10n.tr("settings.sync.token", default: "访问令牌")) {
                 SecureField(L10n.tr("settings.sync.token_placeholder", default: "输入访问令牌"), text: $token)
             }
+            TestConnectionRow(store: store, url: workerURL, status: $status) { token }
         }
         Section {
             Toggle(L10n.tr("settings.sync.e2ee_enable", default: "端到端加密（E2EE）"), isOn: $encrypted)
@@ -626,7 +660,12 @@ struct CurrencySettings: View {
 
     private func updateCatalogs() {
         Task {
-            if let summary = await store.syncAllCatalogsNow() {
+            guard let summary = await store.syncAllCatalogsNow() else { return }
+            if summary.pricingCount == nil && summary.subscriptionCount == nil {
+                status = L10n.tr("settings.catalogs.failed", default: "目录没有更新成功，请检查网络后再试")
+            } else if summary.pricingCount == nil || summary.subscriptionCount == nil {
+                status = L10n.tr("settings.catalogs.partial", default: "只更新了部分目录，请稍后再试")
+            } else {
                 status = L10n.trFormat(
                     "settings.catalogs.updated",
                     default: "目录更新完成：单价 %lld 条 · 订阅 %lld 条",
@@ -643,7 +682,6 @@ struct CurrencySettings: View {
 struct DiagnosticsSettings: View {
     let store: AppStore
     @State private var status: String?
-    @State private var testing = false
     @State private var confirmingReset = false
 
     var body: some View {
@@ -670,14 +708,9 @@ struct DiagnosticsSettings: View {
             StatusSection(message: status)
 
             Section {
-                Button(action: testConnection) {
-                    HStack {
-                        TextLinkLabel(title: L10n.tr("settings.diag.test_health", default: "测试连接"))
-                        Spacer()
-                        if testing { ProgressView() }
-                    }
+                TestConnectionRow(store: store, url: config?.workerUrl ?? "", status: $status) {
+                    store.loadSecretMasked(account: .syncBearerToken)
                 }
-                .disabled(testing || !store.syncConfigConfigured)
                 Button(role: .destructive) { confirmingReset = true } label: {
                     Text(L10n.tr("settings.sync.reset_button", default: "重置同步缓存"))
                         .foregroundStyle(SemanticColors.textDanger)
@@ -688,27 +721,13 @@ struct DiagnosticsSettings: View {
             Button(L10n.tr("pairing.alert.cancel", default: "取消"), role: .cancel) {}
             Button(L10n.tr("settings.sync.reset_confirm", default: "清空并重新同步"), role: .destructive) {
                 Task {
-                    await store.resetSyncCache()
-                    status = L10n.tr("settings.sync.reset_done", default: "已重置本地缓存")
+                    status = await store.resetSyncCache()
+                        ? L10n.tr("settings.sync.reset_done", default: "已重置本地缓存")
+                        : L10n.tr("settings.sync.reset_failed", default: "重置失败，本地缓存没有改动")
                 }
             }
         } message: {
             Text(L10n.tr("settings.sync.reset_message", default: "将清除本地同步记录并重新获取数据。"))
-        }
-    }
-
-    private func testConnection() {
-        testing = true
-        Task {
-            let result = await store.testWorkerHealth(
-                url: store.bootstrap?.syncConfig.workerUrl ?? "",
-                token: store.loadSecretMasked(account: .syncBearerToken)
-            )
-            testing = false
-            switch result {
-            case .success(let text): status = L10n.trFormat("settings.diag.health_ok", default: "连接正常：%@", text)
-            case .failure(let error): status = L10n.trFormat("settings.diag.health_fail", default: "连接失败：%@", error.localizedDescription)
-            }
         }
     }
 }

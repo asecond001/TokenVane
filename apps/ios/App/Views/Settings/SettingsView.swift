@@ -47,20 +47,23 @@ public struct SettingsView: View {
             CardList {
                 link(.pair)
                 link(.sync, store.syncConfigConfigured
-                     ? L10n.tr("settings.sync.connected", default: "已连接")
-                     : L10n.tr("settings.sync.not_connected", default: "未连接"))
+                     ? L10n.tr("settings.sync.connected", default: "已配置")
+                     : L10n.tr("settings.sync.not_connected", default: "未配置"))
             }
             CardList {
                 link(.appearance, themeLabel)
-                link(.notifications, store.resetNotificationsEnabled
+                link(.notifications, !store.resetNotificationsEnabled
+                     ? L10n.tr("settings.off", default: "已关闭")
+                     : store.notificationStatus.permission == .authorized
                      ? L10n.tr("settings.on", default: "已开启")
-                     : L10n.tr("settings.off", default: "已关闭"))
+                     : L10n.tr("settings.notifications.needs_permission", default: "待授权"))
                 link(.currency, store.currency)
             }
             CardList {
                 link(.diagnostics, AppVersion.short)
             }
         }
+        .task { await store.refreshNotificationStatus() }
         .navigationDestination(for: SettingsDestination.self) { destination in
             switch destination {
             case .pair: PairingSettings(store: store)

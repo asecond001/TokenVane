@@ -19,8 +19,7 @@ private struct HeatmapMonthLabel: Identifiable {
 
 private struct HeatmapRenderKey: Equatable {
     let cells: [HeatmapDayCellDTO]
-    let year: Int32
-    let month: UInt32
+    let endMs: Int64?
 }
 
 private struct HeatmapGridModel {
@@ -42,22 +41,12 @@ private struct HeatmapGridModel {
         slotByDateKey[key]
     }
 
-    static func build(cells: [HeatmapDayCellDTO], year: Int, month: Int) -> HeatmapGridModel {
+    static func build(cells: [HeatmapDayCellDTO], endMs: Int64?) -> HeatmapGridModel {
         var cal = Calendar(identifier: .gregorian)
         cal.locale = .current
         let today = cal.startOfDay(for: Date())
-        let endDate: Date = {
-            var comps = DateComponents()
-            comps.year = year
-            comps.month = month
-            comps.day = 1
-            guard let firstOfMonth = cal.date(from: comps),
-                  let nextMonth = cal.date(byAdding: .month, value: 1, to: firstOfMonth),
-                  let lastOfMonth = cal.date(byAdding: .day, value: -1, to: nextMonth) else {
-                return today
-            }
-            return min(lastOfMonth, today)
-        }()
+        // The core counts up to the last day of the range; later days would look like days without usage.
+        let endDate = endMs.map { min(cal.startOfDay(for: Date(timeIntervalSince1970: Double($0) / 1000)), today) } ?? today
 
         let endWeekdayRow = (cal.component(.weekday, from: endDate) + 5) % 7
         let lastWeekMonday = cal.date(byAdding: .day, value: -endWeekdayRow, to: endDate) ?? endDate
@@ -129,8 +118,7 @@ struct HeatmapCard: View {
     private var key: HeatmapRenderKey {
         HeatmapRenderKey(
             cells: store.monthly?.heatmap365d ?? [],
-            year: store.monthly?.year ?? store.selectedYear,
-            month: store.monthly?.month ?? store.selectedMonth
+            endMs: store.monthly?.rangeEndMs
         )
     }
 
@@ -176,7 +164,7 @@ struct HeatmapCard: View {
         }
         .surfaceCard()
         .onChange(of: key, initial: true) { _, next in
-            grid = HeatmapGridModel.build(cells: next.cells, year: Int(next.year), month: Int(next.month))
+            grid = HeatmapGridModel.build(cells: next.cells, endMs: next.endMs)
             if let selectedDate, grid.slot(forDateKey: selectedDate) == nil { self.selectedDate = nil }
         }
         .sensoryFeedback(.selection, trigger: selectedDate)

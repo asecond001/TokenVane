@@ -7,6 +7,28 @@ private extension View {
     }
 }
 
+/// A page that compares models over the chosen range.
+private struct ModelsSubpage<Content: View>: View {
+    let store: AppStore
+    let title: String
+    var showsRange = true
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        PageScroll(store: store) {
+            if showsRange { TimeRangeControlBar(store: store) }
+            if let error = store.lastErrorMessage {
+                Text(error).font(.footnote).foregroundStyle(SemanticColors.textDanger)
+            }
+            Group { content }
+                .faded(unless: store.modelsAreCurrent, store)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await store.ensureModelsLoaded() }
+    }
+}
+
 /// A model row that opens the model's own page.
 private struct ModelLink: View {
     let store: AppStore
@@ -29,11 +51,12 @@ private struct ModelLink: View {
 // MARK: - Speed
 
 private struct SpeedBarPoint: Identifiable {
-    let modelId: String
+    /// Provider and model: two providers can offer a model of the same name.
+    let modelKey: String
     let metric: String
     let value: Double
 
-    var id: String { "\(modelId)::\(metric)" }
+    var id: String { "\(modelKey)::\(metric)" }
 }
 
 struct ModelSpeedView: View {
@@ -43,8 +66,7 @@ struct ModelSpeedView: View {
         let models = store.speedReport?.models ?? []
         let snappiest = store.modelComparison.filter { $0.avgTtftMs != nil }.min { ($0.avgTtftMs ?? 0) < ($1.avgTtftMs ?? 0) }
         let fastest = models.max { $0.meanTps < $1.meanTps }
-        PageScroll(store: store) {
-            TimeRangeControlBar(store: store)
+        ModelsSubpage(store: store, title: L10n.tr("models.subtab.speed", default: "速度")) {
             if models.isEmpty {
                 EmptyPage(
                     icon: "speedometer",
@@ -80,20 +102,24 @@ struct ModelSpeedView: View {
                 }
             }
         }
-        .subpage(L10n.tr("models.subtab.speed", default: "速度"))
-        .task { await store.ensureModelsLoaded() }
     }
 
     private func chart(_ models: [ModelSpeedStatsDTO]) -> some View {
         let mean = L10n.tr("models.speed.mean", default: "平均")
+        func key(_ model: ModelSpeedStatsDTO) -> String { "\(model.providerId)::\(model.modelId)" }
         let points = models.flatMap { model in
-            [SpeedBarPoint(modelId: model.modelId, metric: mean, value: model.meanTps),
-             SpeedBarPoint(modelId: model.modelId, metric: "P95", value: model.p95Tps)]
+            [SpeedBarPoint(modelKey: key(model), metric: mean, value: model.meanTps),
+             SpeedBarPoint(modelKey: key(model), metric: "P95", value: model.p95Tps)]
         }
+        let labels = Dictionary(models.map { model in
+            let shared = models.filter { $0.modelId == model.modelId }.count > 1
+            return (key(model), shared
+                ? "\(model.modelId) · \(TokenVaneFormatters.providerDisplayName(model.providerId))" : model.modelId)
+        }, uniquingKeysWith: { first, _ in first })
         return Chart(points) { point in
             BarMark(
                 x: .value(L10n.tr("models.sort.tps", default: "平均速率"), point.value),
-                y: .value(L10n.tr("dim.model", default: "模型"), point.modelId),
+                y: .value(L10n.tr("dim.model", default: "模型"), point.modelKey),
                 height: .fixed(9)
             )
             .cornerRadius(3)
@@ -109,7 +135,11 @@ struct ModelSpeedView: View {
             }
         }
         .chartYAxis {
-            AxisMarks { _ in AxisValueLabel().font(.caption) }
+            AxisMarks { value in
+                AxisValueLabel {
+                    if let key = value.as(String.self) { Text(labels[key] ?? key).font(.caption) }
+                }
+            }
         }
         .frame(height: CGFloat(models.count) * 48 + 64)
     }
@@ -126,8 +156,7 @@ struct ModelCostView: View {
         let allocations = report?.subscriptionAllocations ?? []
         let cheapest = store.modelComparison.filter { ($0.costPerMMicroUsd ?? 0) > 0 }
             .min { ($0.costPerMMicroUsd ?? 0) < ($1.costPerMMicroUsd ?? 0) }
-        PageScroll(store: store) {
-            TimeRangeControlBar(store: store)
+        ModelsSubpage(store: store, title: L10n.tr("models.subtab.cost", default: "费用")) {
             if rows.isEmpty {
                 NoUsageView(store: store)
             } else {
@@ -166,8 +195,6 @@ struct ModelCostView: View {
                 }
             }
         }
-        .subpage(L10n.tr("models.subtab.cost", default: "费用"))
-        .task { await store.ensureModelsLoaded() }
     }
 }
 
@@ -178,8 +205,7 @@ struct ProviderComparisonView: View {
 
     var body: some View {
         let rows = store.providerComparison
-        PageScroll(store: store) {
-            TimeRangeControlBar(store: store)
+        ModelsSubpage(store: store, title: L10n.tr("models.providers.title", default: "服务商表现")) {
             if rows.isEmpty {
                 NoUsageView(store: store)
             } else {
@@ -191,13 +217,11 @@ struct ProviderComparisonView: View {
                             value: TokenVaneFormatters.formatCompactTokens(row.totalTokens),
                             valueDetail: TokenVaneFormatters.formatPercent(row.tokenShare * 100),
                             dot: TokenVaneFormatters.providerColor(row.providerId)
-                        )) { ProviderComparisonDetail(store: store, row: row) }
+                        )) { ProviderComparisonDetail(store: store, providerId: row.providerId) }
                     }
                 }
             }
         }
-        .subpage(L10n.tr("models.providers.title", default: "服务商表现"))
-        .task { await store.ensureModelsLoaded() }
     }
 }
 
@@ -209,33 +233,40 @@ private extension AppStore {
 
 private struct ProviderComparisonDetail: View {
     let store: AppStore
-    let row: ProviderComparisonRow
+    let providerId: String
 
     var body: some View {
-        let current = store.providerComparison.first { $0.id == row.id } ?? row
-        PageScroll(store: store) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Token · \(store.timeRange.title)")
-                    .font(.subheadline)
-                    .foregroundStyle(SemanticColors.textSecondary)
-                Headline(value: TokenVaneFormatters.formatCompactTokens(current.totalTokens))
-            }
-            CardList {
-                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(current.costMicroUsd))
-                ValueRow(title: L10n.tr("models.cost.saved", default: "缓存节省"), value: store.money(current.cacheSavedMicroUsd))
-                ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"), value: TokenVaneFormatters.formatExactInt(current.requests))
-                ValueRow(title: L10n.tr("models.sort.cache", default: "缓存命中"),
-                         value: current.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100) } ?? "—")
-            }
-            PageSection(L10n.tr("models.subtab.speed", default: "速度")) {
-                CardList {
-                    ValueRow(title: L10n.tr("models.sort.tps", default: "平均速率"), value: TokenVaneFormatters.formatTps(current.meanTps))
-                    ValueRow(title: L10n.tr("models.sort.ttft", default: "首字延迟"),
-                             value: current.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—")
-                }
+        ModelsSubpage(store: store, title: TokenVaneFormatters.providerDisplayName(providerId), showsRange: false) {
+            if let current = store.providerComparison.first(where: { $0.providerId == providerId }) {
+                sections(current)
+            } else {
+                NoUsageView(store: store)
             }
         }
-        .subpage(TokenVaneFormatters.providerDisplayName(row.providerId))
+    }
+
+    @ViewBuilder
+    private func sections(_ current: ProviderComparisonRow) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Token · \(store.timeRange.title)")
+                .font(.subheadline)
+                .foregroundStyle(SemanticColors.textSecondary)
+            Headline(value: TokenVaneFormatters.formatCompactTokens(current.totalTokens))
+        }
+        CardList {
+            ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(current.costMicroUsd))
+            ValueRow(title: L10n.tr("models.cost.saved", default: "缓存节省"), value: store.money(current.cacheSavedMicroUsd))
+            ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"), value: TokenVaneFormatters.formatExactInt(current.requests))
+            ValueRow(title: L10n.tr("models.sort.cache", default: "缓存命中"),
+                     value: current.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100) } ?? "—")
+        }
+        PageSection(L10n.tr("models.subtab.speed", default: "速度")) {
+            CardList {
+                ValueRow(title: L10n.tr("models.sort.tps", default: "平均速率"), value: TokenVaneFormatters.formatTps(current.meanTps))
+                ValueRow(title: L10n.tr("models.sort.ttft", default: "首字延迟"),
+                         value: current.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—")
+            }
+        }
     }
 }
 
@@ -256,6 +287,10 @@ struct PricingCatalogView: View {
                     .font(.subheadline)
                     .foregroundStyle(SemanticColors.textSecondary)
             }
+
+            Text(L10n.tr("models.catalog.unit", default: "单价为美元 / 百万 Token，点一项可以自定义"))
+                .font(.footnote)
+                .foregroundStyle(SemanticColors.textSecondary)
 
             LazyVStack(spacing: 0) {
                 if entries.isEmpty {
@@ -299,11 +334,7 @@ struct PricingCatalogView: View {
         .subpage(L10n.tr("models.subtab.catalog", default: "单价目录"))
         .task { await store.ensureModelsLoaded() }
         .sheet(item: $draft) { draft in
-            ModelPricingOverrideSheet(draft: draft) { entry in
-                await store.upsertModelPricing(entry)
-            } onDelete: { pattern in
-                await store.deleteModelPricingOverride(modelPattern: pattern)
-            }
+            ModelPricingOverrideSheet(store: store, draft: draft)
         }
     }
 

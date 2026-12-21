@@ -47,7 +47,7 @@ extension AppStore {
         var text = note
         if rejected {
             text = status.officialBalance.map {
-                L10n.trFormat("quotas.payg.key_rejected_since", default: "密钥已失效，余额为 %@",
+                L10n.trFormat("quotas.payg.key_rejected_since", default: "密钥已失效，余额截至 %@",
                               TokenVaneFormatters.formatBucketTimestamp($0.fetchedAtMs, isDateOnly: true))
             } ?? L10n.tr("quotas.payg.key_rejected", default: "密钥已失效")
         } else if !account.enabled {
@@ -128,7 +128,7 @@ private struct SpendingCard: View {
     var body: some View {
         PageSection(L10n.tr("accounts.spending", default: "等效费用")) {
             CardList {
-                ValueRow(title: L10n.tr("range.today", default: "今日"), value: store.money(today))
+                ValueRow(title: L10n.tr("range.today", default: "今日"), value: store.today(today, store.money(today)))
                 ValueRow(title: L10n.tr("range.month", default: "本月"), value: store.money(month))
             }
         }
@@ -399,6 +399,41 @@ struct LocalPlanDetail: View {
     }
 }
 
+/// Why a Live Activity could not start or stop, with the way to fix it.
+struct LiveActivityFeedbackCard: View {
+    @Environment(\.openURL) private var openURL
+    let store: AppStore
+
+    var body: some View {
+        if let feedback = store.liveActivityFeedback {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(feedback.message)
+                        .foregroundStyle(SemanticColors.textWarning)
+                    if feedback.canOpenSettings, let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button { openURL(url) } label: {
+                            TextLinkLabel(title: L10n.tr("live_activity.open_settings", default: "打开系统设置"))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button { store.dismissLiveActivityFeedback() } label: {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(SemanticColors.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(-12)
+                .accessibilityLabel(L10n.tr("common.close", default: "关闭"))
+            }
+            .font(.subheadline)
+            .surfaceCard()
+        }
+    }
+}
+
 /// One quota window: what is left, where the number comes from, and the Live Activity switch.
 struct QuotaWindowDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -427,7 +462,8 @@ struct QuotaWindowDetailSheet: View {
                     Button {
                         Task {
                             await store.toggleLiveActivityWatch(for: subscription)
-                            dismiss()
+                            // Stay open to explain why it did not work.
+                            if store.liveActivityFeedback == nil { dismiss() }
                         }
                     } label: {
                         if isPinned {
@@ -441,6 +477,8 @@ struct QuotaWindowDetailSheet: View {
                         }
                     }
                     .buttonStyle(LiquidPressButtonStyle())
+
+                    LiveActivityFeedbackCard(store: store)
 
                     CardList {
                         HStack {
@@ -477,6 +515,8 @@ struct QuotaWindowDetailSheet: View {
                 }
             }
         }
+        .onAppear { store.dismissLiveActivityFeedback() }
+        .onDisappear { store.dismissLiveActivityFeedback() }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

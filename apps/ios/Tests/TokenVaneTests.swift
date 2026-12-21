@@ -3110,6 +3110,95 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(counter.get(), 2)
     }
 
+    private func trendsReport(_ rows: [String: (tokens: Int64, requests: Int64)]) throws -> TrendsReportDTO {
+        let comparisons = rows.map { key, value in
+            """
+            {"key":"\(key)","label":"\(key)","current_tokens":\(value.tokens),"previous_tokens":0,"delta_pct":null,
+             "current_cost_micro_usd":0,"previous_cost_micro_usd":0,"cost_delta_pct":null,"cache_hit_ratio":0,"requests":\(value.requests)}
+            """
+        }.joined(separator: ",")
+        return try JSONDecoder().decode(TrendsReportDTO.self, from: Data("""
+        {"effective_granularity":"daily","buckets":[],"series":[],"comparisons":[\(comparisons)]}
+        """.utf8))
+    }
+
+    func testTrendChangeCountsSeriesThatWentQuiet() throws {
+        let previous = try trendsReport(["a": (100, 10), "b": (100, 10)])
+        let current = try trendsReport(["a": (150, 10)])
+        // A alone grew, but B stopped: overall usage fell by a quarter.
+        XCTAssertEqual(try XCTUnwrap(TrendComparison.change(.tokens, current: current, previous: previous, key: nil)), -25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(TrendComparison.change(.requests, current: current, previous: previous, key: nil)), -50, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(TrendComparison.change(.tokens, current: current, previous: previous, key: "a")), 50, accuracy: 0.001)
+        XCTAssertNil(TrendComparison.change(.tokens, current: current, previous: nil, key: nil))
+        XCTAssertNil(TrendComparison.change(.cacheHit, current: current, previous: previous, key: nil))
+    }
+
+    func testHitRateLinesStopAtBucketsWithoutTokens() throws {
+        let points = try JSONDecoder().decode([TrendPointDTO].self, from: Data("""
+        [\([5, 7, 0, 0, 3].enumerated().map { "{\"bucket_start_ms\":\($0.offset),\"tokens\":\($0.element),\"cost_micro_usd\":0,\"requests\":1,\"cache_hit_ratio\":0.5}" }.joined(separator: ","))]
+        """.utf8))
+        XCTAssertEqual(TrendComparison.hitRateRuns(points).map { $0.map(\.bucketStartMs) }, [[0, 1], [4]])
+    }
+
+    func testAmountInputRejectsWhatItCannotRead() throws {
+        XCTAssertNil(try AmountInput.micro("  ", decimalSeparator: "."))
+        XCTAssertEqual(try AmountInput.micro("1.25", decimalSeparator: "."), 1_250_000)
+        XCTAssertEqual(try AmountInput.micro("1,25", decimalSeparator: ","), 1_250_000)
+        XCTAssertEqual(try AmountInput.micro("1.25", decimalSeparator: ","), 1_250_000)
+        XCTAssertEqual(try AmountInput.micro("14.5", perUsd: 7.25, decimalSeparator: "."), 2_000_000)
+        for bad in ["1,25", "10000000000000", "-1", "abc", "1e9", "1.2.3", "nan", "inf", "."] {
+            XCTAssertThrowsError(try AmountInput.micro(bad, decimalSeparator: "."), bad)
+        }
+        for micro: Int64 in [0, 3_750, 300_000, 20_000_000, 12_345_678] {
+            XCTAssertEqual(try AmountInput.micro(AmountInput.text(micro), decimalSeparator: "."), micro)
+        }
+    }
+
+    @MainActor
+    func testReportsKnowWhichRangeAndFilterTheyBelongTo() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "tokenvane.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("scope.sqlite").path,
+            localDeviceName: "iPhone-Scope",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        let store = AppStore(
+            core: actor,
+            secrets: secrets,
+            syncCoordinator: SyncCoordinator(core: actor, secrets: secrets, session: makeMockSession(id: "unused")),
+            resetNotifier: QuotaResetNotifier(userDefaults: defaults, installCenterDelegate: false),
+            userDefaults: defaults,
+            demoMode: true,
+            stageDemoPairing: false
+        )
+        await store.bootstrapAndSeedIfNeeded()
+        XCTAssertTrue(store.trendsAreCurrent && store.monthlyIsCurrent && store.modelsAreCurrent && store.overviewIsCurrent)
+        XCTAssertFalse(store.overviewIsFromEarlierDay)
+
+        // From the overview only the overview follows a filter; the other pages must not pass off their old numbers.
+        store.selectedTab = .overview
+        await store.selectProvider("codex")
+        XCTAssertTrue(store.overviewIsCurrent)
+        XCTAssertFalse(store.trendsAreCurrent || store.monthlyIsCurrent || store.modelsAreCurrent)
+        await store.ensureAnalyticsSubModeLoaded(.monthly)
+        await store.ensureModelsLoaded()
+        XCTAssertTrue(store.monthlyIsCurrent && store.modelsAreCurrent)
+        XCTAssertEqual(store.monthly?.providerShares.map(\.key), ["codex"])
+
+        // Both pages spread the same subscription fee over the same days.
+        await store.selectProvider(nil)
+        await store.ensureAnalyticsSubModeLoaded(.monthly)
+        await store.ensureModelsLoaded()
+        let allocated = (store.modelsReport?.subscriptionAllocations ?? []).reduce(0) { $0 + $1.periodFeeMicroUsd }
+        XCTAssertGreaterThan(allocated, 0)
+        XCTAssertEqual(Double(store.monthly?.subscriptionPeriodFeeMicroUsd ?? 0), Double(allocated), accuracy: Double(allocated) * 0.001)
+    }
+
     @MainActor
     func testTextColorsStayReadableForAnyAccent() {
         func luminance(_ color: Color, _ style: UIUserInterfaceStyle) -> Double {

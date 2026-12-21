@@ -30,10 +30,10 @@ struct OverviewView: View {
                 }
             } else {
                 PageNotices(store: store, showsHealthySync: true)
-                today
+                today.faded(unless: store.overview == nil || store.overviewIsCurrent, store)
                 quotas
                 RecentActivitySection(store: store)
-                distribution
+                distribution.faded(unless: store.overview == nil || store.overviewIsCurrent, store)
             }
         }
         .scopeFilter(store)
@@ -75,9 +75,7 @@ struct OverviewView: View {
                 .accessibilityIdentifier("overview.totalTokens")
             Group {
                 if unknown {
-                    Text(store.bootstrap?.syncedDevices.isEmpty ?? true
-                         ? L10n.tr("overview.waiting_first", default: "等待电脑上传第一批数据")
-                         : L10n.tr("overview.waiting_today", default: "今天还没有同步过"))
+                    Text(store.todayUnknownReason)
                 } else {
                     let layout = textSize >= .xxLarge
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -178,7 +176,7 @@ struct OverviewView: View {
     // MARK: - Where it went
 
     private var distribution: some View {
-        let top = store.overview?.providerShares.first
+        let top = store.todayIsUnknown ? nil : store.overview?.providerShares.first
         let devices = store.bootstrap?.syncedDevices ?? []
         return PageSection(L10n.tr("overview.distribution", default: "用量分布")) {
             CardList {

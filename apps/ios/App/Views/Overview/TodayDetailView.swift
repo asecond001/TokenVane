@@ -19,54 +19,64 @@ struct TodayDetailView: View {
     var body: some View {
         let report = store.overview
         PageScroll(store: store) {
-            PageSection(L10n.tr("overview.pulse.title", default: "每小时用量")) {
-                Picker(L10n.tr("overview.pulse.group", default: "分组"), selection: $dimension) {
-                    ForEach(StackDimensionDTO.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("overview.pulseGroup")
-            } content: {
-                chart
-            }
-
-            PageSection(L10n.tr("today.usage", default: "用量")) {
-                CardList {
-                    ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"),
-                             value: TokenVaneFormatters.formatExactInt(report?.todayRequests ?? 0))
-                    ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"),
-                             detail: change(report?.todayCostDeltaPct),
-                             value: store.money(report?.todayCostMicroUsd ?? 0))
-                    ValueRow(title: L10n.tr("overview.metric.cache_hit", default: "缓存命中"),
-                             detail: L10n.trFormat("overview.cache_saved_sub", default: "节省 %@", store.money(report?.todayCacheSavedMicroUsd ?? 0)),
-                             value: TokenVaneFormatters.formatPercent((report?.todayCacheHitRatio ?? 0) * 100))
-                }
-            }
-
-            PageSection(L10n.tr("today.speed", default: "生成速率")) {
-                CardList {
-                    let live = (report?.liveModelSpeeds.isEmpty == false && (report?.latestOutputTps ?? 0) > 0) ? report?.latestOutputTps : nil
-                    ValueRow(title: L10n.tr("overview.metric.tps_live", default: "当前"),
-                             value: live.map { TokenVaneFormatters.formatTps($0) } ?? L10n.tr("overview.live_speed.idle", default: "空闲"))
-                    ValueRow(title: L10n.tr("today.speed.mean", default: "今日平均"), value: speed(report?.avgOutputTps))
-                    ValueRow(title: L10n.tr("overview.live_speed.peak", default: "今日峰值"), value: speed(report?.peakOutputTps))
-                }
-            }
-
-            if let speeds = report?.liveModelSpeeds, !speeds.isEmpty {
-                PageSection(L10n.tr("overview.live_speed.popover_title", default: "近期各模型速率")) {
-                    CardList {
-                        ForEach(speeds) { item in
-                            ValueRow(title: item.modelId,
-                                     detail: TokenVaneFormatters.providerDisplayName(item.providerId),
-                                     value: TokenVaneFormatters.formatTps(item.outputTps),
-                                     dot: item.activityState == "active" ? SemanticColors.statusLive : Color.secondary.opacity(0.5))
-                        }
-                    }
-                }
+            if store.todayIsUnknown {
+                EmptyPage(icon: "clock", title: store.todayUnknownReason, message: "") { EmptyView() }
+            } else {
+                Group { sections(report) }
+                    .faded(unless: store.overviewIsCurrent, store)
             }
         }
         .navigationTitle(L10n.tr("today.title", default: "今日用量与速率"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func sections(_ report: OverviewReportDTO?) -> some View {
+        PageSection(L10n.tr("overview.pulse.title", default: "每小时用量")) {
+            Picker(L10n.tr("overview.pulse.group", default: "分组"), selection: $dimension) {
+                ForEach(StackDimensionDTO.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("overview.pulseGroup")
+        } content: {
+            chart
+        }
+
+        PageSection(L10n.tr("today.usage", default: "用量")) {
+            CardList {
+                ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"),
+                         value: TokenVaneFormatters.formatExactInt(report?.todayRequests ?? 0))
+                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"),
+                         detail: change(report?.todayCostDeltaPct),
+                         value: store.money(report?.todayCostMicroUsd ?? 0))
+                ValueRow(title: L10n.tr("overview.metric.cache_hit", default: "缓存命中"),
+                         detail: L10n.trFormat("overview.cache_saved_sub", default: "节省 %@", store.money(report?.todayCacheSavedMicroUsd ?? 0)),
+                         value: TokenVaneFormatters.formatPercent((report?.todayCacheHitRatio ?? 0) * 100))
+            }
+        }
+
+        PageSection(L10n.tr("today.speed", default: "生成速率")) {
+            CardList {
+                let live = (report?.liveModelSpeeds.isEmpty == false && (report?.latestOutputTps ?? 0) > 0) ? report?.latestOutputTps : nil
+                ValueRow(title: L10n.tr("overview.metric.tps_live", default: "当前"),
+                         value: live.map { TokenVaneFormatters.formatTps($0) } ?? L10n.tr("overview.live_speed.idle", default: "空闲"))
+                ValueRow(title: L10n.tr("today.speed.mean", default: "今日平均"), value: speed(report?.avgOutputTps))
+                ValueRow(title: L10n.tr("overview.live_speed.peak", default: "今日峰值"), value: speed(report?.peakOutputTps))
+            }
+        }
+
+        if let speeds = report?.liveModelSpeeds, !speeds.isEmpty {
+            PageSection(L10n.tr("overview.live_speed.popover_title", default: "近期各模型速率")) {
+                CardList {
+                    ForEach(speeds) { item in
+                        ValueRow(title: item.modelId,
+                                 detail: TokenVaneFormatters.providerDisplayName(item.providerId),
+                                 value: TokenVaneFormatters.formatTps(item.outputTps),
+                                 dot: item.activityState == "active" ? SemanticColors.statusLive : Color.secondary.opacity(0.5))
+                    }
+                }
+            }
+        }
     }
 
     private func speed(_ value: Double?) -> String {

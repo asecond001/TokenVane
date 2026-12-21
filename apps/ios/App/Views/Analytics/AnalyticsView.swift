@@ -5,6 +5,8 @@ import UIKit
 private struct FlatTrendPoint: Identifiable {
     let seriesKey: String
     let seriesLabel: String
+    /// Points of one line that belong together; a new run starts after buckets without a value.
+    var run = 0
     let date: Date
     let bucketMs: Int64
     let value: Double
@@ -17,6 +19,7 @@ private struct FlatTrendPoint: Identifiable {
 }
 
 private struct PreviousOverlayPoint: Identifiable {
+    var run = 0
     let date: Date
     let bucketMs: Int64
     let value: Double
@@ -43,7 +46,6 @@ private struct TrendBucketBreakdown {
     let tokens: Int64
     let costMicroUsd: Int64
     let requests: Int64
-    let cacheHitPct: Double?
     let previousValue: Double?
     /// Largest series first; everything that does not fit the callout is summed into `othersValue`.
     let items: [TrendBucketSeriesItem]
@@ -145,18 +147,29 @@ public struct AnalyticsView: View {
                 if store.lastErrorMessage == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
-            } else if !rows.contains(where: { $0.currentTokens > 0 || $0.requests > 0 }) {
-                NoUsageView(store: store)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    summary(rows)
-                    trendsChart(model: chartModel)
-                        .padding(.top, 26)
-                    if comparesPrevious && !chartModel.overlayPoints.isEmpty {
-                        previousLegend.padding(.top, 10)
+                Group {
+                    if !rows.contains(where: { $0.currentTokens > 0 || $0.requests > 0 }) {
+                        NoUsageView(store: store)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            summary(rows)
+                            trendsChart(model: chartModel)
+                                .padding(.top, 26)
+                            if comparesPrevious && !chartModel.overlayPoints.isEmpty {
+                                previousLegend.padding(.top, 10)
+                            }
+                            if store.trendGranularity == .fifteenMinutes, store.trends?.effectiveGranularity == .hourly {
+                                Text(L10n.tr("trends.hourly_only", default: "同步来的数据最细到小时，已按小时显示"))
+                                    .font(.footnote)
+                                    .foregroundStyle(SemanticColors.textSecondary)
+                                    .padding(.top, 10)
+                            }
+                        }
+                        breakdown(rows)
                     }
                 }
-                breakdown(rows)
+                .faded(unless: store.trendsAreCurrent, store)
             }
 
             CardList {
@@ -214,7 +227,7 @@ public struct AnalyticsView: View {
                 if store.trendMetric == .cacheHit && scope.count > 1 {
                     Text(L10n.tr("trends.hit_range", default: "各项最低–最高"))
                 } else {
-                    ChangeText(percent: change(scope), reference: L10n.tr("delta.vs_previous", default: "较上期"))
+                    ChangeText(percent: change(focused?.key), reference: L10n.tr("delta.vs_previous", default: "较上期"))
                 }
             }
             .font(.subheadline)
@@ -250,28 +263,9 @@ public struct AnalyticsView: View {
     }
 
     /// Change against the previous period, or nil when there is nothing to compare with.
-    private func change(_ rows: [TrendComparisonRowDTO]) -> Double? {
-        guard store.timeRange != .all else { return nil }
-        let current: Int64
-        let previous: Int64
-        switch store.trendMetric {
-        case .tokens:
-            current = rows.reduce(0) { $0 + $1.currentTokens }
-            previous = rows.reduce(0) { $0 + $1.previousTokens }
-        case .cost:
-            current = rows.reduce(0) { $0 + $1.currentCostMicroUsd }
-            previous = rows.reduce(0) { $0 + $1.previousCostMicroUsd }
-        case .requests:
-            let keys = Set(rows.map(\.key))
-            current = rows.reduce(0) { $0 + $1.requests }
-            previous = (store.previousPeriodTrends?.series ?? [])
-                .filter { keys.contains($0.key) }
-                .reduce(0) { total, series in total + series.points.reduce(0) { $0 + $1.requests } }
-        case .cacheHit:
-            return nil
-        }
-        guard previous > 0 else { return nil }
-        return (Double(current) / Double(previous) - 1) * 100
+    private func change(_ seriesKey: String?) -> Double? {
+        guard comparesPrevious else { return nil }
+        return TrendComparison.change(store.trendMetric, current: store.trends, previous: store.previousPeriodTrends, key: seriesKey)
     }
 
     // MARK: - Breakdown
@@ -315,7 +309,7 @@ public struct AnalyticsView: View {
                 ValueRow(
                     title: row.label,
                     value: headline([row]),
-                    valueDetail: change([row]).map { String(format: "%+.1f%%", locale: Locale(identifier: "en_US_POSIX"), $0) },
+                    valueDetail: change(row.key).map { String(format: "%+.1f%%", locale: Locale(identifier: "en_US_POSIX"), $0) },
                     dot: chartModel.colorByKey[row.key] ?? Self.othersColor
                 )
                 if focused {
@@ -486,7 +480,7 @@ public struct AnalyticsView: View {
                 LineMark(
                     x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
                     y: .value(store.trendMetric.label, pt.value),
-                    series: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel)
+                    series: .value(L10n.tr("chart.axis.series", default: "系列"), "\(pt.seriesKey)#\(pt.run)")
                 )
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
@@ -507,7 +501,7 @@ public struct AnalyticsView: View {
                 LineMark(
                     x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
                     y: .value(store.trendMetric.label, prevPt.value),
-                    series: .value("Comparison", "__previous__")
+                    series: .value("Comparison", "__previous__#\(prevPt.run)")
                 )
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
@@ -556,11 +550,14 @@ public struct AnalyticsView: View {
         breakdown: TrendBucketBreakdown
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: !isSubDay))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(L10n.trFormat("metric.requests_count", default: "%@ 次请求", TokenVaneFormatters.formatExactInt(breakdown.requests)))
+                Text(L10n.trFormat("trends.bucket_total", default: "共 %@ · %@ · %@ 次请求",
+                                   TokenVaneFormatters.formatCompactTokens(breakdown.tokens),
+                                   store.money(breakdown.costMicroUsd),
+                                   TokenVaneFormatters.formatExactInt(breakdown.requests)))
                     .font(.footnote)
                     .foregroundStyle(SemanticColors.textSecondary)
             }
@@ -760,8 +757,18 @@ public struct AnalyticsView: View {
 
         // A quiet hour or day has no hit rate, which is not the same as 0%.
         let drawsZeros = key.chartStyle == .line && key.metric != .cacheHit
+        func hasValue(_ p: TrendPointDTO) -> Bool {
+            key.metric == .cacheHit ? p.tokens > 0 : p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0
+        }
+        func runs(_ points: [TrendPointDTO]) -> [Int64: Int] {
+            guard key.metric == .cacheHit else { return [:] }
+            return TrendComparison.hitRateRuns(points).enumerated().reduce(into: [:]) { result, run in
+                for point in run.element { result[point.bucketStartMs] = run.offset }
+            }
+        }
         for s in selectedSeries {
             let color = colorByKey[s.key] ?? store.themeAccentColor
+            let runByBucket = runs(s.points)
             for p in s.points {
                 tokensByBucket[p.bucketStartMs, default: 0] += p.tokens
                 costByBucket[p.bucketStartMs, default: 0] += p.costMicroUsd
@@ -771,6 +778,7 @@ public struct AnalyticsView: View {
                 let pt = FlatTrendPoint(
                     seriesKey: s.key,
                     seriesLabel: s.label,
+                    run: runByBucket[p.bucketStartMs] ?? 0,
                     date: Date(timeIntervalSince1970: Double(p.bucketStartMs) / 1000.0 + stepSec * 0.5),
                     bucketMs: p.bucketStartMs,
                     value: val,
@@ -779,7 +787,7 @@ public struct AnalyticsView: View {
                     requests: p.requests
                 )
 
-                if p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0 {
+                if hasValue(p) {
                     seriesItemsByBucket[p.bucketStartMs, default: []].append(
                         TrendBucketSeriesItem(key: s.key, label: s.label, color: color, value: val)
                     )
@@ -788,7 +796,7 @@ public struct AnalyticsView: View {
                     activePointByBucket[p.bucketStartMs, default: []].append(pt)
                 }
 
-                if p.tokens > 0 || p.requests > 0 || p.costMicroUsd > 0 || drawsZeros {
+                if hasValue(p) || drawsZeros {
                     if key.chartStyle == .bar && val <= 0 { continue }
                     flatPoints.append(pt)
                 }
@@ -804,6 +812,7 @@ public struct AnalyticsView: View {
                 tokensByBucket[p.bucketStartMs, default: 0] += p.tokens
                 costByBucket[p.bucketStartMs, default: 0] += p.costMicroUsd
                 requestsByBucket[p.bucketStartMs, default: 0] += p.requests
+                guard hasValue(p) else { continue }
                 let val = scalarValue(for: p)
                 othersByBucket[p.bucketStartMs, default: 0] += val
                 seriesItemsByBucket[p.bucketStartMs, default: []].append(
@@ -835,12 +844,14 @@ public struct AnalyticsView: View {
            let previous = key.previousTrends,
            !current.buckets.isEmpty,
            !previous.buckets.isEmpty {
-            let targetPrevSeries = previous.series.filter { s in
-                key.focusedSeriesKey == nil || key.focusedSeriesKey == s.key
-            }
+            let onlySeries = key.focusedSeriesKey ?? (key.metric == .cacheHit ? selectedSeries.first?.key : nil)
+            let targetPrevSeries = previous.series.filter { onlySeries == nil || onlySeries == $0.key }
             let pointMaps: [[Int64: TrendPointDTO]] = targetPrevSeries.map { s in
                 Dictionary(s.points.map { ($0.bucketStartMs, $0) }, uniquingKeysWith: { first, _ in first })
             }
+            // Hit rates of several series do not add up to one, so the earlier line needs a single series.
+            let previousRuns = key.metric == .cacheHit && selectedSeries.count == 1 && hiddenSeries.isEmpty
+                ? runs(targetPrevSeries.first?.points ?? []) : [:]
             let count = min(current.buckets.count, previous.buckets.count)
             overlayPoints.reserveCapacity(count)
             for i in 0..<count {
@@ -848,17 +859,8 @@ public struct AnalyticsView: View {
                 let prevMs = previous.buckets[i]
                 let date = Date(timeIntervalSince1970: Double(curMs) / 1000.0 + stepSec * 0.5)
                 if key.metric == .cacheHit {
-                    var sumRatio = 0.0
-                    var samples = 0
-                    for map in pointMaps {
-                        if let pt = map[prevMs], pt.tokens > 0 {
-                            sumRatio += pt.cacheHitRatio * 100.0
-                            samples += 1
-                        }
-                    }
-                    let avg = samples > 0 ? sumRatio / Double(samples) : 0.0
-                    overlayPoints.append(PreviousOverlayPoint(date: date, bucketMs: curMs, value: avg))
-                    prevByBucket[curMs] = avg
+                    guard let run = previousRuns[prevMs], let pt = pointMaps.first?[prevMs] else { continue }
+                    overlayPoints.append(PreviousOverlayPoint(run: run, date: date, bucketMs: curMs, value: pt.cacheHitRatio * 100))
                 } else {
                     var total = 0.0
                     for map in pointMaps {
@@ -884,7 +886,6 @@ public struct AnalyticsView: View {
                 tokens: tokensByBucket[b] ?? 0,
                 costMicroUsd: costByBucket[b] ?? 0,
                 requests: requestsByBucket[b] ?? 0,
-                cacheHitPct: nil,
                 previousValue: prevByBucket[b],
                 items: Array(sortedItems.prefix(visibleCount)),
                 othersCount: folded.count,

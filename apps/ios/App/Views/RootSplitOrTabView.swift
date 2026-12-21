@@ -32,6 +32,9 @@ public struct RootSplitOrTabView: View {
         .overlay(alignment: .top) {
             resetToastOverlay
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            Task { await store.reloadAllData() }
+        }
         .task(id: store.selectedTab) {
             await store.reloadVisibleRangeData()
         }

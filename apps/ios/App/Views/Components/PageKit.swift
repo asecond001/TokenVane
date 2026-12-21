@@ -222,8 +222,10 @@ struct TextLinkLabel: View {
         .font(.subheadline.weight(.medium))
         .foregroundStyle(accentText)
         .padding(.vertical, 12)
+        .padding(.horizontal, 10)
         .contentShape(Rectangle())
         .padding(.vertical, -12)
+        .padding(.horizontal, -10)
     }
 }
 
@@ -251,10 +253,11 @@ struct FilledButtonLabel: View {
 struct Headline: View {
     let value: String
     var large = false
+    @ScaledMetric(relativeTo: .largeTitle) private var scale: CGFloat = 1
 
     var body: some View {
         Text(value)
-            .font(.system(size: large ? 56 : 44, weight: .bold))
+            .font(.system(size: (large ? 56 : 44) * min(scale, 1.5), weight: .bold))
             .tracking(large ? -1.6 : -1.1)
             .rollingMetrics(value)
             .lineLimit(1)
@@ -273,7 +276,9 @@ struct ChangeText: View {
             let amount = String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), abs(percent))
             Text("\(Text(arrow + amount).fontWeight(.semibold).foregroundStyle(.primary)) \(reference)")
                 .monospacedDigit()
-                .accessibilityLabel(percent < 0
+                .accessibilityLabel(percent == 0
+                    ? L10n.trFormat("change.flat_a11y", default: "%@，没有变化", reference)
+                    : percent < 0
                     ? L10n.trFormat("change.down_a11y", default: "%@，下降 %@", reference, amount)
                     : L10n.trFormat("change.up_a11y", default: "%@，上升 %@", reference, amount))
         }
@@ -462,10 +467,35 @@ extension AppStore {
 
     /// No sync since midnight: a zero for today would claim something the phone does not know.
     var todayIsUnknown: Bool {
+        if overviewIsFromEarlierDay { return true }
         guard (overview?.todayTokens ?? 0) == 0 else { return false }
         if bootstrap?.syncedDevices.isEmpty ?? true { return true }
         guard connectionState != .live, let at = bootstrap?.syncConfig.lastSyncAtMs, at > 0 else { return false }
         return Date(timeIntervalSince1970: Double(at) / 1000) < Calendar.current.startOfDay(for: Date())
+    }
+}
+
+extension AppStore {
+    /// A figure for today, or a dash while the phone cannot know it.
+    func today(_ amount: Int64, _ text: String) -> String {
+        todayIsUnknown && (amount == 0 || overviewIsFromEarlierDay) ? "—" : text
+    }
+
+    var todayUnknownReason: String {
+        bootstrap?.syncedDevices.isEmpty ?? true
+            ? L10n.tr("overview.waiting_first", default: "等待电脑上传第一批数据")
+            : L10n.tr("overview.waiting_today", default: "今天还没有同步过")
+    }
+}
+
+extension View {
+    /// Fades numbers that belong to the previous range or filter until the new ones arrive, and hides them if
+    /// those cannot be loaded, so they are never read under the wrong heading.
+    func faded(unless isCurrent: Bool, _ store: AppStore) -> some View {
+        opacity(isCurrent ? 1 : store.lastErrorMessage == nil ? 0.35 : 0)
+            .allowsHitTesting(isCurrent)
+            .accessibilityHidden(!isCurrent)
+            .animation(.easeOut(duration: 0.15), value: isCurrent)
     }
 }
 

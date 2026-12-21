@@ -321,7 +321,12 @@ public final class AppStore {
 
     /// Epoch bumped whenever underlying DB/sync/preferences change; rangeRevision tracks scope/time changes.
     private var dataEpoch = 0
-    private var rangeRevision = 0
+    private(set) var rangeRevision = 0
+    // What the reports on screen were loaded for. They outlive a change of range until the next ones arrive.
+    private var shownTrends: (revision: Int, dimension: StackDimensionDTO)?
+    private var shownMonthlyRevision: Int?
+    private var shownModelsRevision: Int?
+    private var shownOverviewFilter: AnalyticsFilterDTO?
     private var loadedTrendsRangeRevision = -1
     private var loadedMonthlyRangeRevision = -1
     private var loadedModelsRangeRevision = -1
@@ -629,16 +634,19 @@ public final class AppStore {
             // A scope change refreshes just the overview, without cancelling the rest of this sync.
             if ovGen == overviewGeneration {
                 self.overview = results.0
+                shownOverviewFilter = ovFilter
             }
             if tGen == trendsGeneration {
                 self.trends = results.1
                 self.previousPeriodTrends = prevTrends
+                shownTrends = (targetRangeRev, trendsQuery.dimension)
                 if targetRangeRev == rangeRevision {
                     loadedTrendsRangeRevision = targetRangeRev
                 }
             }
             if mGen == monthlyGeneration {
                 self.monthly = results.2
+                shownMonthlyRevision = targetRangeRev
                 if targetRangeRev == rangeRevision {
                     loadedMonthlyRangeRevision = targetRangeRev
                 }
@@ -646,6 +654,7 @@ public final class AppStore {
             if mdGen == modelsGeneration {
                 self.modelsReport = results.3
                 self.speedReport = results.4
+                shownModelsRevision = targetRangeRev
                 if targetRangeRev == rangeRevision {
                     loadedModelsRangeRevision = targetRangeRev
                 }
@@ -714,6 +723,7 @@ public final class AppStore {
         if useCache, let cached = trendsCache[cacheKey] {
             self.trends = cached.current
             self.previousPeriodTrends = cached.previous
+            shownTrends = (targetRev, trendDimension)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -739,6 +749,7 @@ public final class AppStore {
             trendsCache[cacheKey] = outcome
             self.trends = outcome.current
             self.previousPeriodTrends = outcome.previous
+            shownTrends = (targetRev, query.dimension)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -762,6 +773,7 @@ public final class AppStore {
 
         if useCache, let cached = monthlyCache[cacheKey] {
             self.monthly = cached
+            shownMonthlyRevision = targetRev
             if targetRev == rangeRevision {
                 loadedMonthlyRangeRevision = targetRev
             }
@@ -778,6 +790,7 @@ public final class AppStore {
             }
             monthlyCache[cacheKey] = report
             self.monthly = report
+            shownMonthlyRevision = targetRev
             if targetRev == rangeRevision {
                 loadedMonthlyRangeRevision = targetRev
             }
@@ -802,6 +815,7 @@ public final class AppStore {
         if useCache, let cached = modelsCache[cacheKey] {
             self.modelsReport = cached.models
             self.speedReport = cached.speed
+            shownModelsRevision = targetRev
             if targetRev == rangeRevision {
                 loadedModelsRangeRevision = targetRev
             }
@@ -820,6 +834,7 @@ public final class AppStore {
             modelsCache[cacheKey] = (models, speed)
             self.modelsReport = models
             self.speedReport = speed
+            shownModelsRevision = targetRev
             if targetRev == rangeRevision {
                 loadedModelsRangeRevision = targetRev
             }
@@ -840,6 +855,25 @@ public final class AppStore {
             guard loadedMonthlyRangeRevision != rangeRevision else { return }
             await reloadMonthlyOnly(useCache: true)
         }
+    }
+
+    var trendsAreCurrent: Bool {
+        shownTrends?.revision == rangeRevision && shownTrends?.dimension == trendDimension
+    }
+
+    var monthlyIsCurrent: Bool { shownMonthlyRevision == rangeRevision }
+
+    var modelsAreCurrent: Bool { shownModelsRevision == rangeRevision }
+
+    var overviewIsCurrent: Bool {
+        shownOverviewFilter?.providerId == selectedProviderId && shownOverviewFilter?.deviceId == selectedDeviceId
+            && shownOverviewFilter != nil
+    }
+
+    /// The overview on screen was counted on an earlier day, so its "today" is over.
+    var overviewIsFromEarlierDay: Bool {
+        guard let shownOverviewFilter else { return false }
+        return shownOverviewFilter.startMs < overviewTodayFilter.startMs
     }
 
     public func ensureModelsLoaded() async {
@@ -872,9 +906,11 @@ public final class AppStore {
         let gen = overviewGeneration
         let errorRev = errorRevision
         do {
-            let report = try await queryOverview(core, overviewTodayFilter)
+            let filter = overviewTodayFilter
+            let report = try await queryOverview(core, filter)
             guard gen == overviewGeneration else { return }
             self.overview = report
+            shownOverviewFilter = filter
             clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == overviewGeneration {
@@ -908,7 +944,8 @@ public final class AppStore {
             deviceId: filter.deviceId,
             tzOffsetMinutes: filter.tzOffsetMinutes,
             startMs: filter.startMs,
-            endMs: filter.endMs
+            // Subscription fees are spread over the range, and the rest of today has not happened yet.
+            endMs: max(filter.startMs, anchorMs)
         )
     }
 
@@ -1327,15 +1364,18 @@ public final class AppStore {
         await syncCoordinator?.syncExchangeRateNow()
     }
 
-    public func resetSyncCache() async {
-        guard let core else { return }
+    @discardableResult
+    public func resetSyncCache() async -> Bool {
+        guard let core else { return false }
         do {
             await resetNotifier.cancelAllScheduledNotifications()
             resetNotifier.clearBaselines()
             _ = try await core.resetSyncWatermark()
             await reloadAllData()
+            return true
         } catch {
             lastErrorMessage = error.localizedDescription
+            return false
         }
     }
 

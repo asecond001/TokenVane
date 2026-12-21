@@ -176,7 +176,10 @@ public struct TimeRangeControlBar: View {
             pendingThrottleTask = nil
         }
         .sheet(isPresented: $showingCustomSheet) {
-            TimeRangePickerSheet(store: store)
+            TimeRangePickerSheet(store: store) {
+                // The panel still shows the window from before; the applied range is on the row that replaces it.
+                showingScrubber = false
+            }
         }
     }
 
@@ -522,6 +525,7 @@ private struct TimeRangeScrubberTrack: View {
 public struct TimeRangePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: AppStore
+    private let onApply: () -> Void
 
     @State private var mode = 0 // 0 = date range, 1 = precise window
     @State private var startDate: Date
@@ -540,8 +544,9 @@ public struct TimeRangePickerSheet: View {
         ("48h", 48 * 3600)
     ]
 
-    public init(store: AppStore) {
+    public init(store: AppStore, onApply: @escaping () -> Void = {}) {
         self.store = store
+        self.onApply = onApply
         let now = Date()
         let cal = Calendar.current
         let today = cal.startOfDay(for: now)
@@ -573,6 +578,7 @@ public struct TimeRangePickerSheet: View {
                                 let startMs = nowMs - Int64(win.seconds * 1000)
                                 Task {
                                     await store.applyPreciseTimeRange(startMs: startMs, endMs: nil)
+                                    onApply()
                                     dismiss()
                                 }
                             } label: {
@@ -643,6 +649,7 @@ public struct TimeRangePickerSheet: View {
                                 let endMs: Int64? = followNow ? nil : Int64(preciseEnd.timeIntervalSince1970 * 1000)
                                 await store.applyPreciseTimeRange(startMs: startMs, endMs: endMs)
                             }
+                            onApply()
                             dismiss()
                         }
                     }

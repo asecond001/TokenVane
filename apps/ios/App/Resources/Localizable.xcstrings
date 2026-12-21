@@ -508,8 +508,8 @@
     },
     "overview.shares.top_models": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Models" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Top models" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主要模型" } }
       }
     },
     "overview.devices.title": {
@@ -3184,8 +3184,8 @@
     },
     "quotas.payg.key_rejected_since": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Key expired, balance as of %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥已失效，余额为 %@" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Key no longer works. Balance as of %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥已失效，余额截至 %@" } }
       }
     },
     "quotas.payg.refreshing": {
@@ -3298,14 +3298,14 @@
     },
     "settings.sync.connected": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Connected" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已连接" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Set up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已配置" } }
       }
     },
     "settings.sync.not_connected": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Not connected" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未连接" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Not set up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未配置" } }
       }
     },
     "settings.sync.state_live": {
@@ -3546,6 +3546,84 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%lld days" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 天" } }
+      }
+    },
+    "change.flat_a11y": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@, no change" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@，没有变化" } }
+      }
+    },
+    "trends.hourly_only": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Synced data is hourly at best, so hours are shown" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步来的数据最细到小时，已按小时显示" } }
+      }
+    },
+    "trends.bucket_total": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · %@ · %@ requests" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "共 %@ · %@ · %@ 次请求" } }
+      }
+    },
+    "models.catalog.unit": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Prices in USD per million tokens. Tap one to customize it" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "单价为美元 / 百万 Token，点一项可以自定义" } }
+      }
+    },
+    "form.invalid_number": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” is not a valid number" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "「%@」不是有效的数字" } }
+      }
+    },
+    "form.required": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fill in “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请填写「%@」" } }
+      }
+    },
+    "models.override.delete_confirm": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delete the custom price for %@?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除 %@ 的自定义单价？" } }
+      }
+    },
+    "accounts.delete_plan_confirm": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delete the plan “%@”?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除计划「%@」？" } }
+      }
+    },
+    "accounts.delete_account_confirm": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delete the account “%@” and its key?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除账户「%@」和它的密钥？" } }
+      }
+    },
+    "settings.notifications.needs_permission": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Needs permission" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "待授权" } }
+      }
+    },
+    "settings.sync.reset_failed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reset failed. The local cache was not changed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置失败，本地缓存没有改动" } }
+      }
+    },
+    "settings.catalogs.failed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The catalogs could not be updated. Check your connection and try again" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "目录没有更新成功，请检查网络后再试" } }
+      }
+    },
+    "settings.catalogs.partial": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only some catalogs were updated. Try again later" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只更新了部分目录，请稍后再试" } }
       }
     }
   }

@@ -143,4 +143,32 @@ final class TokenVaneUITests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: workerField)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 5.0), .completed)
     }
+
+    @MainActor
+    func testAccountEditorNamesInvalidAmountsAndDeletionAsksFirst() {
+        let app = makeApp(extraArguments: ["--uitest-seed-demo"])
+        app.launch()
+        XCTAssertTrue(app.staticTexts["overview.totalTokens"].waitForExistence(timeout: 8))
+        openTab("订阅", in: app)
+        app.buttons["quotas.addAccountButton"].tap()
+        app.buttons["订阅配额计划"].firstMatch.tap()
+
+        let fee = app.textFields["20.00"].firstMatch
+        XCTAssertTrue(fee.waitForExistence(timeout: 4))
+        fee.tap()
+        fee.typeText("..5")
+        app.buttons["保存"].tap()
+        XCTAssertTrue(app.staticTexts["accounts.editor.problem"].waitForExistence(timeout: 4))
+        fee.tap()
+        fee.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "20")
+        app.buttons["保存"].tap()
+
+        let plan = app.staticTexts["Claude Pro"].firstMatch
+        XCTAssertTrue(plan.waitForExistence(timeout: 4))
+        for _ in 0..<3 where !plan.isHittable { app.swipeUp() }
+        plan.swipeLeft()
+        app.buttons["删除"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["删除计划「Claude Pro」？"].waitForExistence(timeout: 4))
+        XCTAssertTrue(plan.exists)
+    }
 }

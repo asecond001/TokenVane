@@ -13,30 +13,31 @@ struct ModelDetailView: View {
         let row = store.modelsReport?.rows.first { $0.modelId == modelId && $0.providerId == providerId }
         let speed = store.speedReport?.models.first { $0.modelId == modelId && $0.providerId == providerId }
         PageScroll(store: store) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(TokenVaneFormatters.providerColor(providerId))
-                        .frame(width: 9, height: 9)
-                    Text("\(TokenVaneFormatters.providerDisplayName(providerId)) · \(store.timeRange.title)")
+            Group {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(TokenVaneFormatters.providerColor(providerId))
+                            .frame(width: 9, height: 9)
+                        Text("\(TokenVaneFormatters.providerDisplayName(providerId)) · \(store.timeRange.title)")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(SemanticColors.textSecondary)
+                    Headline(value: TokenVaneFormatters.formatCompactTokens(comparison?.totalTokens ?? 0))
                 }
-                .font(.subheadline)
-                .foregroundStyle(SemanticColors.textSecondary)
-                Headline(value: TokenVaneFormatters.formatCompactTokens(comparison?.totalTokens ?? 0))
-            }
 
-            if let comparison, let row { cost(comparison, row) }
-            if let comparison { speedSection(comparison, speed) }
-            if let row { usage(row) }
+                if comparison == nil { NoUsageView(store: store) }
+                if let comparison, let row { cost(comparison, row) }
+                if let comparison { speedSection(comparison, speed) }
+                if let row { usage(row) }
+            }
+            .faded(unless: store.modelsAreCurrent, store)
         }
+        .task { await store.ensureModelsLoaded() }
         .navigationTitle(modelId)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $pricingDraft) { draft in
-            ModelPricingOverrideSheet(draft: draft) { entry in
-                await store.upsertModelPricing(entry)
-            } onDelete: { pattern in
-                await store.deleteModelPricingOverride(modelPattern: pattern)
-            }
+            ModelPricingOverrideSheet(store: store, draft: draft)
         }
     }
 

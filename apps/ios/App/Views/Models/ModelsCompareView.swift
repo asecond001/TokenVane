@@ -24,13 +24,14 @@ public struct ModelsCompareView: View {
                 if store.lastErrorMessage == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
-            } else if rows.isEmpty {
-                NoUsageView(store: store)
             } else {
-                ranking(rows)
+                Group {
+                    if rows.isEmpty { NoUsageView(store: store) } else { ranking(rows) }
+                }
+                .faded(unless: store.modelsAreCurrent, store)
             }
 
-            comparisons(rows)
+            comparisons(store.modelsAreCurrent ? rows : [])
         }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { sortMenu } }
         .scopeFilter(store)
@@ -125,7 +126,7 @@ public struct ModelsCompareView: View {
                 )) { ModelSpeedView(store: store) }
                 PageLink(ValueRow(
                     title: L10n.tr("models.subtab.cost", default: "费用"),
-                    value: store.modelsReport.map { store.money($0.totalCostMicroUsd) } ?? "",
+                    value: !store.modelsAreCurrent ? "" : store.modelsReport.map { store.money($0.totalCostMicroUsd) } ?? "",
                     quiet: true
                 )) { ModelCostView(store: store) }
                 PageLink(ValueRow(

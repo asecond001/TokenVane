@@ -31,28 +31,32 @@ struct UsageStatsView: View {
 
             if let report {
                 let hasUsage = report.monthTotalTokens > 0 || report.monthTotalRequests > 0
-                if hasUsage {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(L10n.tr("analytics.monthly.tokens", default: "Token 合计"))
-                            .font(.subheadline)
-                            .foregroundStyle(SemanticColors.textSecondary)
-                        Headline(value: TokenVaneFormatters.formatCompactTokens(report.monthTotalTokens))
-                        Text(L10n.trFormat("stats.cost_requests", default: "约 %@ · %@ 次请求",
-                                           store.money(report.apiEquivalentCostMicroUsd),
-                                           TokenVaneFormatters.formatExactInt(report.monthTotalRequests)))
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(SemanticColors.textSecondary)
+                Group {
+                    if hasUsage {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(L10n.tr("analytics.monthly.tokens", default: "Token 合计"))
+                                .font(.subheadline)
+                                .foregroundStyle(SemanticColors.textSecondary)
+                            Headline(value: TokenVaneFormatters.formatCompactTokens(report.monthTotalTokens))
+                            Text(L10n.trFormat("stats.cost_requests", default: "约 %@ · %@ 次请求",
+                                               store.money(report.apiEquivalentCostMicroUsd),
+                                               TokenVaneFormatters.formatExactInt(report.monthTotalRequests)))
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(SemanticColors.textSecondary)
+                        }
+                    } else {
+                        NoUsageView(store: store)
                     }
-                } else {
-                    NoUsageView(store: store)
-                }
 
-                PageSection(L10n.tr("analytics.heatmap.title", default: "年度活跃")) {
-                    HeatmapCard(store: store)
-                }
+                    PageSection(L10n.tr("analytics.heatmap.title", default: "年度活跃")) {
+                        HeatmapCard(store: store)
+                    }
 
-                if hasUsage { bill(report) }
+                    // A paid plan nobody used still costs money.
+                    if hasUsage || report.roiText != nil { bill(report, hasUsage: hasUsage) }
+                }
+                .faded(unless: store.monthlyIsCurrent, store)
             } else if store.lastErrorMessage == nil {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 240)
             }
@@ -70,7 +74,7 @@ struct UsageStatsView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .disabled(report == nil)
+                .disabled(report == nil || !store.monthlyIsCurrent)
                 .accessibilityLabel(L10n.tr("stats.share", default: "分享与导出"))
                 .accessibilityIdentifier("stats.shareMenu")
             }
@@ -90,24 +94,28 @@ struct UsageStatsView: View {
         }
     }
 
-    private func bill(_ report: MonthlyReportDTO) -> some View {
+    private func bill(_ report: MonthlyReportDTO, hasUsage: Bool) -> some View {
         let top = report.providerShares.max { $0.costSharePercent < $1.costSharePercent }
         return CardList {
-            PageLink(ValueRow(
-                title: L10n.tr("analytics.shares.title", default: "费用构成"),
-                value: top.map { "\($0.label) \(TokenVaneFormatters.formatPercent($0.costSharePercent, decimals: 0))" } ?? "",
-                quiet: true
-            )) { BillSharesView(store: store) }
+            if hasUsage {
+                PageLink(ValueRow(
+                    title: L10n.tr("analytics.shares.title", default: "费用构成"),
+                    value: top.map { "\($0.label) \(TokenVaneFormatters.formatPercent($0.costSharePercent, decimals: 0))" } ?? "",
+                    quiet: true
+                )) { BillSharesView(store: store) }
+            }
             PageLink(ValueRow(
                 title: L10n.tr("analytics.roi.title", default: "订阅回本"),
                 value: report.roiText ?? L10n.tr("analytics.roi.unset", default: "未设置"),
                 quiet: true
             )) { SubscriptionReturnView(store: store) }
-            PageLink(ValueRow(
-                title: L10n.tr("analytics.ledger.title", default: "按日明细"),
-                value: L10n.trFormat("analytics.ledger.days", default: "%lld 天", Int64(report.dailyLedger.count)),
-                quiet: true
-            )) { LedgerView(store: store) }
+            if hasUsage {
+                PageLink(ValueRow(
+                    title: L10n.tr("analytics.ledger.title", default: "按日明细"),
+                    value: L10n.trFormat("analytics.ledger.days", default: "%lld 天", Int64(report.dailyLedger.count)),
+                    quiet: true
+                )) { LedgerView(store: store) }
+            }
         }
     }
 
@@ -127,6 +135,26 @@ private extension MonthlyReportDTO {
     }
 }
 
+/// A page below the statistics. The range can change on another tab while it is open.
+private struct StatsSubpage<Content: View>: View {
+    let store: AppStore
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        PageScroll(store: store) {
+            if let error = store.lastErrorMessage {
+                Text(error).font(.footnote).foregroundStyle(SemanticColors.textDanger)
+            }
+            Group { content }
+                .faded(unless: store.monthlyIsCurrent, store)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await store.ensureAnalyticsSubModeLoaded(.monthly) }
+    }
+}
+
 private struct BillSharesView: View {
     let store: AppStore
 
@@ -134,7 +162,7 @@ private struct BillSharesView: View {
         let report = store.monthly
         let providers = report?.providerShares ?? []
         let models = report?.modelShares ?? []
-        PageScroll(store: store) {
+        StatsSubpage(store: store, title: L10n.tr("analytics.shares.title", default: "费用构成")) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.resolvedDateSpanLabel)
                     .font(.subheadline)
@@ -148,14 +176,12 @@ private struct BillSharesView: View {
                 .accessibilityHidden(true)
             }
             shares(L10n.tr("overview.shares.by_provider", default: "服务商"), providers, dots: true)
-            shares(L10n.tr("overview.shares.top_models", default: "模型"), models, dots: false)
+            shares(L10n.tr("overview.shares.top_models", default: "主要模型"), models, dots: false)
             CardList {
                 ValueRow(title: L10n.tr("analytics.monthly.saved", default: "缓存节省"),
                          value: store.money(report?.monthCacheSavedMicroUsd ?? 0))
             }
         }
-        .navigationTitle(L10n.tr("analytics.shares.title", default: "费用构成"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder
@@ -181,7 +207,7 @@ private struct SubscriptionReturnView: View {
     let store: AppStore
 
     var body: some View {
-        PageScroll(store: store) {
+        StatsSubpage(store: store, title: L10n.tr("analytics.roi.title", default: "订阅回本")) {
             if let report = store.monthly, let roi = report.roiText {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(store.resolvedDateSpanLabel)
@@ -208,8 +234,6 @@ private struct SubscriptionReturnView: View {
                 ) { EmptyView() }
             }
         }
-        .navigationTitle(L10n.tr("analytics.roi.title", default: "订阅回本"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -219,7 +243,7 @@ private struct LedgerView: View {
 
     var body: some View {
         let rows = sorted(store.monthly?.dailyLedger ?? [])
-        PageScroll(store: store) {
+        StatsSubpage(store: store, title: L10n.tr("analytics.ledger.title", default: "按日明细")) {
             Picker(L10n.tr("analytics.ledger.sort", default: "排序"), selection: $sort) {
                 ForEach(LedgerSortMode.allCases) { Text($0.label).tag($0) }
             }
@@ -236,13 +260,11 @@ private struct LedgerView: View {
                         title: DayLabel.text(day.date),
                         value: sort == .cost ? store.money(day.costMicroUsd) : tokens,
                         valueDetail: sort == .cost ? tokens : store.money(day.costMicroUsd)
-                    )) { DayDetail(store: store, day: day) }
+                    )) { DayDetail(store: store, date: day.date) }
                 }
             }
             .modifier(SurfaceCardModifier(padding: EdgeInsets(top: 4, leading: 18, bottom: 4, trailing: 18)))
         }
-        .navigationTitle(L10n.tr("analytics.ledger.title", default: "按日明细"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func sorted(_ rows: [MonthlyDailyLedgerRowDTO]) -> [MonthlyDailyLedgerRowDTO] {
@@ -256,31 +278,38 @@ private struct LedgerView: View {
 
 private struct DayDetail: View {
     let store: AppStore
-    let day: MonthlyDailyLedgerRowDTO
+    let date: String
 
     var body: some View {
-        PageScroll(store: store) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: "Token")
-                    .font(.subheadline)
-                    .foregroundStyle(SemanticColors.textSecondary)
-                Headline(value: TokenVaneFormatters.formatCompactTokens(day.totalTokens))
-            }
-            CardList {
-                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(day.costMicroUsd))
-                ValueRow(title: L10n.tr("analytics.monthly.saved", default: "缓存节省"), value: store.money(day.cacheSavedMicroUsd))
-                ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"), value: TokenVaneFormatters.formatExactInt(day.requests))
-                if let model = day.topModel, !model.isEmpty {
-                    ValueRow(title: L10n.tr("stats.top_model", default: "主要模型"), value: model)
-                }
-            }
-            PageSection(L10n.tr("stats.token_types", default: "Token 构成")) {
-                TokenTypeList(input: day.inputTokens, output: day.outputTokens, reasoning: day.reasoningTokens,
-                              cacheRead: day.cacheReadTokens, cacheWrite: day.cacheWriteTokens)
+        StatsSubpage(store: store, title: DayLabel.text(date)) {
+            if let day = store.monthly?.dailyLedger.first(where: { $0.date == date }) {
+                sections(day)
+            } else {
+                NoUsageView(store: store)
             }
         }
-        .navigationTitle(DayLabel.text(day.date))
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func sections(_ day: MonthlyDailyLedgerRowDTO) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "Token")
+                .font(.subheadline)
+                .foregroundStyle(SemanticColors.textSecondary)
+            Headline(value: TokenVaneFormatters.formatCompactTokens(day.totalTokens))
+        }
+        CardList {
+            ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(day.costMicroUsd))
+            ValueRow(title: L10n.tr("analytics.monthly.saved", default: "缓存节省"), value: store.money(day.cacheSavedMicroUsd))
+            ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"), value: TokenVaneFormatters.formatExactInt(day.requests))
+            if let model = day.topModel, !model.isEmpty {
+                ValueRow(title: L10n.tr("stats.top_model", default: "主要模型"), value: model)
+            }
+        }
+        PageSection(L10n.tr("stats.token_types", default: "Token 构成")) {
+            TokenTypeList(input: day.inputTokens, output: day.outputTokens, reasoning: day.reasoningTokens,
+                          cacheRead: day.cacheReadTokens, cacheWrite: day.cacheWriteTokens)
+        }
     }
 }
 

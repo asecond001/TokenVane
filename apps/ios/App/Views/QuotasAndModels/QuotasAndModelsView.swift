@@ -9,12 +9,24 @@ private struct RemotePlanGroup: Identifiable {
     let items: [RemoteSubscriptionSnapshotDTO]
 }
 
+private enum PendingDeletion {
+    case plan(id: String, name: String)
+    case account(id: String, name: String)
+
+    var title: String {
+        switch self {
+        case .plan(_, let name): L10n.trFormat("accounts.delete_plan_confirm", default: "删除计划「%@」？", name)
+        case .account(_, let name): L10n.trFormat("accounts.delete_account_confirm", default: "删除账户「%@」和它的密钥？", name)
+        }
+    }
+}
+
 /// How much of each plan is left. A list, so that windows and accounts keep their swipe actions.
 public struct QuotasAndModelsView: View {
-    @Environment(\.openURL) private var openURL
     @Bindable var store: AppStore
     @State private var addingAccount = false
     @State private var windowDetail: RemoteSubscriptionSnapshotDTO?
+    @State private var deleting: PendingDeletion?
 
     public init(store: AppStore) {
         self.store = store
@@ -36,7 +48,7 @@ public struct QuotasAndModelsView: View {
                             .foregroundStyle(SemanticColors.textSecondary)
                     }
                     PageNotices(store: store, includesProvider: false)
-                    feedback
+                    LiveActivityFeedbackCard(store: store)
                     if isEmpty {
                         EmptyPage(
                             icon: "creditcard",
@@ -104,6 +116,21 @@ public struct QuotasAndModelsView: View {
         }
         .scopeFilter(store, showsProviders: false)
         .sheet(item: $windowDetail) { QuotaWindowDetailSheet(store: store, subscription: $0) }
+        .confirmationDialog(
+            deleting?.title ?? "",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible,
+            presenting: deleting
+        ) { item in
+            Button(L10n.tr("common.delete", default: "删除"), role: .destructive) {
+                Task {
+                    switch item {
+                    case .plan(let id, _): await store.deleteSubscriptionPlan(planId: id)
+                    case .account(let id, _): await store.deletePaygAccount(accountId: id)
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $addingAccount) {
             AccountEditorSheet(store: store, initialKind: .payg, editingPayg: nil, editingPlan: nil)
         }
@@ -176,36 +203,6 @@ public struct QuotasAndModelsView: View {
     }
 
     // MARK: - Rows
-
-    @ViewBuilder
-    private var feedback: some View {
-        if let feedback = store.liveActivityFeedback {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(feedback.message)
-                        .foregroundStyle(SemanticColors.textWarning)
-                    if feedback.canOpenSettings, let url = URL(string: UIApplication.openSettingsURLString) {
-                        Button { openURL(url) } label: {
-                            TextLinkLabel(title: L10n.tr("live_activity.open_settings", default: "打开系统设置"))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button { store.dismissLiveActivityFeedback() } label: {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(SemanticColors.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(-12)
-                .accessibilityLabel(L10n.tr("common.close", default: "关闭"))
-            }
-            .font(.subheadline)
-            .surfaceCard()
-        }
-    }
 
     private func header(_ title: String) -> some View {
         Text(title)
@@ -280,11 +277,13 @@ public struct QuotasAndModelsView: View {
             )
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                Task { _ = await store.deleteSubscriptionPlan(planId: plan.planId) }
+            // Not marked destructive: the row must stay until the deletion is confirmed.
+            Button {
+                deleting = .plan(id: plan.planId, name: plan.planName)
             } label: {
                 Label(L10n.tr("common.delete", default: "删除"), systemImage: "trash")
             }
+            .tint(SemanticColors.statusDanger)
         }
     }
 
@@ -293,11 +292,13 @@ public struct QuotasAndModelsView: View {
             store.summary(of: status).row
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                Task { _ = await store.deletePaygAccount(accountId: status.account.accountId) }
+            // Not marked destructive: the row must stay until the deletion is confirmed.
+            Button {
+                deleting = .account(id: status.account.accountId, name: status.account.accountName)
             } label: {
                 Label(L10n.tr("common.delete", default: "删除"), systemImage: "trash")
             }
+            .tint(SemanticColors.statusDanger)
         }
     }
 }

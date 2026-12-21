@@ -30,6 +30,12 @@ struct AccountEditorSheet: View {
     @State private var paygManualBalance = ""
     @State private var paygMonthlyBudget = ""
     @State private var paygEnabled: Bool
+    private let originalPayg: PaygAccountDTO?
+    private let originalBalance: String
+    private let originalBudget: String
+
+    @State private var problem: String?
+    @State private var saving = false
 
     // Subscription fields
     @State private var planId: String
@@ -69,8 +75,8 @@ struct AccountEditorSheet: View {
 
         let rate = TokenVaneFormatters.exchangeRate(from: store.usdToCnyRate)
         func toInputAmount(_ microUsd: Int64?) -> String {
-            guard let microUsd, microUsd > 0 else { return "" }
-            let usd = Double(microUsd) / 1_000_000.0
+            guard let microUsd else { return "" }
+            let usd = Double(max(0, microUsd)) / 1_000_000.0
             let display = store.currency.uppercased() == "CNY" ? usd * rate : usd
             return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), display)
         }
@@ -80,15 +86,19 @@ struct AccountEditorSheet: View {
         _paygProviderId = State(initialValue: initialPaygProvider)
         originalPaygProviderId = initialPaygProvider
         _paygName = State(initialValue: editingPayg?.accountName ?? L10n.trFormat("accounts.payg.default_name", default: "%@ 账户", TokenVaneFormatters.providerDisplayName(initialPaygProvider)))
-        _paygManualBalance = State(initialValue: toInputAmount(editingPayg?.manualBalanceMicroUsd))
-        _paygMonthlyBudget = State(initialValue: toInputAmount(editingPayg?.monthlyBudgetMicroUsd))
+        originalPayg = editingPayg
+        // The field asks for the current balance, so start from what is left rather than the amount once typed.
+        let remaining = store.paygAccounts.first { $0.account.accountId == editingPayg?.accountId }?.remainingManualBalanceMicroUsd
+        originalBalance = toInputAmount(editingPayg?.manualBalanceMicroUsd == nil ? nil : remaining ?? editingPayg?.manualBalanceMicroUsd)
+        originalBudget = toInputAmount(editingPayg?.monthlyBudgetMicroUsd)
+        _paygManualBalance = State(initialValue: originalBalance)
+        _paygMonthlyBudget = State(initialValue: originalBudget)
         _paygEnabled = State(initialValue: editingPayg?.enabled ?? true)
 
         _planId = State(initialValue: editingPlan?.planId ?? "sub_\(UUID().uuidString.prefix(8).lowercased())")
         _planProviderId = State(initialValue: editingPlan?.providerId ?? "claude_code")
         _planName = State(initialValue: editingPlan?.planName ?? "Claude Pro")
-        let feeUsd = Double(editingPlan?.monthlyFeeMicroUsd ?? 20_000_000) / 1_000_000.0
-        _planMonthlyFeeUsd = State(initialValue: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), feeUsd))
+        _planMonthlyFeeUsd = State(initialValue: AmountInput.text(editingPlan?.monthlyFeeMicroUsd ?? 20_000_000))
         _planEnabled = State(initialValue: editingPlan?.enabled ?? true)
 
         let firstWin = editingPlan?.windows.first ?? SubscriptionWindowRuleDTO(
@@ -102,17 +112,18 @@ struct AccountEditorSheet: View {
         _windowLabel = State(initialValue: TokenVaneFormatters.formatWindowLabel(firstWin.label))
         _windowHours = State(initialValue: String(firstWin.durationHours))
         _windowUnit = State(initialValue: firstWin.unit)
-        if firstWin.unit == "micro_usd" {
-            _windowLimit = State(initialValue: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), Double(firstWin.limitValue) / 1_000_000.0))
-        } else {
-            _windowLimit = State(initialValue: String(firstWin.limitValue))
-        }
+        _windowLimit = State(initialValue: Self.limitText(firstWin))
         _additionalWindows = State(initialValue: Array((editingPlan?.windows ?? []).dropFirst()))
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let problem {
+                    Text(problem)
+                        .foregroundStyle(SemanticColors.textDanger)
+                        .accessibilityIdentifier("accounts.editor.problem")
+                }
                 if !isEditing {
                     Picker(L10n.tr("accounts.editor.kind", default: "账户类型"), selection: $kind) {
                         ForEach(AccountModalKind.allCases) { k in
@@ -144,6 +155,7 @@ struct AccountEditorSheet: View {
                     Button(L10n.tr("common.save", default: "保存")) {
                         Task { await saveForm() }
                     }
+                    .disabled(saving)
                 }
             }
         }
@@ -268,90 +280,120 @@ struct AccountEditorSheet: View {
     private func applyTemplate(_ tpl: SubscriptionPlanTemplateDTO) {
         planProviderId = tpl.providerId
         planName = tpl.planName
-        let feeUsd = Double(tpl.monthlyFeeMicroUsd) / 1_000_000.0
-        planMonthlyFeeUsd = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), feeUsd)
+        planMonthlyFeeUsd = AmountInput.text(tpl.monthlyFeeMicroUsd)
         if let first = tpl.windows.first {
             windowLabel = TokenVaneFormatters.formatWindowLabel(first.label)
             windowHours = String(first.durationHours)
             windowUnit = first.unit
-            if first.unit == "micro_usd" {
-                windowLimit = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), Double(first.limitValue) / 1_000_000.0)
-            } else {
-                windowLimit = String(first.limitValue)
-            }
+            windowLimit = Self.limitText(first)
         }
         additionalWindows = Array(tpl.windows.dropFirst())
     }
 
-    private func parseDisplayCurrencyToMicroUsd(_ raw: String) -> Int64? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let val = Double(trimmed), val.isFinite, val >= 0 else {
-            return nil
+    private static func limitText(_ window: SubscriptionWindowRuleDTO) -> String {
+        window.unit == "micro_usd" ? AmountInput.text(window.limitValue) : String(window.limitValue)
+    }
+
+    private struct FormError: Error {
+        let message: String
+    }
+
+    /// Reads one field, naming it when its content is not a usable number.
+    private func read<T>(_ field: String, _ parse: () throws -> T) throws -> T {
+        do { return try parse() } catch {
+            throw FormError(message: L10n.trFormat("form.invalid_number", default: "「%@」不是有效的数字", field))
         }
-        let usd = store.currency.uppercased() == "CNY"
-            ? val / TokenVaneFormatters.exchangeRate(from: store.usdToCnyRate)
-            : val
-        return Int64((usd * 1_000_000.0).rounded())
+    }
+
+    private func required(_ text: String, _ field: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { throw FormError(message: L10n.trFormat("form.required", default: "请填写「%@」", field)) }
+        return trimmed
     }
 
     private func saveForm() async {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if kind == .payg {
-            let trimmedName = paygName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty else { return }
-            let manualMicro = parseDisplayCurrencyToMicroUsd(paygManualBalance)
-            let budgetMicro = parseDisplayCurrencyToMicroUsd(paygMonthlyBudget)
-            let account = PaygAccountDTO(
-                accountId: paygAccountId,
-                providerId: paygProviderId,
-                accountName: trimmedName,
-                enabled: paygEnabled,
-                manualBalanceMicroUsd: manualMicro,
-                balanceAnchorMs: manualMicro != nil ? nowMs : nil,
-                monthlyBudgetMicroUsd: budgetMicro,
-                isAuto: false,
-                updatedAtMs: nowMs
-            )
-            let trimmedKey = paygApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Blank keeps the saved key, except after switching providers: never send one vendor's key to another.
-            let keepsSavedKey = isEditing && trimmedKey.isEmpty && paygProviderId == originalPaygProviderId
-            let keyArg: String? = keepsSavedKey ? nil : trimmedKey
-            if await store.upsertPaygAccount(account, apiKey: keyArg) {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let saved = kind == .payg ? try await savePayg() : try await savePlan()
+            if saved {
                 dismiss()
+            } else {
+                problem = store.lastErrorMessage ?? L10n.tr("pairing.status.save_failed", default: "保存失败")
             }
-        } else {
-            let trimmedName = planName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedProvider = planProviderId.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty, !trimmedProvider.isEmpty else { return }
-            let feeMicro = Int64(((Double(planMonthlyFeeUsd) ?? 0) * 1_000_000.0).rounded())
-            let hours = max(1, Int64(windowHours) ?? 5)
-            let rawLimit = Double(windowLimit) ?? 0
-            let limitVal: Int64 = windowUnit == "micro_usd"
-                ? Int64((rawLimit * 1_000_000.0).rounded())
-                : Int64(rawLimit.rounded())
-
-            let primaryWin = SubscriptionWindowRuleDTO(
-                windowId: "\(hours)h",
-                label: windowLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(hours)h" : windowLabel,
-                durationHours: hours,
-                rolling: true,
-                unit: windowUnit,
-                limitValue: max(1, limitVal)
-            )
-            let plan = SubscriptionPlanDTO(
-                planId: planId,
-                providerId: trimmedProvider,
-                planName: trimmedName,
-                enabled: planEnabled,
-                monthlyFeeMicroUsd: max(0, feeMicro),
-                windows: [primaryWin] + additionalWindows,
-                isUserConfigured: true,
-                autoSource: nil,
-                updatedAtMs: nowMs
-            )
-            if await store.upsertSubscriptionPlan(plan) {
-                dismiss()
-            }
+        } catch let error as FormError {
+            problem = error.message
+        } catch {
+            problem = error.localizedDescription
         }
+    }
+
+    private func savePayg() async throws -> Bool {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let name = try required(paygName, L10n.tr("accounts.editor.name", default: "账户备注名称"))
+        let rate = store.currency.uppercased() == "CNY" ? TokenVaneFormatters.exchangeRate(from: store.usdToCnyRate) : 1
+        let sameProvider = paygProviderId == originalPaygProviderId
+        // Spending counts from the moment a balance is entered, so an untouched one keeps its amount and start.
+        let keepsBalance = isEditing && sameProvider && paygManualBalance == originalBalance
+        let balance = keepsBalance ? originalPayg?.manualBalanceMicroUsd
+            : try read(L10n.trFormat("accounts.payg.manual_balance", default: "当前余额 (%@)", store.currency)) {
+                try AmountInput.micro(paygManualBalance, perUsd: rate)
+            }
+        let budget = isEditing && paygMonthlyBudget == originalBudget ? originalPayg?.monthlyBudgetMicroUsd
+            : try read(L10n.trFormat("accounts.payg.monthly_budget", default: "月预算预警 (%@)", store.currency)) {
+                try AmountInput.micro(paygMonthlyBudget, perUsd: rate)
+            }
+        let account = PaygAccountDTO(
+            accountId: paygAccountId,
+            providerId: paygProviderId,
+            accountName: name,
+            enabled: paygEnabled,
+            manualBalanceMicroUsd: balance,
+            balanceAnchorMs: keepsBalance ? originalPayg?.balanceAnchorMs : balance != nil ? nowMs : nil,
+            monthlyBudgetMicroUsd: budget,
+            isAuto: false,
+            updatedAtMs: nowMs
+        )
+        let key = paygApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Blank keeps the saved key, except after switching providers: never send one vendor's key to another.
+        return await store.upsertPaygAccount(account, apiKey: isEditing && key.isEmpty && sameProvider ? nil : key)
+    }
+
+    private func savePlan() async throws -> Bool {
+        let provider = try required(planProviderId, L10n.tr("accounts.editor.provider", default: "服务商"))
+        let name = try required(planName, L10n.tr("accounts.sub.plan_name", default: "订阅名称"))
+        let fee = try read(L10n.tr("accounts.sub.monthly_fee_usd", default: "月费 (USD)")) {
+            try AmountInput.micro(planMonthlyFeeUsd) ?? 0
+        }
+        let hours = try read(L10n.tr("accounts.sub.window_hours", default: "周期时长 (小时)")) {
+            guard let hours = Int64(windowHours.trimmingCharacters(in: .whitespacesAndNewlines)), (1...100_000).contains(hours)
+            else { throw AmountInput.Invalid() }
+            return hours
+        }
+        let limit = try read(L10n.trFormat("accounts.sub.window_limit", default: "上限（%@）", windowUnit == "micro_usd" ? "USD" : "Tokens")) {
+            windowUnit == "micro_usd"
+                ? try AmountInput.micro(windowLimit) ?? 0
+                : Int64((try AmountInput.value(windowLimit, maximum: 1e15) ?? 0).rounded())
+        }
+        let window = SubscriptionWindowRuleDTO(
+            windowId: "\(hours)h",
+            label: windowLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(hours)h" : windowLabel,
+            durationHours: hours,
+            rolling: true,
+            unit: windowUnit,
+            limitValue: max(1, limit)
+        )
+        return await store.upsertSubscriptionPlan(SubscriptionPlanDTO(
+            planId: planId,
+            providerId: provider,
+            planName: name,
+            enabled: planEnabled,
+            monthlyFeeMicroUsd: fee,
+            windows: [window] + additionalWindows,
+            isUserConfigured: true,
+            autoSource: nil,
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+        ))
     }
 }
