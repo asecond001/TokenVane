@@ -285,42 +285,45 @@ async fn loopback_otlp_server_receives_and_persists_metrics_and_logs() {
 }
 
 /// Codex parser rooted at one Codex home inside a temp dir instead of the developer's real ones.
-struct CodexParserAt(PathBuf);
+struct CodexParserAt {
+    home: PathBuf,
+    codex: CodexParser,
+}
 
 impl tokvane_collectors::providers::ProviderLogParser for CodexParserAt {
     fn provider_id(&self) -> &str {
         provider_ids::CODEX
     }
     fn default_roots(&self) -> Vec<PathBuf> {
-        vec![self.0.join("sessions"), self.0.join("archived_sessions")]
+        vec![self.home.join("sessions"), self.home.join("archived_sessions")]
     }
     fn matches_file(&self, path: &std::path::Path) -> bool {
-        CodexParser::new().matches_file(path)
+        self.codex.matches_file(path)
     }
     fn init_context(
         &self,
         path: &std::path::Path,
         device_id: &str,
     ) -> tokvane_collectors::providers::FileParseContext {
-        CodexParser::new().init_context(path, device_id)
+        self.codex.init_context(path, device_id)
     }
     fn parse_line(
         &self,
         line: &str,
         ctx: &mut tokvane_collectors::providers::FileParseContext,
     ) -> Option<tokvane_collectors::providers::ParsedLineResult> {
-        CodexParser::new().parse_line(line, ctx)
+        self.codex.parse_line(line, ctx)
     }
 }
 
 /// Usage from Cindy's Codex home reaches the model shares, survives a restart plus archiving
-/// without being counted twice, and never touches the quota shown for `~/.codex`.
+/// without being counted twice. Its quota readings only count once Cindy uses the login of `~/.codex`.
 #[test]
-fn cindy_codex_usage_is_counted_once_and_leaves_quota_alone() {
+fn cindy_codex_usage_is_counted_once_and_quota_only_for_the_same_login() {
     // Neither event has cumulative totals, so event ids fall back to the line number.
     let token_count = |second: u32| {
         format!(
-            r#"{{"timestamp":"2026-12-20T06:37:{second}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":2000,"cached_input_tokens":1500,"output_tokens":300,"reasoning_output_tokens":60}}}},"rate_limits":{{"primary":{{"used_percent":40.0,"window_minutes":300}},"credits":{{"has_credits":true,"balance":"5"}}}}}}}}"#
+            r#"{{"timestamp":"2026-12-20T06:37:{second}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":2000,"cached_input_tokens":1500,"output_tokens":300,"reasoning_output_tokens":60}}}},"rate_limits":{{"primary":{{"used_percent":40.0,"window_minutes":300}},"secondary":{{"used_percent":50.0,"window_minutes":10080}},"credits":{{"has_credits":true,"balance":"5"}}}}}}}}"#
         )
     };
     let filter = AnalyticsFilter {
@@ -333,13 +336,36 @@ fn cindy_codex_usage_is_counted_once_and_leaves_quota_alone() {
     };
 
     // `padding` pushes the resume point past the 64 KB warmup window in the second case.
-    for (home, padding, keeps_quota) in [
-        ("CindyGlobal/codex-home", 0, false),
-        ("CindyGlobal/codex-home", 2_000, false),
-        (".codex", 0, true),
+    for (home, linked_on, padding, keeps_quota) in [
+        ("CindyGlobal/codex-home", None, 0, false),
+        ("CindyGlobal/codex-home", None, 2_000, false),
+        #[cfg(unix)]
+        ("CindyGlobal/codex-home", Some("202612190000"), 0, true),
+        // Linked after the readings were logged: they may come from the account used before.
+        #[cfg(unix)]
+        ("CindyGlobal/codex-home", Some("202612220000"), 0, false),
+        (".codex", None::<&str>, 0, true),
     ] {
         let dir = tempdir().expect("tempdir");
         let codex_home = dir.path().join(home);
+        let own_home = dir.path().join(".codex");
+        std::fs::create_dir_all(&own_home).expect("mkdir own home");
+        std::fs::create_dir_all(&codex_home).expect("mkdir codex home");
+        std::fs::write(own_home.join("auth.json"), "{}").expect("own login");
+        let login = codex_home.join("auth.json");
+        if let Some(_date) = linked_on {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(own_home.join("auth.json"), &login).expect("link login");
+                let dated = std::process::Command::new("touch")
+                    .args(["-h", "-t", _date])
+                    .arg(&login)
+                    .status();
+                assert!(dated.expect("run touch").success());
+            }
+        } else {
+            std::fs::write(&login, "{}").expect("separate login");
+        }
         let name = "rollout-2026-12-20T14-37-44-sess-astra.jsonl";
         let live = codex_home.join("sessions").join("2026").join("12").join("20").join(name);
         let archived = codex_home.join("archived_sessions").join(name);
@@ -351,7 +377,10 @@ fn cindy_codex_usage_is_counted_once_and_leaves_quota_alone() {
         let restarted = || {
             CollectorCoordinator::with_parsers(
                 storage.clone(),
-                vec![Arc::new(CodexParserAt(codex_home.clone()))],
+                vec![Arc::new(CodexParserAt {
+                    home: codex_home.clone(),
+                    codex: CodexParser::with_own_home(own_home.clone()),
+                })],
             )
         };
         let astra_tokens = || {
@@ -391,8 +420,9 @@ fn cindy_codex_usage_is_counted_once_and_leaves_quota_alone() {
 
         let limits = storage.list_observed_rate_limits().expect("limits");
         let balances = storage.list_provider_balances().expect("balances");
-        assert_eq!(!limits.is_empty(), keeps_quota, "{home}: {limits:?}");
-        assert_eq!(!balances.is_empty(), keeps_quota, "{home}: {balances:?}");
+        let windows = if keeps_quota { 2 } else { 0 };
+        assert_eq!(limits.len(), windows, "{home}, linked {linked_on:?}: {limits:?}");
+        assert_eq!(!balances.is_empty(), keeps_quota, "{home}, linked {linked_on:?}: {balances:?}");
     }
 }
 

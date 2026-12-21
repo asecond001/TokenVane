@@ -470,12 +470,45 @@ fn codex_roots(homes: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct CodexParser;
+#[derive(Debug, Clone)]
+pub struct CodexParser {
+    /// The user's own Codex home, whose account the Codex quota belongs to.
+    own_home: Option<PathBuf>,
+}
+
+impl Default for CodexParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl CodexParser {
     pub fn new() -> Self {
-        Self
+        Self {
+            own_home: user_home_dir().map(|home| home.join(".codex")),
+        }
+    }
+
+    /// Parser for a user whose own Codex home is `own_home`.
+    pub fn with_own_home(own_home: PathBuf) -> Self {
+        Self {
+            own_home: Some(own_home),
+        }
+    }
+
+    /// Drop quota readings that may belong to another account than the user's own Codex.
+    fn drop_foreign_quota(&self, parsed: &mut ParsedLineResult, log: &Path) {
+        let has_quota = !parsed.rate_limits.is_empty() || parsed.balance.is_some();
+        if !has_quota || !cindy::is_private_log(log) {
+            return;
+        }
+        let shared_since = self
+            .own_home
+            .as_deref()
+            .and_then(|own| cindy::codex_login_shared_since(log, own));
+        let is_own = |read_at_ms: i64| shared_since.is_some_and(|since| read_at_ms >= since);
+        parsed.rate_limits.retain(|limit| is_own(limit.observed_at_ms));
+        parsed.balance = parsed.balance.take().filter(|b| is_own(b.fetched_at_ms));
     }
 }
 
@@ -486,7 +519,7 @@ impl ProviderLogParser for CodexParser {
 
     fn default_roots(&self) -> Vec<PathBuf> {
         let home = user_home_dir();
-        let own = home.iter().map(|h| h.join(".codex"));
+        let own = self.own_home.iter().cloned();
         let cindy_accounts = home.iter().flat_map(|h| cindy::account_homes(h, "codex"));
         let cindy_homes = cindy::data_dirs(home.as_deref());
         codex_roots(
@@ -535,11 +568,7 @@ impl ProviderLogParser for CodexParser {
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
         let mut parsed = self.parse_rollout_line(line, ctx)?;
-        if cindy::is_private_log(Path::new(&ctx.file_path)) {
-            parsed.rate_limits.clear();
-            parsed.balance = None;
-            parsed.event.as_ref()?;
-        }
+        self.drop_foreign_quota(&mut parsed, Path::new(&ctx.file_path));
         Some(parsed)
     }
 }

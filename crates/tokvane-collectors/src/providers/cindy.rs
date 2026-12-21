@@ -5,10 +5,12 @@
 //!
 //! Cindy may be signed in to other accounts than the user's own CLIs, and the logs carry no account
 //! identity. Quota snapshots are stored per provider, so parsers take only usage and titles from
-//! these places; otherwise two accounts would overwrite each other's limits.
+//! these places; otherwise two accounts would overwrite each other's limits. The exception is a Codex
+//! home that Cindy linked to the user's own Codex login: see [`codex_login_shared_since`].
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 /// Application-data folder names (per release region).
 const APP_DATA_DIRS: [&str; 2] = ["Cindy", "CindyGlobal"];
@@ -89,6 +91,29 @@ pub(crate) fn is_private_log(path: &Path) -> bool {
             PRIVATE_DIRS.contains(&w[1].as_str())
                 && APP_DATA_DIRS.iter().any(|dir| w[0].eq_ignore_ascii_case(dir))
         })
+}
+
+/// Since when the Codex home that wrote `log` is signed in through the login file of `own_home`;
+/// `None` when it has a login of its own.
+///
+/// Cindy links its `auth.json` to the user's own one when both use the same account. Anything logged
+/// before the link was made may come from another account. Only the link itself and the resolved
+/// paths are looked at; the login file is never opened.
+pub(crate) fn codex_login_shared_since(log: &Path, own_home: &Path) -> Option<i64> {
+    let home = log
+        .ancestors()
+        .find(|dir| {
+            dir.file_name()
+                .is_some_and(|name| name == "sessions" || name == "archived_sessions")
+        })?
+        .parent()?;
+    let login = home.join("auth.json");
+    let link = login.symlink_metadata().ok().filter(|m| m.is_symlink())?;
+    if login.canonicalize().ok()? != own_home.join("auth.json").canonicalize().ok()? {
+        return None;
+    }
+    let linked_at = link.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(linked_at.as_millis()).ok()
 }
 
 #[cfg(test)]
