@@ -15,6 +15,11 @@ on:
       - '**/*.md'
   # Reused by release-desktop.yml as the pre-release verification gate.
   workflow_call:
+    inputs:
+      skip-macos:
+        description: Skip the macOS Rust checks because they already passed for this commit
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -87,6 +92,7 @@ jobs:
 
   rust-macos:
     name: Rust workspace (macOS)
+    if: ${{ !inputs.skip-macos }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7

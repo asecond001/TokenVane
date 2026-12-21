@@ -4,6 +4,7 @@ macOS ships in the same GitHub release as Windows: pushing a `v*` tag runs
 `.github/workflows/release-desktop.yml` (CI checks, Windows build and universal macOS build in
 parallel, then one job publishes everything with `latest.json`). `warm-release-cache.yml` keeps the
 compiled dependencies cached on `main`, because release tags cannot read each other's caches.
+The macOS Rust checks are skipped when CI already passed on `main` for the tagged commit.
 `scripts/macos/release.sh` wraps the local side of it.
 
 ## Steps

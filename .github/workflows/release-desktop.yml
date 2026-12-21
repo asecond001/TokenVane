@@ -25,8 +25,31 @@ env:
 # The checks and both builds run at the same time. Nothing is public until `publish`, which needs all
 # of them to succeed.
 jobs:
+  # macOS runners are scarce, and GitHub cancels a job that waits 15 minutes for one. Releases are
+  # normally tagged after CI passed on main, so the macOS checks only run again if it has not.
+  main-ci:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.lookup.outputs.passed }}
+    steps:
+      - name: Look up CI on main for this commit
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success"
+          count="$(gh api "$runs" --jq .total_count)" || count=0
+          if [ "$count" -gt 0 ]; then passed=true; else passed=false; fi
+          echo "CI already passed on main for $GITHUB_SHA: $passed"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: main-ci
     uses: ./.github/workflows/ci.yml
+    with:
+      skip-macos: ${{ needs.main-ci.outputs.passed == 'true' }}
 
   build-windows:
     runs-on: windows-latest
@@ -127,7 +150,10 @@ jobs:
 
   publish:
     needs: [verify, build-windows, build-macos]
-    if: ${{ !inputs.dry-run }}
+    # Spelled out because a skipped macOS check must not skip publishing as well.
+    if: >-
+      ${{ !cancelled() && !inputs.dry-run && needs.verify.result == 'success'
+      && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
