@@ -14,7 +14,7 @@ use tokvane_core::domain::{
 
 use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
-    collapse_duplicate_events_keep_last, compute_tps, get_i64, now_ms, parse_timestamp_ms,
+    cindy, collapse_duplicate_events_keep_last, compute_tps, get_i64, now_ms, parse_timestamp_ms,
     user_home_dir, FileParseContext, ParsedLineResult, ProviderLogParser,
 };
 use crate::watcher::open_shared_readonly;
@@ -1212,10 +1212,10 @@ fn scan_initial_antigravity_metadata(path: &Path) -> InitialAntigravityMetadata 
     meta
 }
 
-/// Default Antigravity transcript roots for both Desktop/IDE (`~/.gemini/antigravity/brain`)
+/// Antigravity transcript roots of one user home, for both Desktop/IDE (`~/.gemini/antigravity/brain`)
 /// and Antigravity CLI `agy` (`~/.gemini/antigravity-cli/brain`, including sessions launched
 /// standalone or by host tools such as Lody).
-pub(crate) fn antigravity_default_roots(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn antigravity_roots(home: &Path) -> Vec<PathBuf> {
     let gemini = home.join(".gemini");
     vec![
         gemini.join("antigravity").join("brain"),
@@ -1241,7 +1241,12 @@ impl ProviderLogParser for AntigravityParser {
         let Some(home) = user_home_dir() else {
             return Vec::new();
         };
-        antigravity_default_roots(&home)
+        // Additional Gemini accounts in Cindy run `agy` with a home of their own.
+        let cindy_homes = cindy::data_dirs(Some(&home));
+        std::iter::once(home)
+            .chain(cindy_homes.iter().flat_map(|dir| cindy::engine_account_homes(dir)))
+            .flat_map(|home| antigravity_roots(&home))
+            .collect()
     }
 
     fn matches_file(&self, path: &Path) -> bool {
@@ -1317,6 +1322,21 @@ impl ProviderLogParser for AntigravityParser {
     }
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
+        let mut parsed = self.parse_step(line, ctx)?;
+        if cindy::is_private_log(Path::new(&ctx.file_path)) {
+            parsed.rate_limits.clear();
+            parsed.event.as_ref()?;
+        }
+        Some(parsed)
+    }
+
+    fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
+        collapse_duplicate_events_keep_last(events)
+    }
+}
+
+impl AntigravityParser {
+    fn parse_step(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
         ctx.line_number += 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -1592,10 +1612,6 @@ impl ProviderLogParser for AntigravityParser {
             rate_limits,
             balance: None,
         })
-    }
-
-    fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
-        collapse_duplicate_events_keep_last(events)
     }
 }
 
@@ -2049,7 +2065,7 @@ mod tests {
     #[test]
     fn default_roots_cover_both_antigravity_app_and_antigravity_cli() {
         let home = Path::new("/home/tester");
-        let roots = antigravity_default_roots(home);
+        let roots = antigravity_roots(home);
         assert_eq!(
             roots,
             vec![

@@ -47,11 +47,11 @@ import { isMacOS } from '../lib/platform';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
 const DEFAULT_PATH_HINTS: Record<string, string> = {
-  claude_code: '~/.claude/projects/ 与 ~/.claude/stats-cache.json',
+  claude_code: '~/.claude/projects/、~/.claude/stats-cache.json 与 Cindy 中的其他账号',
   codex: isMacOS()
-    ? '~/.codex/ 与 ~/Library/Application Support/Cindy*/codex-home/（含归档会话）'
-    : '~/.codex/ 与 %APPDATA%/Cindy*/codex-home/（含归档会话）',
-  antigravity: '~/.gemini/antigravity/brain/ 与 ~/.gemini/antigravity-cli/brain/',
+    ? '~/.codex/ 与 ~/Library/Application Support/Cindy*/codex-home/（含归档会话及其他账号）'
+    : '~/.codex/ 与 %APPDATA%/Cindy*/codex-home/（含归档会话及其他账号）',
+  antigravity: '~/.gemini/antigravity/brain/、~/.gemini/antigravity-cli/brain/ 与 Cindy 中的其他账号',
   kimi_code: '~/.kimi/',
   workbuddy: isMacOS()
     ? '~/.workbuddy/ 或 ~/Library/Application Support/Workbuddy/'

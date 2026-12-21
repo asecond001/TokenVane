@@ -10,13 +10,15 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { AnimatedNumber } from '../components/AnimatedNumber';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
+import { QuotaList } from '../components/QuotaList';
+import { TodayCost, TodayRequests, TodayTokens } from '../components/TodayMetric';
 import {
   FLOATING_MODULES,
   computeFloatingDimensions,
   computeFloatingLayout,
+  floatingListRows,
   floatingModuleMeta,
   isModuleEnabled,
   moveFloatingModule,
@@ -27,8 +29,6 @@ import {
 } from '../lib/floatingConfig';
 import {
   formatCost,
-  formatCountdown,
-  formatExactInt,
   formatPercent,
   formatSessionDisplayName,
   formatTokens,
@@ -39,9 +39,10 @@ import {
   remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc, isTauriRuntime, onFloatingVisibilityChanged } from '../lib/ipc';
+import { quotaGroups, quotaResetText, tightestQuota } from '../lib/quota';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { hydrateThemeFromBackend, useWorkspaceStore } from '../stores/workspaceStore';
-import type { AnalyticsFilter, ThemeMode, TraySummary } from '../types/ipc';
+import type { AnalyticsFilter, ThemeMode } from '../types/ipc';
 import { LIVE_CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
 function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
@@ -51,29 +52,6 @@ function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
 /** Today-overview refresh for the heavier modules (pulse / models / cache). */
 const OVERVIEW_REFRESH_MS = 30_000;
 const PANEL_TITLE_HEIGHT = 20;
-
-export interface FloatingMonitorPageProps {
-  livePulseSeq?: number;
-}
-
-type SubWindowRow = {
-  key: string;
-  providerId: string;
-  win: TraySummary['subscriptions'][number]['windows'][number];
-};
-
-function flattenSubscriptionWindows(summary: TraySummary | undefined): SubWindowRow[] {
-  const subs = summary?.subscriptions ?? [];
-  const primary: SubWindowRow[] = [];
-  const secondary: SubWindowRow[] = [];
-  for (const sub of subs) {
-    sub.windows.forEach((w, idx) => {
-      const row = { key: `${sub.plan.plan_id}-${w.window_id}`, providerId: sub.plan.provider_id, win: w };
-      (idx === 0 ? primary : secondary).push(row);
-    });
-  }
-  return [...primary, ...secondary];
-}
 
 function todayFilter(tzOffsetMinutes: number): AnalyticsFilter {
   const now = new Date();
@@ -91,14 +69,11 @@ function todayFilter(tzOffsetMinutes: number): AnalyticsFilter {
 /**
  * Always-on-top floating monitor. Content is composed from user-ordered
  * modules: metric "stats" in a strip at the top and "panels" in a grid that
- * gains columns and list rows as the window grows.
+ * gains columns and list rows as the window grows. Quotas come first, as in the tray popup.
  */
-export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPageProps) {
+export function FloatingMonitorPage() {
   const [floatingConfig, updateFloatingConfig] = useFloatingConfig();
   const [customizing, setCustomizing] = useState(false);
-  const [recentDeltaTokens, setRecentDeltaTokens] = useState<number>(0);
-  const [burstKey, setBurstKey] = useState(0);
-  const prevTodayTokensRef = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 304,
@@ -180,7 +155,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     setUsdToCnyRate(prefs.usd_to_cny_rate);
   }, [prefs, setCurrency, setUsdToCnyRate]);
 
-  const { data: summary } = useQuery({
+  const { data: summary, isError } = useQuery({
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
     queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
     enabled: onScreen,
@@ -196,26 +171,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     enabled: needsOverview && onScreen,
     refetchInterval: OVERVIEW_REFRESH_MS,
   });
-
-  const todayTokens = summary?.today_tokens ?? 0;
-  useEffect(() => {
-    if (prevTodayTokensRef.current === null) {
-      prevTodayTokensRef.current = todayTokens;
-      return;
-    }
-    const delta = todayTokens - prevTodayTokensRef.current;
-    prevTodayTokensRef.current = todayTokens;
-    if (delta > 0) {
-      setRecentDeltaTokens(delta);
-      setBurstKey((k) => k + 1);
-    }
-  }, [todayTokens, livePulseSeq]);
-
-  useEffect(() => {
-    if (recentDeltaTokens <= 0) return;
-    const timer = setTimeout(() => setRecentDeltaTokens(0), 2_600);
-    return () => clearTimeout(timer);
-  }, [recentDeltaTokens, burstKey]);
 
   const isCompactViewport = floatingConfig.compact || viewport.height <= 68;
 
@@ -267,9 +222,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
 
   const currency = prefs?.currency ?? summary?.currency ?? storeCurrency;
   const rate = prefs?.usd_to_cny_rate ?? summary?.usd_to_cny_rate ?? storeRate;
-  const costFormatter = (v: number) => formatCost(v, currency, rate);
-
-  const subWindows = useMemo(() => flattenSubscriptionWindows(summary), [summary]);
+  const quotas = useMemo(() => quotaGroups(summary), [summary]);
 
   if (!onScreen) {
     return null;
@@ -286,18 +239,9 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     ? 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 12px 32px -10px rgba(15, 23, 42, 0.22)'
     : 'inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 36px -10px rgba(0, 0, 0, 0.65)';
 
-  const burstBadge = (className: string) =>
-    recentDeltaTokens > 0 ? (
-      <span
-        key={burstKey}
-        className={`hud-burst-badge font-medium tabular-nums shrink-0 ${className}`}
-        style={{ color: 'var(--accent-emerald)' }}
-      >
-        +{formatTokens(recentDeltaTokens)}
-      </span>
-    ) : null;
-
   if (isCompactViewport) {
+    const tightest = isModuleEnabled(floatingConfig, 'quotas') ? tightestQuota(quotas) : null;
+    const tightestRemaining = tightest && remainingPercentFromUsed(tightest.win.used_percent).toFixed(0);
     return (
       <div
         ref={rootRef}
@@ -317,22 +261,34 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
           title="拖动悬浮窗"
         >
           <span
-            className={`inline-block w-2 h-2 rounded-full shrink-0 ${
-              recentDeltaTokens > 0 ? 'live-pulse-dot' : 'collector-dot-live'
-            }`}
+            className="inline-block w-2 h-2 rounded-full shrink-0 collector-dot-live"
             style={{ backgroundColor: 'var(--accent-emerald)' }}
           />
+          {tightest && (
+            <span
+              className="flex items-baseline gap-1 min-w-0 text-[11.5px] font-semibold tabular-nums"
+              title={`${providerDisplayName(tightest.group.providerId)} · ${tightest.win.label} · 剩余 ${tightestRemaining}% · 距重置 ${quotaResetText(tightest.win)}`}
+            >
+              <span className="truncate">{providerDisplayName(tightest.group.providerId)}</span>
+              <span
+                className="shrink-0"
+                style={{ color: quotaSeverityColor(tightest.win.used_percent, tightest.win.alert_level) }}
+              >
+                剩 {tightestRemaining}%
+              </span>
+            </span>
+          )}
           {isModuleEnabled(floatingConfig, 'tokens') && (
-            <span className="text-[13px] font-semibold tabular-nums truncate">
-              <AnimatedNumber value={todayTokens} formatter={formatTokens} />
+            <span className="text-[13px] font-semibold tabular-nums shrink-0">
+              <TodayTokens value={summary?.today_tokens} />
             </span>
           )}
-          {isModuleEnabled(floatingConfig, 'cost') && viewport.width >= 190 && (
+          {isModuleEnabled(floatingConfig, 'cost') && viewport.width >= (tightest ? 300 : 190) && (
             <span className="text-[11px] tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
-              <AnimatedNumber value={summary?.today_cost_micro_usd ?? 0} formatter={costFormatter} />
+              <TodayCost value={summary?.today_cost_micro_usd} currency={currency} rate={rate} />
             </span>
           )}
-          {isModuleEnabled(floatingConfig, 'speed') && viewport.width >= 235 && (
+          {isModuleEnabled(floatingConfig, 'speed') && viewport.width >= (tightest ? 380 : 235) && (
             <LiveSpeedBadge
               activeSessions={summary?.active_sessions}
               liveModelSpeeds={summary?.live_model_speeds}
@@ -347,7 +303,6 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
               )}
             </LiveSpeedBadge>
           )}
-          {burstBadge('text-[10px]')}
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
           <IconButton label="展开悬浮窗" onClick={handleToggleCompact}>
@@ -362,10 +317,13 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
   }
 
   // ---- Expanded, modular layout ----
-  const layout = computeFloatingLayout(floatingConfig.modules, viewport.width, viewport.height);
-  const { statsPerRow, columns, perPanelHeight, listRows } = layout;
-  const statIds = layout.stats;
-  const panelIds = layout.panels;
+  const { statsPerRow, stats: statIds, rows: panelRows } = computeFloatingLayout(
+    floatingConfig.modules,
+    viewport.width,
+    viewport.height,
+    { groups: quotas.length, windows: quotas.reduce((total, group) => total + group.windows.length, 0) }
+  );
+  const hasQuotaRow = panelRows.some((row) => row.panels.includes('quotas'));
   const isNarrow = viewport.width < 255;
   const isShort = viewport.height < 185;
   const heroFont = viewport.width >= 470 && viewport.height >= 300 ? 'text-[26px]' : isNarrow || isShort ? 'text-[17px]' : 'text-[20px]';
@@ -375,11 +333,8 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
       case 'tokens':
         return (
           <StatCell key={id} label="今日 Token">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className={`${heroFont} font-semibold tracking-tight tabular-nums truncate`}>
-                <AnimatedNumber value={todayTokens} formatter={formatTokens} />
-              </span>
-              {burstBadge('text-[10.5px] px-1 py-0.5 rounded-md')}
+            <div className={`${heroFont} font-semibold tracking-tight tabular-nums truncate`}>
+              <TodayTokens value={summary?.today_tokens} />
             </div>
           </StatCell>
         );
@@ -387,7 +342,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
         return (
           <StatCell key={id} label="今日等效">
             <span className="text-[15px] font-semibold tabular-nums">
-              <AnimatedNumber value={summary?.today_cost_micro_usd ?? 0} formatter={costFormatter} />
+              <TodayCost value={summary?.today_cost_micro_usd} currency={currency} rate={rate} />
             </span>
           </StatCell>
         );
@@ -420,7 +375,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
         return (
           <StatCell key={id} label="今日请求">
             <span className="text-[15px] font-semibold tabular-nums">
-              <AnimatedNumber value={summary?.today_requests ?? 0} formatter={formatExactInt} />
+              <TodayRequests value={summary?.today_requests} />
             </span>
           </StatCell>
         );
@@ -439,7 +394,8 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
     }
   };
 
-  const renderPanel = (id: FloatingModuleId): ReactNode => {
+  const renderPanel = (id: FloatingModuleId, height: number): ReactNode => {
+    const listRows = floatingListRows(id, height);
     switch (id) {
       case 'sessions': {
         const sessions = (summary?.active_sessions ?? []).slice(0, listRows);
@@ -471,51 +427,33 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
                 </button>
               ))
             ) : (
-              <PanelHint>等待活跃会话</PanelHint>
+              <PanelHint>暂无活跃会话</PanelHint>
             )}
           </Panel>
         );
       }
-      case 'quotas': {
-        const rows = subWindows.slice(0, listRows);
+      case 'quotas':
         return (
-          <Panel key={id} title="配额窗口">
-            {rows.length > 0 ? (
-              rows.map(({ key, providerId, win }) => {
-                const hasReset = win.resets_at_ms !== null || win.resets_in_seconds > 0;
-                const remainingPct = remainingPercentFromUsed(win.used_percent);
-                return (
-                  <div key={key} className="space-y-0.5">
-                    <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                      <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                        {providerDisplayName(providerId)} · {win.label}
-                      </span>
-                      <span className="shrink-0" style={{ color: 'var(--text-primary)' }}>
-                        剩余 {remainingPct.toFixed(0)}%
-                        {hasReset ? ` · ${formatCountdown(win.resets_in_seconds)}` : ''}
-                      </span>
-                    </div>
-                    <InlineProgressBar
-                      percent={remainingPct}
-                      accentColor={quotaSeverityColor(win.used_percent, win.alert_level)}
-                      heightPx={3}
-                    />
-                  </div>
-                );
-              })
-            ) : (
-              <PanelHint>等待官方配额同步</PanelHint>
-            )}
-          </Panel>
+          <div
+            key={id}
+            className="flex flex-col min-h-0 overflow-hidden"
+            style={{ borderTop: '1px solid var(--border-hairline)' }}
+          >
+            <QuotaList
+              groups={quotas}
+              emptyText={summary ? '等待官方配额同步' : isError ? '摘要加载失败' : '正在加载配额…'}
+              floating
+              narrow={viewport.width < 290}
+            />
+          </div>
         );
-      }
       case 'pulse': {
         const points = overview?.today_hourly_pulse ?? [];
         const values = points.map(
           (p) => p.input_tokens + p.output_tokens + p.cache_read_tokens + p.cache_write_tokens + p.reasoning_tokens
         );
         const max = Math.max(1, ...values);
-        const barHeight = Math.max(18, Math.min(120, perPanelHeight - PANEL_TITLE_HEIGHT - 16));
+        const barHeight = Math.max(18, Math.min(120, height - PANEL_TITLE_HEIGHT - 16));
         const nowHour = new Date().getHours();
         return (
           <Panel key={id} title="今日脉搏">
@@ -610,9 +548,7 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
           title="拖动悬浮窗"
         >
           <span
-            className={`inline-block w-2 h-2 rounded-full shrink-0 ${
-              recentDeltaTokens > 0 ? 'live-pulse-dot' : 'collector-dot-live'
-            }`}
+            className="inline-block w-2 h-2 rounded-full shrink-0 collector-dot-live"
             style={{ backgroundColor: 'var(--accent-emerald)' }}
           />
           <span className="text-[11.5px] font-semibold tracking-tight truncate">TokenVane</span>
@@ -719,18 +655,21 @@ export function FloatingMonitorPage({ livePulseSeq = 0 }: FloatingMonitorPagePro
               {statIds.map(renderStat)}
             </div>
           )}
-          {panelIds.length > 0 && (
+          {panelRows.map(({ panels, height }) => (
             <div
+              key={panels[0]}
               data-testid="floating-panels"
-              className="grid gap-x-3 flex-1 min-h-0"
+              className="grid gap-x-3 min-h-0"
               style={{
-                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                gridAutoRows: 'minmax(0, 1fr)',
+                // Quotas take any space the estimated heights leave over.
+                flex: `${!hasQuotaRow || panels.includes('quotas') ? 1 : 0} 1 ${height}px`,
+                gridTemplateColumns: `repeat(${panels.length}, minmax(0, 1fr))`,
+                gridTemplateRows: 'minmax(0, 1fr)',
               }}
             >
-              {panelIds.map(renderPanel)}
+              {panels.map((id) => renderPanel(id, height))}
             </div>
-          )}
+          ))}
         </div>
       )}
 

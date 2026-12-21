@@ -1327,6 +1327,7 @@ fn monthly_custom_range_overrides_calendar_month_and_prorates_fee() {
 fn live_model_speeds_only_include_currently_active_sessions() {
     let mk = |state: &str, tps: f64| ActiveSessionSummary {
         session_key: format!("k-{state}"),
+        device_name: None,
         session_title: None,
         provider_id: "codex".to_string(),
         model_id: format!("m-{state}"),
@@ -2002,4 +2003,132 @@ fn today_hourly_pulse_breaks_down_by_provider_and_model_with_24_aligned_hours() 
             assert_eq!(pt.bucket_start_ms, ov.today_hourly_pulse[idx].bucket_start_ms);
         }
     }
+}
+
+fn remote_bucket(bucket_start_ms: i64, updated_at_ms: i64) -> crate::domain::SyncHourlyDelta {
+    crate::domain::SyncHourlyDelta {
+        provider_id: "codex".to_string(),
+        model_id: "gpt-6.3-astra".to_string(),
+        bucket_start_ms,
+        request_count: 2,
+        observable_step_count: 0,
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cache_read_tokens: 300,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        estimated_cost_micro_usd: 5_000,
+        cache_saved_micro_usd: 0,
+        total_duration_ms: 4_000,
+        tps_sample_count: 2,
+        tps_sum: 100.0,
+        max_output_tps: 60.0,
+        updated_at_ms,
+    }
+}
+
+fn storage_with_remote_buckets(deltas: Vec<crate::domain::SyncHourlyDelta>, now_ms: i64) -> Storage {
+    let storage = Storage::open_in_memory().expect("db");
+    storage
+        .apply_remote_sync_envelope_v1(
+            &crate::domain::SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "remote-mbp".to_string(),
+                device_display_name: "MacBook Pro".to_string(),
+                generated_at_ms: now_ms,
+                since_watermark_ms: 0,
+                hourly_deltas: deltas,
+                subscription_snapshots: Vec::new(),
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                payg_snapshots: Vec::new(),
+            },
+            now_ms,
+        )
+        .expect("apply remote");
+    storage
+}
+
+#[test]
+fn work_on_another_device_is_listed_with_its_usage_today() {
+    // 10:20 in UTC+8.
+    let now_ms = 1_798_510_800_000_i64 + 20 * 60_000;
+    let hour = now_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let mut older_model = remote_bucket(hour - 3 * HOUR_MS, now_ms - 3 * HOUR_MS);
+    older_model.model_id = "gpt-6".to_string();
+    let storage = storage_with_remote_buckets(
+        vec![
+            remote_bucket(hour, now_ms - 30_000),
+            remote_bucket(hour - 2 * HOUR_MS, now_ms - 2 * HOUR_MS),
+            older_model,
+        ],
+        now_ms,
+    );
+    let own = NormalizedUsageEvent {
+        event_id: "own".to_string(),
+        device_id: storage.local_device().expect("device").device_id,
+        provider_id: "claude_code".to_string(),
+        session_id: "s1".to_string(),
+        project_label: "TokenVane".to_string(),
+        model_id: "claude-opus-5-5".to_string(),
+        timestamp_ms: now_ms - 60_000,
+        input_tokens: 100,
+        output_tokens: 10,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        duration_ms: None,
+        ttft_ms: None,
+        output_tps: None,
+        estimated_cost_micro_usd: 100,
+        cache_saved_micro_usd: 0,
+        observable_only: false,
+    };
+    storage.ingest_events_with_cursor(&[own], None, &[]).expect("ingest");
+
+    let tray = storage.query_tray_summary(now_ms, 480).expect("tray");
+    assert_eq!(tray.active_sessions.len(), 2);
+    let remote = &tray.active_sessions[0];
+    assert_eq!(remote.device_name.as_deref(), Some("MacBook Pro"));
+    assert_eq!(remote.model_id, "gpt-6.3-astra");
+    assert_eq!(remote.session_title, None);
+    assert_eq!(remote.activity_state, "active");
+    assert_eq!(remote.last_active_at_ms, now_ms - 30_000);
+    assert_eq!(remote.request_count, 4);
+    assert_eq!(remote.total_tokens, 3_000);
+    assert_eq!(remote.latest_output_tps, Some(50.0));
+    assert_eq!(tray.active_sessions[1].device_name, None);
+
+    let on_device = |device_id: String| {
+        let filter = AnalyticsFilter {
+            start_ms: now_ms - 12 * HOUR_MS,
+            end_ms: now_ms,
+            provider_id: None,
+            device_id: Some(device_id),
+            tz_offset_minutes: 480,
+            all_time: false,
+        };
+        storage.query_overview(&filter, now_ms).expect("overview").active_sessions
+    };
+    let local = on_device(storage.local_device().expect("device").device_id);
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].device_name, None);
+    let remote = on_device("remote-mbp".to_string());
+    assert_eq!(remote.len(), 1);
+    assert_eq!(remote[0].model_id, "gpt-6.3-astra");
+}
+
+#[test]
+fn past_usage_another_device_recalculates_is_not_activity() {
+    let now_ms = 1_798_510_800_000_i64 + 20 * 60_000;
+    let hour = now_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let storage = storage_with_remote_buckets(
+        vec![
+            remote_bucket(hour - 5 * HOUR_MS, now_ms - 10_000),
+            remote_bucket(hour - HOUR_MS, now_ms - 40 * 60_000),
+        ],
+        now_ms,
+    );
+    let tray = storage.query_tray_summary(now_ms, 480).expect("tray");
+    assert!(tray.active_sessions.is_empty());
 }

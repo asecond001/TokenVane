@@ -975,7 +975,45 @@ const BOILERPLATE_BLOCK_TAGS: &[&str] = &[
     "user_settings_change",
     "context_summary",
     "compacted_context",
+    // Notes the Cindy desktop app puts around the user's message.
+    "prior_task_context",
+    "cindy-host-image-references",
+    "bot_persona",
+    "ghost-roster",
 ];
+
+/// Lines Cindy adds to the user's message, lower-cased.
+const HOST_NOTE_LINE_PREFIXES: &[&str] = &[
+    "[客户端说明]",
+    "[消息来源]",
+    "[输入说明]",
+    "[渠道说明]",
+    "[ui language] system note",
+    "[ui_action_trigger]",
+    "the project is pinned to git commit ",
+    "auto-bridged:",
+];
+
+/// The user's own text starts after the last of these closing lines of a Cindy handoff note.
+const HANDOFF_NOTE_ENDINGS: &[&str] = &[
+    "the user's new message follows ==",
+    "以下是用户的新消息 ==",
+];
+
+fn after_handoff_note(text: &str) -> &str {
+    HANDOFF_NOTE_ENDINGS
+        .iter()
+        .filter_map(|ending| text.rfind(ending).map(|at| at + ending.len()))
+        .max()
+        .map_or(text, |start| &text[start..])
+}
+
+/// `[From Orca Lead] do this` → `do this`.
+fn strip_orca_label(line: &str) -> &str {
+    line.strip_prefix("[From Orca ")
+        .and_then(|rest| rest.split_once(']'))
+        .map_or(line, |(_, message)| message.trim_start())
+}
 
 fn is_compaction_or_handoff_preamble(lower: &str) -> bool {
     lower.starts_with("the following is the codex agent history")
@@ -987,6 +1025,11 @@ fn is_compaction_or_handoff_preamble(lower: &str) -> bool {
         || lower.starts_with("here is a summary of the conversation")
         || lower.starts_with("summary of the conversation so far")
         || lower.starts_with("compact summary")
+        || lower.starts_with("[session handoff")
+        || lower.starts_with("[session context rebuild")
+        || lower.starts_with("[session fork")
+        // Engines without a system prompt get Cindy's instructions and the message as one text.
+        || lower.starts_with("maker memory you have a persistent")
 }
 
 fn strip_boilerplate_blocks(text: &str) -> String {
@@ -1056,11 +1099,11 @@ fn looks_like_uuid(s: &str) -> bool {
 
 /// Sanitize raw explicit session titles or initial user prompts into concise, safe display names.
 pub fn sanitize_session_title(raw: &str) -> Option<String> {
-    let stripped = strip_boilerplate_blocks(raw);
+    let stripped = strip_boilerplate_blocks(after_handoff_note(raw));
     let mut candidate_lines: Vec<&str> = Vec::new();
     let mut skipping_agents_block = false;
     for line in stripped.lines() {
-        let trimmed = line.trim();
+        let trimmed = strip_orca_label(line.trim());
         if trimmed.is_empty() {
             continue;
         }
@@ -1086,6 +1129,7 @@ pub fn sanitize_session_title(raw: &str) -> Option<String> {
             || lower.starts_with("</system")
             || lower.starts_with("[request interrupted")
             || lower.starts_with("[tool")
+            || HOST_NOTE_LINE_PREFIXES.iter().any(|note| lower.starts_with(note))
         {
             continue;
         }
@@ -1277,6 +1321,32 @@ mod domain_tps_and_title_tests {
                 "<USER_REQUEST>Refactor pay-as-you-go UI</USER_REQUEST>\n<USER_SETTINGS_CHANGE>Model changed</USER_SETTINGS_CHANGE>"
             ),
             Some("Refactor pay-as-you-go UI".to_string())
+        );
+    }
+
+    #[test]
+    fn sanitize_session_title_skips_the_notes_cindy_adds() {
+        let note = "[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。本轮用户在另一台电脑「PC」上远程操作本机。";
+        let pinned = "The project is pinned to Git commit 8af628f. Use cindy_project_query to inspect this commit.";
+        let title = |raw: String| sanitize_session_title(&raw);
+        let expected = Some("优化构建时间".to_string());
+
+        assert_eq!(title(format!("{note}\n优化构建时间")), expected);
+        assert_eq!(title(format!("{pinned}\n\n{note}\n\n优化构建时间")), expected);
+        assert_eq!(title("[From Orca Lead]\n优化构建时间".to_string()), expected);
+        assert_eq!(
+            title("<prior_task_context mode=\"full\" from=\"Codex\">old talk</prior_task_context>\n优化构建时间".to_string()),
+            expected
+        );
+        assert_eq!(
+            title("[Session handoff · internal context]\nold talk\n== 交接说明结束,以下是用户的新消息 ==\n优化构建时间".to_string()),
+            expected
+        );
+        assert_eq!(title(note.to_string()), None);
+        assert_eq!(title(pinned.to_string()), None);
+        assert_eq!(
+            title("<USER_REQUEST>\n# Maker Memory\n\nYou have a persistent, file-based memory system.\n</USER_REQUEST>".to_string()),
+            None
         );
     }
 }

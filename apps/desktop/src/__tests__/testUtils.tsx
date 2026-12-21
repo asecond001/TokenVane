@@ -76,7 +76,10 @@ export function renderWithQuery(ui: React.ReactElement) {
       },
     },
   });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  return {
+    ...render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>),
+    queryClient: client,
+  };
 }
 
 export function makePreferences(overrides: Partial<AppPreferences> = {}): AppPreferences {

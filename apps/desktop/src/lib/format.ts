@@ -192,10 +192,14 @@ export const TOKEN_TYPE_COLORS: Record<string, string> = {
 
 export function formatSessionDisplayName(session: {
   session_title?: string | null;
+  device_name?: string | null;
   project_label?: string | null;
   session_key: string;
   provider_id: string;
 }): string {
+  if (session.device_name) {
+    return `${session.device_name} 上的会话`;
+  }
   const title = session.session_title?.trim();
   if (title) {
     return title;

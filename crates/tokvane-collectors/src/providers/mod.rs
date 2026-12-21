@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub(crate) mod cindy;
 pub mod claude_cli;
 pub mod cli_login;
 pub mod claude_code;
@@ -330,6 +331,14 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
+}
+
+/// CLI home directories: the default one, then the one an environment variable points to.
+pub(crate) fn cli_homes(default: PathBuf, env_override: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let custom = env_override
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && *dir != default);
+    std::iter::once(default).chain(custom).collect()
 }
 
 /// Per-user TokenVane data directory: `%LOCALAPPDATA%\TokenVane` on Windows,

@@ -388,4 +388,105 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
     expect(container.firstChild).toBeNull();
     expect(summarySpy).not.toHaveBeenCalled();
   });
+
+  describe('quotas and today figures', () => {
+    const now = Date.now();
+    const quotaWindow = (window_id: string, label: string, used_percent: number, resets_at_ms: number) => ({
+      window_id,
+      label,
+      duration_hours: 5,
+      rolling: true,
+      unit: 'percent',
+      used_value: used_percent,
+      limit_value: 100,
+      used_percent,
+      warning_percent: 80,
+      critical_percent: 95,
+      burn_rate_per_hour: 0,
+      projected_exhaustion_hours: null,
+      resets_at_ms,
+      resets_in_seconds: Math.max(0, Math.round((resets_at_ms - now) / 1000)),
+      source: 'official_api',
+      alert_level: 'normal',
+    });
+    const summary = (overrides = {}) =>
+      makeTraySummary({
+        today_tokens: 57_120_000,
+        today_cost_micro_usd: 28_800_000,
+        unbound_quota_windows: {
+          claude_code: [quotaWindow('5h', '5h 官方限额', 100, now - 60_000)],
+          codex: [
+            quotaWindow('5h', '5h 官方限额', 12, now + 3_600_000),
+            quotaWindow('7d', '7d 官方限额', 81, now + 86_400_000),
+          ],
+        },
+        ...overrides,
+      } as never);
+
+    beforeEach(() => {
+      window.localStorage.removeItem('tokenvane.floating_config.v1');
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 412 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 294 });
+      vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
+      vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
+    });
+
+    it('lists every quota before the sessions, like the tray popup', async () => {
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(summary());
+      renderWithQuery(<FloatingMonitorPage />);
+
+      expect(await screen.findAllByRole('meter')).toHaveLength(3);
+      const [quotas, sessions] = screen.getAllByTestId('floating-panels');
+      expect(within(quotas).getByText('订阅配额')).toBeInTheDocument();
+      expect(within(quotas).getByText('已重置')).toBeInTheDocument();
+      expect(within(sessions).getByText('活跃会话')).toBeInTheDocument();
+    });
+
+    it('updates today without showing by how much it grew', async () => {
+      const spy = vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(summary());
+      const { queryClient } = renderWithQuery(<FloatingMonitorPage />);
+      expect(await screen.findByText('57.12M')).toBeInTheDocument();
+
+      spy.mockResolvedValue(summary({ today_tokens: 57_190_000 }));
+      await act(() => queryClient.invalidateQueries());
+      expect(await screen.findByText('57.19M')).toBeInTheDocument();
+      expect(screen.queryByText(/^\+/)).not.toBeInTheDocument();
+    });
+
+    it('shows the tightest quota that is still running in the capsule', async () => {
+      window.localStorage.setItem(
+        'tokenvane.floating_config.v1',
+        JSON.stringify({ modules: ['tokens', 'quotas'], compact: true })
+      );
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(summary());
+      renderWithQuery(<FloatingMonitorPage />);
+      expect(await screen.findByText('剩 19%')).toBeInTheDocument();
+      expect(screen.getByText('57.12M')).toBeInTheDocument();
+    });
+
+    it('names the other device for work that is not on this one', async () => {
+      const remote = {
+        session_key: '#9f8e7d',
+        session_title: null,
+        device_name: 'MacBook Pro',
+        provider_id: 'codex',
+        model_id: 'gpt-6.3-astra',
+        project_label: 'workspace',
+        activity_state: 'active',
+        started_at_ms: now - 60_000,
+        last_active_at_ms: now - 3_000,
+        request_count: 5,
+        total_tokens: 45_000,
+        input_tokens: 30_000,
+        output_tokens: 15_000,
+        cache_read_tokens: 0,
+        estimated_cost_micro_usd: 500_000,
+        latest_output_tps: 68.5,
+      };
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(summary({ active_sessions: [remote] }));
+      renderWithQuery(<FloatingMonitorPage />);
+      expect(await screen.findByText('MacBook Pro 上的会话')).toBeInTheDocument();
+      expect(screen.getByText('68.5 tok/s')).toBeInTheDocument();
+    });
+  });
 });

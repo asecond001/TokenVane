@@ -4,6 +4,7 @@ import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink, Info, Pause, Pencil, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { TodayCost } from '../components/TodayMetric';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import {
   formatCost,
@@ -1182,7 +1183,7 @@ export function SubscriptionsPage() {
                           style={{ color: 'var(--text-muted)' }}
                         >
                           <span>
-                            今日等效 {formatCost(status.today_cost_micro_usd, currency, usdToCnyRate)}
+                            今日等效 <TodayCost value={status.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
                           </span>
                           <span>
                             近 7d {formatCost(status.week_cost_micro_usd, currency, usdToCnyRate)}
@@ -1486,7 +1487,7 @@ export function SubscriptionsPage() {
                           <span>
                             今日按量{' '}
                             <strong style={{ color: 'var(--text-primary)' }}>
-                              {formatCost(status.today_cost_micro_usd, currency, usdToCnyRate)}
+                              <TodayCost value={status.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
                             </strong>
                           </span>
                           <span>

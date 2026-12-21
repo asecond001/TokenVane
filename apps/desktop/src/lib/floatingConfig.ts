@@ -30,8 +30,8 @@ export const FLOATING_MODULES: ReadonlyArray<FloatingModuleMeta> = [
   { id: 'speed', label: '生成速率', kind: 'stat', needsOverview: false },
   { id: 'requests', label: '请求次数', kind: 'stat', needsOverview: false },
   { id: 'cache', label: '缓存命中', kind: 'stat', needsOverview: true },
+  { id: 'quotas', label: '订阅配额', kind: 'panel', needsOverview: false },
   { id: 'sessions', label: '活跃会话', kind: 'panel', needsOverview: false },
-  { id: 'quotas', label: '配额窗口', kind: 'panel', needsOverview: false },
   { id: 'pulse', label: '今日脉搏', kind: 'panel', needsOverview: true },
   { id: 'providers', label: '提供商占比', kind: 'panel', needsOverview: false },
   { id: 'models', label: '主力模型', kind: 'panel', needsOverview: true },
@@ -58,8 +58,8 @@ export const DEFAULT_FLOATING_MODULES: ReadonlyArray<FloatingModuleId> = [
   'cost',
   'speed',
   'requests',
-  'sessions',
   'quotas',
+  'sessions',
   'pulse',
   'providers',
 ];
@@ -81,6 +81,18 @@ interface LegacyFloatingFlags {
 }
 
 type RawFloatingConfig = Partial<FloatingWindowConfig> & LegacyFloatingFlags;
+
+/** Saved with the config since quotas come first; older saves are reordered once. */
+const LAYOUT_VERSION = 2;
+
+/** Moves enabled quotas in front of the other panels; the rest keeps the user's order. */
+function putQuotasFirst(modules: ReadonlyArray<FloatingModuleId>): FloatingModuleId[] {
+  if (!modules.includes('quotas')) return [...modules];
+  const rest: FloatingModuleId[] = modules.filter((id) => id !== 'quotas');
+  const firstPanel = rest.findIndex((id) => floatingModuleMeta(id).kind === 'panel');
+  rest.splice(firstPanel < 0 ? rest.length : firstPanel, 0, 'quotas');
+  return rest;
+}
 
 function migrateLegacyModules(raw: LegacyFloatingFlags): FloatingModuleId[] | null {
   const hasLegacy =
@@ -165,7 +177,11 @@ export function loadFloatingConfig(): FloatingWindowConfig {
     if (!raw) {
       return normalizeFloatingConfig(DEFAULT_FLOATING_CONFIG);
     }
-    return normalizeFloatingConfig(JSON.parse(raw) as RawFloatingConfig);
+    const saved = JSON.parse(raw) as RawFloatingConfig & { layout?: number };
+    const config = normalizeFloatingConfig(saved);
+    return saved.layout === LAYOUT_VERSION
+      ? config
+      : { ...config, modules: putQuotasFirst(config.modules) };
   } catch {
     return normalizeFloatingConfig(DEFAULT_FLOATING_CONFIG);
   }
@@ -176,7 +192,7 @@ export function saveFloatingConfig(patch: Partial<FloatingWindowConfig>): Floati
   const next = normalizeFloatingConfig({ ...current, ...patch });
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, layout: LAYOUT_VERSION }));
     } catch {
       // Ignore storage quota restrictions
     }
@@ -194,7 +210,7 @@ export function floatingPanelColumns(width: number): number {
 
 /** Metric cells per row in the top stat strip. */
 export function floatingStatsPerRow(width: number, statCount: number): number {
-  const perRow = width >= 470 ? 4 : width >= 300 ? 3 : 2;
+  const perRow = width >= 380 ? 4 : width >= 300 ? 3 : 2;
   return Math.max(1, Math.min(Math.max(1, statCount), perRow));
 }
 
@@ -211,64 +227,127 @@ export const FLOATING_LAYOUT = {
   /** Panel chrome: top/bottom padding + title + spacing. */
   panelChrome: 30,
   listRow: 26,
+  /** A session takes two lines. */
+  sessionRow: 34,
+  /** Quota title row, provider header and window row. */
+  quotaChrome: 26,
+  quotaGroup: 23,
+  quotaWindow: 19,
+  /** Room for a provider with two windows; the list scrolls beyond that. */
+  quotaMin: 87,
 } as const;
+
+export interface FloatingPanelRow {
+  /** Panels side by side, in user order. Quotas always have a row of their own. */
+  panels: FloatingModuleId[];
+  height: number;
+}
 
 export interface FloatingLayout {
   statsPerRow: number;
   /** Stat modules that fit, in user order. */
   stats: FloatingModuleId[];
-  columns: number;
-  /** Panel modules that fit, in user order. */
-  panels: FloatingModuleId[];
-  perPanelHeight: number;
-  listRows: number;
+  /** Panel rows that fit, in user order. */
+  rows: FloatingPanelRow[];
   tight: boolean;
 }
 
+/** List entries that fit a panel of this height. */
+export function floatingListRows(id: FloatingModuleId, height: number): number {
+  const L = FLOATING_LAYOUT;
+  const row = id === 'sessions' ? L.sessionRow : L.listRow;
+  return Math.max(1, Math.min(10, Math.floor((height - L.panelChrome) / row)));
+}
+
+function panelRows(panelIds: ReadonlyArray<FloatingModuleId>, columns: number): FloatingModuleId[][] {
+  const rows: FloatingModuleId[][] = [];
+  let open: FloatingModuleId[] | null = null;
+  for (const id of panelIds) {
+    if (id === 'quotas') {
+      rows.push([id]);
+      open = null;
+    } else if (open && open.length < columns) {
+      open.push(id);
+    } else {
+      open = [id];
+      rows.push(open);
+    }
+  }
+  return rows;
+}
+
+function minRowHeight(row: ReadonlyArray<FloatingModuleId>): number {
+  const L = FLOATING_LAYOUT;
+  if (row.includes('quotas')) return L.quotaMin;
+  return L.panelChrome + (row.includes('sessions') ? L.sessionRow : L.listRow);
+}
+
+/** What the quota list wants to show without scrolling. */
+export interface QuotaContentSize {
+  groups: number;
+  windows: number;
+}
+
 /**
- * Decides which modules fit the current window size. Modules are kept in the
- * user's order and dropped from the end once the window runs out of room, so a
- * small window shows fewer modules at full legibility instead of squashing all
- * of them into unreadable slivers.
+ * Decides which modules fit the current window size. Quotas get their room first, then the other
+ * modules in the user's order; those that no longer fit are dropped from the end, so a small window
+ * shows fewer modules at full legibility instead of squashing all of them into unreadable slivers.
  */
 export function computeFloatingLayout(
   modules: ReadonlyArray<FloatingModuleId>,
   width: number,
-  height: number
+  height: number,
+  quota: QuotaContentSize = { groups: 0, windows: 0 }
 ): FloatingLayout {
   const L = FLOATING_LAYOUT;
   const statIds = modules.filter((id) => floatingModuleMeta(id).kind === 'stat');
   const panelIds = modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
   const tight = width < 255 || height < 185;
   const available = height - L.header - (tight ? L.paddingTight : L.padding);
+  const quotaReserve = panelIds.includes('quotas') ? L.quotaMin : 0;
 
   const statsPerRow = floatingStatsPerRow(width, statIds.length);
-  const statRowsNeeded = statIds.length > 0 ? Math.ceil(statIds.length / statsPerRow) : 0;
-  // The first stat row always shows (it is the point of the window); more rows only when they fit.
-  const statRowsFit =
-    statRowsNeeded === 0
-      ? 0
-      : Math.min(
-          statRowsNeeded,
-          Math.max(1, Math.floor((available - L.statStripPadding) / L.statRow))
-        );
+  const statRowsNeeded = Math.ceil(statIds.length / statsPerRow);
+  // The first stat row always shows (it is the point of the window); more rows only when they fit
+  // next to the quotas.
+  const statRowsFit = Math.min(
+    statRowsNeeded,
+    Math.max(1, Math.floor((available - quotaReserve - L.statStripPadding) / L.statRow))
+  );
   const stats = statIds.slice(0, statRowsFit * statsPerRow);
   const statsHeight = statRowsFit > 0 ? L.statStripPadding + statRowsFit * L.statRow : 0;
 
-  const panelArea = Math.max(0, available - statsHeight);
-  const maxColumns = Math.min(Math.max(1, panelIds.length), floatingPanelColumns(width));
-  const panelMin = L.panelChrome + L.listRow;
-  const panelRowsNeeded = panelIds.length > 0 ? Math.ceil(panelIds.length / maxColumns) : 0;
-  const panelRowsFit = Math.min(panelRowsNeeded, Math.floor(panelArea / panelMin));
-  const panels = panelIds.slice(0, panelRowsFit * maxColumns);
-  const columns = Math.max(1, Math.min(maxColumns, panels.length));
-  const perPanelHeight = panelRowsFit > 0 ? panelArea / panelRowsFit : 0;
-  const listRows = Math.max(
-    1,
-    Math.min(10, Math.floor((perPanelHeight - L.panelChrome) / L.listRow))
-  );
+  let spare = Math.max(0, available - statsHeight);
+  const candidates = panelRows(panelIds, floatingPanelColumns(width));
+  const quotasFit = quotaReserve > 0 && spare >= quotaReserve;
+  if (quotasFit) spare -= quotaReserve;
+  let full = false;
+  const rows: FloatingPanelRow[] = [];
+  for (const panels of candidates) {
+    const rowHeight = minRowHeight(panels);
+    if (panels.includes('quotas')) {
+      if (quotasFit) rows.push({ panels, height: rowHeight });
+    } else if (!full && spare >= rowHeight) {
+      rows.push({ panels, height: rowHeight });
+      spare -= rowHeight;
+    } else {
+      full = true;
+    }
+  }
 
-  return { statsPerRow, stats, columns, panels, perPanelHeight, listRows, tight };
+  // Quotas grow until everything is visible, the other rows share what is left.
+  const quotaRow = rows.find((row) => row.panels.includes('quotas'));
+  const others = rows.filter((row) => row !== quotaRow);
+  if (quotaRow) {
+    const natural = L.quotaChrome + quota.groups * L.quotaGroup + quota.windows * L.quotaWindow;
+    const extra =
+      others.length === 0 ? spare : Math.min(spare, Math.max(0, natural - quotaRow.height));
+    quotaRow.height += extra;
+    spare -= extra;
+  }
+  for (const row of others) row.height += spare / others.length;
+
+  return { statsPerRow, stats, rows, tight };
 }
 
 export function computeFloatingDimensions(
@@ -283,13 +362,15 @@ export function computeFloatingDimensions(
     return { width: Math.max(260, width), height: 52 };
   }
   const stats = cfg.modules.filter((id) => floatingModuleMeta(id).kind === 'stat').length;
-  const panels = cfg.modules.filter((id) => floatingModuleMeta(id).kind === 'panel').length;
-  const statsPerRow = floatingStatsPerRow(width, stats);
-  const columns = Math.min(Math.max(1, panels), floatingPanelColumns(width));
+  const panels = cfg.modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
   const L = FLOATING_LAYOUT;
   let height = L.header + L.padding;
-  if (stats > 0) height += L.statStripPadding + Math.ceil(stats / statsPerRow) * L.statRow;
-  if (panels > 0) height += Math.ceil(panels / columns) * 92;
+  if (stats > 0) {
+    height += L.statStripPadding + Math.ceil(stats / floatingStatsPerRow(width, stats)) * L.statRow;
+  }
+  for (const row of panelRows(panels, floatingPanelColumns(width))) {
+    height += row.includes('quotas') ? 150 : 92;
+  }
   return { width, height: Math.min(900, Math.max(96, height)) };
 }
 

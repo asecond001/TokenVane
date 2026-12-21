@@ -11,8 +11,9 @@ use tokvane_core::domain::{
 
 use crate::error::CollectorResult;
 use crate::providers::{
-    collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content, get_i64, now_ms,
-    parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult, ProviderLogParser,
+    cindy, cli_homes, collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content,
+    get_i64, now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
+    ProviderLogParser,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -33,7 +34,11 @@ impl ProviderLogParser for ClaudeCodeParser {
         let Some(home) = user_home_dir() else {
             return Vec::new();
         };
-        vec![home.join(".claude").join("projects")]
+        cli_homes(home.join(".claude"), std::env::var_os("CLAUDE_CONFIG_DIR"))
+            .into_iter()
+            .chain(cindy::account_homes(&home, "claude"))
+            .map(|config_dir| config_dir.join("projects"))
+            .collect()
     }
 
     fn matches_file(&self, path: &Path) -> bool {

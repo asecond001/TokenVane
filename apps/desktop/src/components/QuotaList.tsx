@@ -1,0 +1,112 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { InlineProgressBar } from './InlineProgressBar';
+import {
+  providerAccentColor,
+  providerDisplayName,
+  quotaSeverityColor,
+  remainingPercentFromUsed,
+} from '../lib/format';
+import { quotaLabel, quotaResetText, type QuotaGroup } from '../lib/quota';
+
+const quotaColumns = 'grid grid-cols-[minmax(0,1fr)_48px_57px] gap-2 items-center';
+
+/**
+ * Remaining quota of every plan; scrolls when the plans do not all fit. Fills the height its flex
+ * container leaves over. Shared by the tray popup and the floating window.
+ */
+export function QuotaList({
+  groups,
+  emptyText,
+  floating = false,
+  narrow = false,
+}: {
+  groups: QuotaGroup[];
+  emptyText: string;
+  /** Inside the translucent floating window: tighter, and without headers that need a solid background. */
+  floating?: boolean;
+  /** Leaves out the bars when only the numbers fit. */
+  narrow?: boolean;
+}) {
+  const count = groups.reduce((total, group) => total + group.windows.length, 0);
+  const compact = floating || groups.length >= 3 || count >= 6;
+  const viewport = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [scrollable, setScrollable] = useState(false);
+
+  useLayoutEffect(() => {
+    const list = viewport.current!;
+    const measure = () => setScrollable(list.scrollHeight > list.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    observer.observe(content.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <>
+      <div className={`${quotaColumns} shrink-0 ${floating ? 'pt-1.5' : 'pt-2.5 pb-1'} text-[10.5px] text-[var(--text-secondary)]`}>
+        <h2 className="flex items-center gap-1.5 whitespace-nowrap">
+          <span className="text-[12px] font-semibold text-[var(--text-primary)]">订阅配额</span>
+          {count > 0 && <span>{count} 项{scrollable && !narrow && ' · 可滚动'}</span>}
+        </h2>
+        {count > 0 && (
+          <>
+            <span className="text-right">剩余</span>
+            <span className="text-right">距重置</span>
+          </>
+        )}
+      </div>
+      <section
+        aria-label="订阅配额"
+        ref={viewport}
+        tabIndex={scrollable ? 0 : undefined}
+        className="flex-1 min-h-0 overflow-y-auto tabular-nums -mr-2 pr-2 focus-visible:outline-[var(--accent-primary)]"
+      >
+        <div ref={content}>
+          {count === 0 && <p className="py-2 text-[11px] text-[var(--text-muted)]">{emptyText}</p>}
+          {groups.map(({ key, providerId, planName, windows }) => (
+            <div key={key} className={`border-t first:border-0 border-[var(--border-subtle)] ${compact ? 'py-[2px]' : 'py-1.5 first:pt-1'}`}>
+              <div className={`flex items-center gap-1.5 text-[11.5px] ${floating ? '' : 'sticky top-0 bg-[var(--bg-canvas)]'}`}>
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: providerAccentColor(providerId) }}
+                />
+                <span className="font-semibold truncate">{providerDisplayName(providerId)}</span>
+                <span className="text-[var(--text-secondary)] truncate" title={planName}>
+                  {planName}
+                </span>
+              </div>
+              {windows.map((win) => {
+                const remaining = Number(remainingPercentFromUsed(win.used_percent).toFixed(1));
+                const color = quotaSeverityColor(win.used_percent, win.alert_level);
+                return (
+                  <div key={win.window_id} className={`${quotaColumns} text-[11px] ${compact ? 'min-h-[19px]' : 'min-h-[21px]'}`}>
+                    <div className={narrow ? 'min-w-0' : 'grid grid-cols-[105px_1fr] gap-2 items-center'}>
+                      <span className="text-[var(--text-secondary)] [overflow-wrap:anywhere]" title={win.label}>
+                        {quotaLabel(win.label)}
+                      </span>
+                      <div
+                        role="meter"
+                        aria-label={`${providerDisplayName(providerId)} · ${planName} · ${win.label} 剩余`}
+                        aria-valuenow={remaining}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        {!narrow && <InlineProgressBar percent={remaining} accentColor={color} heightPx={5} />}
+                      </div>
+                    </div>
+                    <span className="text-right font-semibold" style={{ color: remaining <= 20 ? color : undefined }}>
+                      {remaining}%
+                    </span>
+                    <span className="text-right text-[var(--text-secondary)]">{quotaResetText(win)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
+  );
+}

@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,7 +12,7 @@ use tokvane_core::domain::{
 
 use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
-    compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
+    cindy, cli_homes, compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
     provider_probe_dir, strip_ansi_codes, user_home_dir, CodexRawTotals, FileParseContext,
     ParsedLineResult, ProviderLogParser,
 };
@@ -460,49 +459,20 @@ pub async fn check_codex_cli_auth_status() -> CollectorResult<Option<bool>> {
         .map(Some)
 }
 
-/// Application-data folder names of the Cindy desktop app (per release region).
-const CINDY_APP_DATA_DIRS: [&str; 2] = ["Cindy", "CindyGlobal"];
-
-/// Per-user application-data directory as Cindy (Electron) resolves it. macOS never consults
-/// environment overrides such as `XDG_CONFIG_HOME`, so neither may this lookup.
-fn cindy_app_data_base(home: Option<&Path>, appdata_env: Option<&OsStr>) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library").join("Application Support"));
-    }
-    appdata_env.filter(|v| !v.is_empty()).map(PathBuf::from)
-}
-
-/// Whether a rollout was written under Cindy's private Codex home.
-///
-/// Cindy may be signed in to a different ChatGPT account than `~/.codex`, and rollouts carry no
-/// account identity. Quota and balance snapshots are stored per provider, so these files only
-/// contribute usage and titles; otherwise two accounts would overwrite each other's limits.
-fn is_cindy_rollout(path: &Path) -> bool {
-    // Case-insensitive: a custom path may spell the folder differently on Windows and macOS.
-    let names: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
-    names.windows(2).any(|w| {
-        w[1].eq_ignore_ascii_case("codex-home")
-            && CINDY_APP_DATA_DIRS.iter().any(|dir| w[0].eq_ignore_ascii_case(dir))
-    })
-}
-
-/// Rollout roots of every known Codex home: the user's own `~/.codex`, plus the private
-/// `CODEX_HOME` that Cindy runs Codex with (`<app data>/Cindy*/codex-home`).
+/// Rollout roots of the given Codex homes.
 ///
 /// Archiving a thread moves its rollout from `sessions/` to `archived_sessions/`. Both are read;
 /// event ids derive from the session rather than the path, so a moved file is not counted twice.
-fn codex_default_roots(home: Option<&Path>, app_data: Option<&Path>) -> Vec<PathBuf> {
-    let own_home = home.map(|h| h.join(".codex"));
-    let cindy_homes = app_data.into_iter().flat_map(|base| {
-        CINDY_APP_DATA_DIRS
-            .iter()
-            .map(move |dir| base.join(dir).join("codex-home"))
-    });
-    own_home
-        .into_iter()
-        .chain(cindy_homes)
-        .flat_map(|h| [h.join("sessions"), h.join("archived_sessions")])
-        .collect()
+fn codex_roots(homes: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for home in homes {
+        for root in [home.join("sessions"), home.join("archived_sessions")] {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 #[derive(Debug, Default, Clone)]
@@ -521,8 +491,15 @@ impl ProviderLogParser for CodexParser {
 
     fn default_roots(&self) -> Vec<PathBuf> {
         let home = user_home_dir();
-        let app_data = cindy_app_data_base(home.as_deref(), std::env::var_os("APPDATA").as_deref());
-        codex_default_roots(home.as_deref(), app_data.as_deref())
+        let own = home
+            .iter()
+            .flat_map(|h| cli_homes(h.join(".codex"), std::env::var_os("CODEX_HOME")));
+        let cindy_accounts = home.iter().flat_map(|h| cindy::account_homes(h, "codex"));
+        let cindy_homes = cindy::data_dirs(home.as_deref());
+        codex_roots(
+            own.chain(cindy_accounts)
+                .chain(cindy_homes.iter().flat_map(|dir| cindy::codex_homes(dir))),
+        )
     }
 
     fn matches_file(&self, path: &Path) -> bool {
@@ -565,7 +542,7 @@ impl ProviderLogParser for CodexParser {
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
         let mut parsed = self.parse_rollout_line(line, ctx)?;
-        if is_cindy_rollout(Path::new(&ctx.file_path)) {
+        if cindy::is_private_log(Path::new(&ctx.file_path)) {
             parsed.rate_limits.clear();
             parsed.balance = None;
             parsed.event.as_ref()?;
@@ -1164,45 +1141,17 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn default_roots_cover_codex_and_cindy_homes_including_archived_threads() {
-        let home = Path::new("/home/tester");
-        let app_data = Path::new("/home/tester/appdata");
+    fn default_roots_cover_own_and_cindy_homes_including_archived_threads() {
+        let roots = CodexParser::new().default_roots();
+        let home = user_home_dir().expect("home");
         let own = home.join(".codex");
-        let cindy = app_data.join("Cindy").join("codex-home");
-        let cindy_global = app_data.join("CindyGlobal").join("codex-home");
-        assert_eq!(
-            codex_default_roots(Some(home), Some(app_data)),
-            vec![
-                own.join("sessions"),
-                own.join("archived_sessions"),
-                cindy.join("sessions"),
-                cindy.join("archived_sessions"),
-                cindy_global.join("sessions"),
-                cindy_global.join("archived_sessions"),
-            ]
-        );
-        assert_eq!(
-            codex_default_roots(Some(home), None),
-            vec![own.join("sessions"), own.join("archived_sessions")]
-        );
-        assert!(is_cindy_rollout(&cindy.join("sessions").join("rollout-1.jsonl")));
-        assert!(is_cindy_rollout(&cindy_global.join("archived_sessions").join("rollout-1.jsonl")));
-        assert!(is_cindy_rollout(Path::new("/x/cindyglobal/Codex-Home/sessions/rollout-1.jsonl")));
-        assert!(!is_cindy_rollout(&own.join("sessions").join("rollout-1.jsonl")));
-    }
-
-    #[test]
-    fn cindy_app_data_base_follows_platform_rules() {
-        let home = Path::new("/home/tester");
-        let env = Some(OsStr::new("/elsewhere"));
-        if cfg!(target_os = "macos") {
-            let expected = Some(home.join("Library").join("Application Support"));
-            assert_eq!(cindy_app_data_base(Some(home), env), expected);
-            assert_eq!(cindy_app_data_base(Some(home), None), expected);
-        } else {
-            assert_eq!(cindy_app_data_base(Some(home), env), Some(PathBuf::from("/elsewhere")));
-            assert_eq!(cindy_app_data_base(Some(home), Some(OsStr::new(""))), None);
+        assert!(roots.starts_with(&[own.join("sessions"), own.join("archived_sessions")]));
+        for data_dir in cindy::data_dirs(Some(&home)) {
+            let codex_home = data_dir.join("codex-home");
+            assert!(roots.contains(&codex_home.join("sessions")));
+            assert!(roots.contains(&codex_home.join("archived_sessions")));
         }
+        assert_eq!(codex_roots([own.clone(), own]).len(), 2);
     }
 
     #[test]

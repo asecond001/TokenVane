@@ -160,10 +160,12 @@ describe('v0.4.6 desktop fixes & features', () => {
     renderWithQuery(<FloatingMonitorPage />);
 
     expect(await screen.findByText('321')).toBeInTheDocument();
-    const panels = screen.getByTestId('floating-panels');
+    const [quotaRow, panels] = screen.getAllByTestId('floating-panels');
+    expect(within(quotaRow).getByText('订阅配额')).toBeInTheDocument();
     expect(panels.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))');
-    expect(within(panels).getByText('提供商占比')).toBeInTheDocument();
+    expect(within(panels).getByText('活跃会话')).toBeInTheDocument();
     expect(within(panels).getByText('今日脉搏')).toBeInTheDocument();
+    expect(screen.getByText('提供商占比')).toBeInTheDocument();
     await waitFor(() => expect(overviewSpy).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole('button', { name: '自定义悬浮窗' }));
@@ -176,7 +178,7 @@ describe('v0.4.6 desktop fixes & features', () => {
       modules: string[];
     };
     expect(stored.modules.slice(-2)).toEqual(['models', 'providers']);
-    expect(within(screen.getByTestId('floating-panels')).getByText('主力模型')).toBeInTheDocument();
+    expect(screen.getByText('主力模型')).toBeInTheDocument();
   });
 
   it('joins price and speed per model / provider and sorts with empty values last', () => {

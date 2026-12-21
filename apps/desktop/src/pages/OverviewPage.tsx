@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import { AnimatedNumber } from '../components/AnimatedNumber';
+import { TodayCost, TodayTokens } from '../components/TodayMetric';
 import { PageHeader } from '../components/PageLayout';
 import { EChartBox } from '../components/EChartBox';
 import { InlineProgressBar } from '../components/InlineProgressBar';
@@ -238,10 +239,6 @@ export function OverviewPage() {
     refetchInterval: CLOCK_REFRESH_MS,
   });
 
-  const costFormatter = useCallback(
-    (value: number) => formatCost(value, currency, usdToCnyRate),
-    [currency, usdToCnyRate]
-  );
 
   const percentFormatter = useCallback((value: number) => formatPercent(value, true), []);
 
@@ -442,14 +439,7 @@ export function OverviewPage() {
               今日 API 等效费用 ({currency})
             </div>
             <div className="mt-2 hero-value">
-              {isLoading && !data ? (
-                '…'
-              ) : (
-                <AnimatedNumber
-                  value={data?.today_cost_micro_usd ?? 0}
-                  formatter={costFormatter}
-                />
-              )}
+              <TodayCost value={data?.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
             </div>
             <div className="mt-1.5">
               <DeltaBadge pct={todayCostDelta} />
@@ -461,11 +451,7 @@ export function OverviewPage() {
               <dt>今日 Token 消耗</dt>
               <dd>
                 <strong>
-                  {isLoading && !data ? (
-                    '…'
-                  ) : (
-                    <AnimatedNumber value={data?.today_tokens ?? 0} formatter={formatTokens} />
-                  )}
+                  <TodayTokens value={data?.today_tokens} />
                 </strong>
                 <span>
                   {formatExactInt(todayRequests)} 次请求 · <DeltaBadge pct={todayTokensDelta} />
@@ -920,9 +906,11 @@ export function OverviewPage() {
                     </div>
                   </td>
                   <td className="py-3 px-3 text-right tabular-nums">
-                    <div>{formatTokens(row.today_tokens)}</div>
+                    <div>
+                      <TodayTokens value={row.today_tokens} />
+                    </div>
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {formatCost(row.today_cost_micro_usd, currency, usdToCnyRate)}
+                      <TodayCost value={row.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
                     </div>
                   </td>
                   <td className="py-3 px-3 text-right tabular-nums">

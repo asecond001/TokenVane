@@ -533,7 +533,7 @@ export function App() {
   if (isFloatingView) {
     return (
       <Suspense fallback={null}>
-        <FloatingMonitorPage livePulseSeq={livePulseSeq} />
+        <FloatingMonitorPage />
       </Suspense>
     );
   }

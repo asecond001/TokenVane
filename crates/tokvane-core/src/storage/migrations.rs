@@ -2,14 +2,14 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 
 use crate::domain::{
-    canonical_model_id, provider_ids, AppPreferences, CollectionMode, QuotaUnit, SubscriptionPlan,
-    SubscriptionWindowRule,
+    canonical_model_id, provider_ids, sanitize_session_title, AppPreferences, CollectionMode,
+    QuotaUnit, SubscriptionPlan, SubscriptionWindowRule,
 };
 use crate::error::CoreResult;
 use crate::pricing::default_pricing_catalog;
 use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 22;
+pub const CURRENT_SCHEMA_VERSION: i64 = 23;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -271,6 +271,9 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     }
     if current_version < 22 {
         migrate_v21_to_v22(conn, now_ms)?;
+    }
+    if current_version < 23 {
+        migrate_v22_to_v23(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1453,6 +1456,39 @@ fn migrate_v21_to_v22(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
         params![22i64, now_ms],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Cleans titles saved before the notes a host app adds to a message were recognised. A title that
+/// is nothing but such a note is dropped; the next scan of a session still in use restores it.
+fn migrate_v22_to_v23(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let titles: Vec<(String, String)> = tx
+        .prepare("SELECT session_key, title FROM session_titles WHERE source IN ('derived', 'user_prompt')")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session_key, title) in titles {
+        match sanitize_session_title(&title) {
+            None => {
+                tx.execute(
+                    "DELETE FROM session_titles WHERE session_key = ?1",
+                    params![session_key],
+                )?;
+            }
+            Some(clean) if title.starts_with("[From Orca ") => {
+                tx.execute(
+                    "UPDATE session_titles SET title = ?2 WHERE session_key = ?1",
+                    params![session_key, clean],
+                )?;
+            }
+            Some(_) => {}
+        }
+    }
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![23i64, now_ms],
     )?;
     tx.commit()?;
     Ok(())

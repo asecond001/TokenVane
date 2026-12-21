@@ -944,25 +944,6 @@ select optgroup {
   transition: none !important;
 }
 
-@keyframes hud-burst-in {
-  0% {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.88);
-  }
-  60% {
-    opacity: 1;
-    transform: translateY(1px) scale(1.04);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.hud-burst-badge {
-  animation: hud-burst-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 /* Accessible popup menu: anchored placement + reduced-motion transition */
 [popover]:has(> [focusgroup~="menu"]) {
   margin: 0;
@@ -1042,7 +1023,6 @@ select optgroup {
   .dialog-panel-enter,
   .drawer-backdrop-enter,
   .drawer-panel-enter,
-  .hud-burst-badge,
   .collector-dot-live,
   .live-pulse-dot {
     animation: none !important;

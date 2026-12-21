@@ -3257,3 +3257,41 @@ fn antigravity_active_local_usage_detection_distinguishes_live_local_collection_
         .has_active_local_antigravity_usage(now_ms)
         .expect("local cursor check"));
 }
+
+#[test]
+fn v23_migration_drops_titles_that_are_notes_of_a_host_app() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v22_to_v23.sqlite");
+    let storage = Storage::open_file(&db_path).expect("seed base db");
+    storage
+        .with_conn(|conn| {
+            for (key, title, source) in [
+                ("claude_code:note", "[客户端说明] 系统追加的环境说明，不是用户消息…", "derived"),
+                ("codex:orca", "[From Orca Lead] 检查悬浮窗", "derived"),
+                ("codex:own", "修复同步", "explicit"),
+                ("codex:bg", "后台会话", "background"),
+            ] {
+                conn.execute(
+                    "INSERT INTO session_titles (session_key, provider_id, title, source, updated_at_ms)
+                     VALUES (?1, 'codex', ?2, ?3, 1)",
+                    params![key, title, source],
+                )?;
+            }
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 23", [])?;
+            Ok(())
+        })
+        .expect("rewind to v22");
+    drop(storage);
+
+    let titles: Vec<(String, String)> = Storage::open_file(&db_path)
+        .expect("run v23 migration")
+        .with_conn(|conn| {
+            Ok(conn
+                .prepare("SELECT session_key, title FROM session_titles ORDER BY session_key")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .expect("titles");
+    let expected = [("codex:bg", "后台会话"), ("codex:orca", "检查悬浮窗"), ("codex:own", "修复同步")];
+    assert_eq!(titles, expected.map(|(k, t)| (k.to_string(), t.to_string())));
+}

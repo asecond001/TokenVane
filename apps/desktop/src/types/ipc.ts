@@ -138,6 +138,8 @@ export interface UsageShareItem {
 export interface ActiveSessionSummary {
   session_key: string;
   session_title?: string | null;
+  /** Set for the work of another synced device, which is known per model only. */
+  device_name?: string | null;
   provider_id: string;
   model_id: string;
   project_label: string;

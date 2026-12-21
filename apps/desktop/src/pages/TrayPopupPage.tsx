@@ -1,24 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, PictureInPicture2, RefreshCw } from 'lucide-react';
-import { InlineProgressBar } from '../components/InlineProgressBar';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
+import { QuotaList } from '../components/QuotaList';
+import { TodayCost, TodayRequests, TodayTokens } from '../components/TodayMetric';
 import {
   formatCost,
-  formatCountdown,
   formatRelativeTime,
   formatSessionDisplayName,
   formatTokens,
   formatTps,
   providerAccentColor,
   providerDisplayName,
-  quotaSeverityColor,
-  remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc, isTauriRuntime, onTrayVisibilityChanged } from '../lib/ipc';
+import { quotaGroups } from '../lib/quota';
 import { TRAY_SUMMARY_QUERY_KEY } from '../lib/queryKeys';
 import { hydrateThemeFromBackend, useWorkspaceStore } from '../stores/workspaceStore';
-import type { ActiveSessionSummary, CurrencyCode, SubscriptionWindowStatus, ThemeMode, TraySummary } from '../types/ipc';
+import type { ActiveSessionSummary, CurrencyCode, ThemeMode } from '../types/ipc';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
 function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
@@ -87,11 +86,10 @@ export function TrayPopupPage() {
   const rate = prefs?.usd_to_cny_rate ?? summary?.usd_to_cny_rate ?? storeRate;
 
   const shares = summary?.provider_shares ?? [];
-  const subscriptions = trayQuotaGroups(summary);
-  const metrics = [
-    ['今日总 Token', formatTokens(summary?.today_tokens ?? 0)],
-    ['今日等效金额', formatCost(summary?.today_cost_micro_usd ?? 0, currency, rate)],
-    ['今日请求', (summary?.today_requests ?? 0).toLocaleString('en-US')],
+  const metrics: Array<[string, ReactNode]> = [
+    ['今日总 Token', <TodayTokens value={summary?.today_tokens} />],
+    ['今日等效金额', <TodayCost value={summary?.today_cost_micro_usd} currency={currency} rate={rate} />],
+    ['今日请求', <TodayRequests value={summary?.today_requests} />],
   ];
 
   return (
@@ -159,8 +157,8 @@ export function TrayPopupPage() {
             {metrics.map(([label, value]) => (
               <div key={label} className="min-w-0 last:text-right">
                 <div className="text-[11px] text-[var(--text-secondary)]">{label}</div>
-                <div className="text-[18px] font-semibold tracking-tight truncate" title={value}>
-                  {summary ? value : '—'}
+                <div className="text-[18px] font-semibold tracking-tight truncate">
+                  {value}
                 </div>
               </div>
             ))}
@@ -201,8 +199,8 @@ export function TrayPopupPage() {
         </div>
       </div>
 
-      <TrayQuotas
-        subscriptions={subscriptions}
+      <QuotaList
+        groups={quotaGroups(summary)}
         emptyText={summary ? '等待官方配额同步' : isError ? '摘要加载失败' : '正在加载配额…'}
       />
       <TraySessions sessions={summary?.active_sessions ?? []} currency={currency} rate={rate} />
@@ -243,135 +241,6 @@ export function TrayPopupPage() {
         </button>
       </div>
     </div>
-  );
-}
-
-const quotaColumns = 'grid grid-cols-[minmax(0,1fr)_48px_57px] gap-2 items-center';
-
-function quotaResetText(win: SubscriptionWindowStatus) {
-  if (win.resets_in_seconds <= 0) {
-    if (win.resets_at_ms === null) return '—';
-    return win.resets_at_ms > Date.now() ? '<1m' : '已重置';
-  }
-  return win.resets_in_seconds < 60 ? '<1m' : formatCountdown(win.resets_in_seconds);
-}
-
-function quotaLabel(label: string) {
-  if (!label.includes(' 模型池 · ')) return label;
-  return label.replace(' 模型池 · ', ' · ').replace(' / ', '/').replace(/ (官方|周|日|月)?限额$/, '');
-}
-
-interface TrayQuotaGroup {
-  key: string;
-  providerId: string;
-  planName: string;
-  windows: SubscriptionWindowStatus[];
-}
-
-function trayQuotaGroups(summary?: TraySummary): TrayQuotaGroup[] {
-  if (!summary) return [];
-  const groups = summary.subscriptions
-    .filter(({ windows }) => windows.length > 0)
-    .map(({ plan, windows }) => ({
-      key: `plan:${plan.plan_id}`,
-      providerId: plan.provider_id,
-      planName: plan.plan_name,
-      windows,
-    }));
-  for (const [providerId, windows] of Object.entries(summary.unbound_quota_windows ?? {})) {
-    groups.push({ key: `observed:${providerId}`, providerId, planName: '官方配额', windows });
-  }
-  return groups;
-}
-
-function TrayQuotas({
-  subscriptions,
-  emptyText,
-}: {
-  subscriptions: TrayQuotaGroup[];
-  emptyText: string;
-}) {
-  const count = subscriptions.reduce((total, sub) => total + sub.windows.length, 0);
-  const compact = subscriptions.length >= 3 || count >= 6;
-  const viewport = useRef<HTMLElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const [scrollable, setScrollable] = useState(false);
-
-  useLayoutEffect(() => {
-    const list = viewport.current!;
-    const measure = () => setScrollable(list.scrollHeight > list.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(list);
-    observer.observe(content.current!);
-    return () => observer.disconnect();
-  }, []);
-
-  return (
-    <>
-      <div className={`${quotaColumns} shrink-0 pt-2.5 pb-1 text-[10.5px] text-[var(--text-secondary)]`}>
-        <h2 className="flex items-center gap-1.5">
-          <span className="text-[12px] font-semibold text-[var(--text-primary)]">订阅配额</span>
-          {count > 0 && <span>{count} 项{scrollable && ' · 可滚动'}</span>}
-        </h2>
-        {count > 0 && (
-          <>
-            <span className="text-right">剩余</span>
-            <span className="text-right">距重置</span>
-          </>
-        )}
-      </div>
-      <section
-        aria-label="订阅配额"
-        ref={viewport}
-        tabIndex={scrollable ? 0 : undefined}
-        className="flex-1 min-h-0 overflow-y-auto tabular-nums -mr-2 pr-2 focus-visible:outline-[var(--accent-primary)]"
-      >
-        <div ref={content}>
-          {count === 0 && <p className="py-2 text-[11px] text-[var(--text-muted)]">{emptyText}</p>}
-          {subscriptions.map(({ key, providerId, planName, windows }) => (
-            <div key={key} className={`border-t first:border-0 border-[var(--border-subtle)] ${compact ? 'py-[2px]' : 'py-1.5 first:pt-1'}`}>
-              <div className="flex items-center gap-1.5 text-[11.5px] sticky top-0 bg-[var(--bg-canvas)]">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: providerAccentColor(providerId) }}
-                />
-                <span className="font-semibold truncate">{providerDisplayName(providerId)}</span>
-                <span className="text-[var(--text-secondary)] truncate" title={planName}>
-                  {planName}
-                </span>
-              </div>
-              {windows.map((win) => {
-                const remaining = Number(remainingPercentFromUsed(win.used_percent).toFixed(1));
-                const color = quotaSeverityColor(win.used_percent, win.alert_level);
-                return (
-                  <div key={win.window_id} className={`${quotaColumns} text-[11px] ${compact ? 'min-h-[19px]' : 'min-h-[21px]'}`}>
-                    <div className="grid grid-cols-[105px_1fr] gap-2 items-center">
-                      <span className="text-[var(--text-secondary)] [overflow-wrap:anywhere]" title={win.label}>
-                        {quotaLabel(win.label)}
-                      </span>
-                      <div
-                        role="meter"
-                        aria-label={`${providerDisplayName(providerId)} · ${planName} · ${win.label} 剩余`}
-                        aria-valuenow={remaining}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                      >
-                        <InlineProgressBar percent={remaining} accentColor={color} heightPx={5} />
-                      </div>
-                    </div>
-                    <span className="text-right font-semibold" style={{ color: remaining <= 20 ? color : undefined }}>
-                      {remaining}%
-                    </span>
-                    <span className="text-right text-[var(--text-secondary)]">{quotaResetText(win)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </section>
-    </>
   );
 }
 

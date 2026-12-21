@@ -90,6 +90,10 @@ pub struct ActiveSessionSummary {
     pub session_key: String,
     #[serde(default)]
     pub session_title: Option<String>,
+    /// Set when the work runs on another synced device. Sync carries no sessions, so such an entry
+    /// stands for everything that device does with one model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub provider_id: String,
     pub model_id: String,
     pub project_label: String,

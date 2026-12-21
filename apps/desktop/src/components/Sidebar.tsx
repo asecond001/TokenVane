@@ -7,9 +7,8 @@ import {
   LayoutDashboard,
   Settings,
 } from 'lucide-react';
-import { AnimatedNumber } from './AnimatedNumber';
+import { TodayCost } from './TodayMetric';
 import { APP_VERSION } from '../lib/appVersion';
-import { formatCost } from '../lib/format';
 import { useUpdaterStore } from '../lib/updater';
 import { useWorkspaceStore, type NavPage } from '../stores/workspaceStore';
 import type { TraySummary } from '../types/ipc';
@@ -116,9 +115,10 @@ export function Sidebar({ traySummary }: SidebarProps) {
         <span style={{ color: 'var(--text-secondary)' }}>
           今日{' '}
           <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-            <AnimatedNumber
-              value={traySummary?.today_cost_micro_usd ?? 0}
-              formatter={(microUsd) => formatCost(microUsd, currency, usdToCnyRate)}
+            <TodayCost
+              value={traySummary?.today_cost_micro_usd}
+              currency={currency}
+              rate={usdToCnyRate}
             />
           </strong>
         </span>
