@@ -50,7 +50,6 @@ struct TodayDetailView: View {
                          detail: change(report?.todayCostDeltaPct),
                          value: store.money(report?.todayCostMicroUsd ?? 0))
                 ValueRow(title: L10n.tr("overview.metric.cache_hit", default: "缓存命中"),
-                         detail: L10n.trFormat("overview.cache_saved_sub", default: "节省 %@", store.money(report?.todayCacheSavedMicroUsd ?? 0)),
                          value: TokenVaneFormatters.formatPercent((report?.todayCacheHitRatio ?? 0) * 100))
             }
         }
