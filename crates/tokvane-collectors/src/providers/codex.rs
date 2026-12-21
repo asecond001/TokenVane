@@ -496,19 +496,17 @@ impl CodexParser {
         }
     }
 
-    /// Drop quota readings that may belong to another account than the user's own Codex.
-    fn drop_foreign_quota(&self, parsed: &mut ParsedLineResult, log: &Path) {
-        let has_quota = !parsed.rate_limits.is_empty() || parsed.balance.is_some();
-        if !has_quota || !cindy::is_private_log(log) {
-            return;
+    /// Whether a quota reading logged at `read_at_ms` belongs to the user's own Codex account. In
+    /// Cindy's logs that takes a login shared since before the reading, so an undated one never counts.
+    fn is_own_quota(&self, log: &Path, read_at_ms: Option<i64>) -> bool {
+        if !cindy::is_private_log(log) {
+            return true;
         }
         let shared_since = self
             .own_home
             .as_deref()
             .and_then(|own| cindy::codex_login_shared_since(log, own));
-        let is_own = |read_at_ms: i64| shared_since.is_some_and(|since| read_at_ms >= since);
-        parsed.rate_limits.retain(|limit| is_own(limit.observed_at_ms));
-        parsed.balance = parsed.balance.take().filter(|b| is_own(b.fetched_at_ms));
+        matches!((shared_since, read_at_ms), (Some(since), Some(read_at)) if read_at >= since)
     }
 }
 
@@ -567,9 +565,7 @@ impl ProviderLogParser for CodexParser {
     }
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
-        let mut parsed = self.parse_rollout_line(line, ctx)?;
-        self.drop_foreign_quota(&mut parsed, Path::new(&ctx.file_path));
-        Some(parsed)
+        self.parse_rollout_line(line, ctx)
     }
 }
 
@@ -584,7 +580,8 @@ impl CodexParser {
             return None;
         };
 
-        let ts_ms = parse_timestamp_ms(val.get("timestamp")).unwrap_or_else(now_ms);
+        let logged_at_ms = parse_timestamp_ms(val.get("timestamp"));
+        let ts_ms = logged_at_ms.unwrap_or_else(now_ms);
         let top_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let payload = val.get("payload")?;
 
@@ -695,8 +692,15 @@ impl CodexParser {
                     return None;
                 }
 
-                let rate_limits = extract_rate_limits(payload, ts_ms);
-                let balance = extract_codex_credits(payload, ts_ms);
+                let (rate_limits, balance) =
+                    if self.is_own_quota(Path::new(&ctx.file_path), logged_at_ms) {
+                        (
+                            extract_rate_limits(payload, ts_ms),
+                            extract_codex_credits(payload, ts_ms),
+                        )
+                    } else {
+                        Default::default()
+                    };
 
                 let Some(info) = payload.get("info").filter(|i| !i.is_null()) else {
                     return if rate_limits.is_empty() && balance.is_none() {

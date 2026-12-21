@@ -426,6 +426,42 @@ fn cindy_codex_usage_is_counted_once_and_quota_only_for_the_same_login() {
     }
 }
 
+/// An undated line would otherwise pass for a reading taken now, whichever account wrote it.
+#[cfg(unix)]
+#[test]
+fn undated_quota_in_cindy_logs_is_ignored() {
+    use tokvane_collectors::providers::ProviderLogParser as _;
+
+    let dir = tempdir().expect("tempdir");
+    let own_home = dir.path().join(".codex");
+    let cindy_home = dir.path().join("CindyGlobal/codex-home");
+    std::fs::create_dir_all(&own_home).expect("mkdir own home");
+    std::fs::create_dir_all(&cindy_home).expect("mkdir cindy home");
+    std::fs::write(own_home.join("auth.json"), "{}").expect("own login");
+    std::os::unix::fs::symlink(own_home.join("auth.json"), cindy_home.join("auth.json"))
+        .expect("link login");
+
+    let codex = CodexParserAt {
+        home: cindy_home.clone(),
+        codex: CodexParser::with_own_home(own_home),
+    };
+    let log = cindy_home.join("archived_sessions").join("rollout-a.jsonl");
+    for (timestamp, readings) in [
+        (r#""timestamp":"2099-01-01T00:00:00Z","#, 1),
+        (r#""timestamp":"bad","#, 0),
+        ("", 0),
+    ] {
+        let line = format!(
+            r#"{{{timestamp}"type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":20,"output_tokens":3}}}},"rate_limits":{{"primary":{{"used_percent":40.0,"window_minutes":300}},"credits":{{"has_credits":true,"balance":"5"}}}}}}}}"#
+        );
+        let mut ctx = codex.init_context(&log, "device");
+        let parsed = codex.parse_line(&line, &mut ctx).expect("usage still counts");
+        assert!(parsed.event.is_some());
+        assert_eq!(parsed.rate_limits.len(), readings, "{timestamp}");
+        assert_eq!(parsed.balance.is_some(), readings > 0, "{timestamp}");
+    }
+}
+
 /// Kimi's `step.end` re-emits the preceding `usage.record`; without a message id both sides must
 /// agree on the line number even when the app restarts between any two lines.
 #[test]
