@@ -826,7 +826,7 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
     case 'get_floating_window_visible':
       return previewFloatingVisible as T;
     case 'set_window_material':
-      return { supported: false, active: false } as T;
+      return { supported: false, blocked_by_system: false, active: false } as T;
     case 'set_floating_window_compact':
     case 'reveal_main_window':
       return undefined as T;
@@ -900,6 +900,14 @@ export async function onMainVisibilityChanged(
   return listen<boolean>('main-visibility-changed', (event) => {
     handler(event.payload === true);
   });
+}
+
+/** Subscribe to macOS accessibility changes that affect the window material (no-op outside Tauri). */
+export async function onWindowMaterialSettingsChanged(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen('window-material-settings-changed', () => handler());
 }
 
 /** Subscribe to the tray popup being shown / hidden (no-op outside Tauri). */

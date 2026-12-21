@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 
 export interface ActionMenuItem {
@@ -240,6 +241,103 @@ export function ActionMenu({
     };
   }, [open, reposition]);
 
+  const menu = (
+    <div
+      ref={popoverRef}
+      id={menuId}
+      {...(nativePopover ? POPOVER_ATTR : {})}
+      hidden={nativePopover ? undefined : !open}
+      style={
+        !nativePopover
+          ? {
+              position: 'fixed',
+              top: coords?.top ?? 0,
+              left: coords?.left ?? 0,
+              zIndex: 70,
+              minWidth: '148px',
+              padding: '4px',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-control)',
+              boxShadow: 'var(--shadow-liquid)',
+            }
+          : coords
+            ? {
+                top: coords.top,
+                left: coords.left,
+              }
+            : undefined
+      }
+    >
+      <div
+        ref={groupRef}
+        {...FOCUSGROUP_ATTR}
+        role={nativeFocusgroup ? undefined : 'menu'}
+        aria-labelledby={triggerId}
+        onKeyDown={(ev) => {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeMenu(true);
+            return;
+          }
+          if (ev.key === 'Tab') {
+            closeMenu(false);
+            return;
+          }
+          if (nativeFocusgroup) return;
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
+          const enabled = getEnabledItems();
+          if (enabled.length === 0) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (ev.key === 'Home') {
+            focusItemAt(0);
+            return;
+          }
+          if (ev.key === 'End') {
+            focusItemAt(enabled.length - 1);
+            return;
+          }
+          const current = enabled.indexOf(document.activeElement as HTMLButtonElement);
+          const delta = ev.key === 'ArrowUp' ? -1 : 1;
+          const nextIdx = current < 0 ? 0 : current + delta;
+          focusItemAt(nextIdx);
+        }}
+      >
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role={nativeFocusgroup ? undefined : 'menuitem'}
+            disabled={item.disabled}
+            onClick={() => {
+              closeMenu(false);
+              item.onSelect();
+            }}
+            onPointerMove={(ev) => {
+              const target = ev.currentTarget;
+              if (
+                typeof document.elementFromPoint === 'function' &&
+                !target.contains(document.elementFromPoint(ev.clientX, ev.clientY))
+              ) {
+                return;
+              }
+              if (document.activeElement !== target) {
+                target.focus({ preventScroll: true });
+              }
+            }}
+            className="disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {item.icon}
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <div className={`relative inline-block ${className}`.trim()}>
       <button
@@ -280,101 +378,9 @@ export function ActionMenu({
         />
       </button>
 
-      {/* Immediately after trigger so browsers add no implicit aria-details relationship */}
-      <div
-        ref={popoverRef}
-        id={menuId}
-        {...(nativePopover ? POPOVER_ATTR : {})}
-        hidden={nativePopover ? undefined : !open}
-        style={
-          !nativePopover
-            ? {
-                position: 'fixed',
-                top: coords?.top ?? 0,
-                left: coords?.left ?? 0,
-                zIndex: 70,
-                minWidth: '148px',
-                padding: '4px',
-                backgroundColor: 'var(--bg-surface)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: 'var(--radius-control)',
-                boxShadow: 'var(--shadow-liquid)',
-              }
-            : coords
-              ? {
-                  top: coords.top,
-                  left: coords.left,
-                }
-              : undefined
-        }
-      >
-        <div
-          ref={groupRef}
-          {...FOCUSGROUP_ATTR}
-          role={nativeFocusgroup ? undefined : 'menu'}
-          aria-labelledby={triggerId}
-          onKeyDown={(ev) => {
-            if (ev.key === 'Escape') {
-              ev.preventDefault();
-              ev.stopPropagation();
-              closeMenu(true);
-              return;
-            }
-            if (ev.key === 'Tab') {
-              closeMenu(false);
-              return;
-            }
-            if (nativeFocusgroup) return;
-            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
-            const enabled = getEnabledItems();
-            if (enabled.length === 0) return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (ev.key === 'Home') {
-              focusItemAt(0);
-              return;
-            }
-            if (ev.key === 'End') {
-              focusItemAt(enabled.length - 1);
-              return;
-            }
-            const current = enabled.indexOf(document.activeElement as HTMLButtonElement);
-            const delta = ev.key === 'ArrowUp' ? -1 : 1;
-            const nextIdx = current < 0 ? 0 : current + delta;
-            focusItemAt(nextIdx);
-          }}
-        >
-          {items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role={nativeFocusgroup ? undefined : 'menuitem'}
-              disabled={item.disabled}
-              onClick={() => {
-                closeMenu(false);
-                item.onSelect();
-              }}
-              onPointerMove={(ev) => {
-                const target = ev.currentTarget;
-                if (
-                  typeof document.elementFromPoint === 'function' &&
-                  !target.contains(document.elementFromPoint(ev.clientX, ev.clientY))
-                ) {
-                  return;
-                }
-                if (document.activeElement !== target) {
-                  target.focus({ preventScroll: true });
-                }
-              }}
-              className="disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* Immediately after trigger so browsers add no implicit aria-details relationship.
+          Without native popovers, the body keeps animated ancestors from re-anchoring the menu. */}
+      {nativePopover ? menu : createPortal(menu, document.body)}
     </div>
   );
 }

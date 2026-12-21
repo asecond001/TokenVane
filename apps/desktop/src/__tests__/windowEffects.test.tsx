@@ -49,7 +49,7 @@ describe('translucent window material', () => {
     vi.spyOn(ipc, 'setWindowMaterial').mockReturnValue(new Promise((r) => (resolve = r)));
     const done = syncWindowMaterial();
     expect(root.dataset.windowMaterial).toBeUndefined();
-    resolve({ supported: true, active: true });
+    resolve({ supported: true, blocked_by_system: false, active: true });
     await done;
     expect(root.dataset.windowMaterial).toBe('on');
     expect(useWindowMaterialStore.getState().supported).toBe(true);
@@ -58,7 +58,7 @@ describe('translucent window material', () => {
   it('stays opaque when the system has no material or the call fails', async () => {
     const spy = vi
       .spyOn(ipc, 'setWindowMaterial')
-      .mockResolvedValueOnce({ supported: false, active: false });
+      .mockResolvedValueOnce({ supported: false, blocked_by_system: false, active: false });
     await syncWindowMaterial();
     expect(root.dataset.windowMaterial).toBeUndefined();
 
@@ -71,24 +71,55 @@ describe('translucent window material', () => {
     root.dataset.windowMaterial = 'on';
     const spy = vi.spyOn(ipc, 'setWindowMaterial').mockImplementation(async (enabled) => {
       expect(root.dataset.windowMaterial).toBeUndefined();
-      return { supported: true, active: enabled };
+      return { supported: true, blocked_by_system: false, active: enabled };
     });
     setWindowTranslucent(false);
     expect(spy).toHaveBeenCalledWith(false);
     expect(window.localStorage.getItem(WINDOW_TRANSLUCENT_STORAGE_KEY)).toBe('off');
   });
 
-  it('keeps the last of several quick changes', async () => {
-    const resolvers: Array<(state: WindowMaterialState) => void> = [];
-    vi.spyOn(ipc, 'setWindowMaterial').mockImplementation(
-      () => new Promise((r) => resolvers.push(r))
+  it('sends one request at a time and ends on the last of several quick changes', async () => {
+    const resolvers: Array<() => void> = [];
+    const spy = vi.spyOn(ipc, 'setWindowMaterial').mockImplementation(
+      (enabled) =>
+        new Promise((r) =>
+          resolvers.push(() => r({ supported: true, blocked_by_system: false, active: enabled }))
+        )
     );
     setWindowTranslucent(true);
     setWindowTranslucent(false);
-    resolvers[1]({ supported: true, active: false });
-    resolvers[0]({ supported: true, active: true });
-    await Promise.resolve();
-    await Promise.resolve();
+    setWindowTranslucent(true);
+    setWindowTranslucent(false);
+    const done = syncWindowMaterial();
+    expect(spy.mock.calls).toEqual([[true]]);
+    resolvers[0]();
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    expect(root.dataset.windowMaterial).toBeUndefined();
+    resolvers[1]();
+    await done;
+    expect(spy.mock.calls).toEqual([[true], [false]]);
+    expect(root.dataset.windowMaterial).toBeUndefined();
+  });
+
+  it('never turns see-through on a leftover material after switching off', async () => {
+    useWindowMaterialStore.setState({ translucent: false });
+    vi.spyOn(ipc, 'setWindowMaterial').mockResolvedValue({
+      supported: true,
+      blocked_by_system: false,
+      active: true,
+    });
+    await syncWindowMaterial();
+    expect(root.dataset.windowMaterial).toBeUndefined();
+  });
+
+  it('reports a macOS accessibility setting that only the backend can see', async () => {
+    vi.spyOn(ipc, 'setWindowMaterial').mockResolvedValue({
+      supported: true,
+      blocked_by_system: true,
+      active: false,
+    });
+    await syncWindowMaterial();
+    expect(useWindowMaterialStore.getState().blockedBySystem).toBe(true);
     expect(root.dataset.windowMaterial).toBeUndefined();
   });
 
@@ -96,7 +127,7 @@ describe('translucent window material', () => {
     stubMatchMedia(['(prefers-reduced-transparency: reduce)']);
     const spy = vi
       .spyOn(ipc, 'setWindowMaterial')
-      .mockResolvedValue({ supported: true, active: false });
+      .mockResolvedValue({ supported: true, blocked_by_system: false, active: false });
     await syncWindowMaterial();
     expect(spy).toHaveBeenCalledWith(false);
     expect(useWindowMaterialStore.getState().blockedBySystem).toBe(true);

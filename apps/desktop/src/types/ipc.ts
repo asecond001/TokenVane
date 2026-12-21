@@ -788,5 +788,7 @@ export interface CliLoginSessionStatus {
 /** Translucent system material (Mica / vibrancy) behind the main window. */
 export interface WindowMaterialState {
   supported: boolean;
+  /** An OS accessibility setting only the backend can see keeps the window solid (macOS). */
+  blocked_by_system: boolean;
   active: boolean;
 }

@@ -134,6 +134,11 @@ pub fn run() {
             commands::set_window_material,
         ])
         .setup(|app| {
+            // The main window is created see-through; paint it before anything can go wrong.
+            if let Some(main) = app.get_webview_window("main") {
+                window_material::refresh_main_background("system", &main);
+            }
+            window_material::watch_system_settings(app.handle());
             if let Err(err) = setup_tray(app.handle()) {
                 log_startup_error("TokenVane tray setup failed", &err);
                 return Err(err.into());

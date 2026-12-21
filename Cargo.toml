@@ -50,8 +50,11 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 uniffi = "0.28"
+window-vibrancy = "0.8"
 windows-version = "0.1"
+block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 objc2-foundation = "0.3"
 
 [profile.dev]

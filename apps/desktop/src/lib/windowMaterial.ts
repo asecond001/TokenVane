@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ipc, isTauriRuntime } from './ipc';
+import { ipc, isTauriRuntime, onWindowMaterialSettingsChanged } from './ipc';
 
 export const WINDOW_TRANSLUCENT_STORAGE_KEY = 'tokenvane.window.translucent';
 
@@ -44,27 +44,42 @@ function markDocument(active: boolean): void {
   }
 }
 
-let latestRequest = 0;
+let dirty = false;
+let running: Promise<void> | null = null;
 
-/**
- * Bring the native window and the page in line with the current choice. The page only turns
- * see-through after the native material is in place, and turns solid before it is removed.
- */
-export async function syncWindowMaterial(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  const request = ++latestRequest;
+async function applyCurrentChoice(): Promise<void> {
   const blockedBySystem = systemWantsOpaque();
-  useWindowMaterialStore.setState({ blockedBySystem });
   const wanted = useWindowMaterialStore.getState().translucent && !blockedBySystem;
   if (!wanted) markDocument(false);
   try {
     const state = await ipc.setWindowMaterial(wanted);
-    if (request !== latestRequest) return;
-    useWindowMaterialStore.setState({ supported: state.supported });
-    markDocument(state.active);
+    useWindowMaterialStore.setState({
+      supported: state.supported,
+      blockedBySystem: blockedBySystem || state.blocked_by_system,
+    });
+    // A newer choice is about to be applied; it decides what the page shows.
+    if (!dirty) markDocument(wanted && state.supported && state.active);
   } catch {
-    if (request === latestRequest) markDocument(false);
+    markDocument(false);
   }
+}
+
+/**
+ * Bring the native window and the page in line with the current choice. The page only turns
+ * see-through after the native material is in place, and turns solid before it is removed.
+ * Requests go out one at a time, so the native window always ends on the latest choice.
+ */
+export function syncWindowMaterial(): Promise<void> {
+  if (!isTauriRuntime()) return Promise.resolve();
+  dirty = true;
+  running ??= (async () => {
+    while (dirty) {
+      dirty = false;
+      await applyCurrentChoice();
+    }
+    running = null;
+  })();
+  return running;
 }
 
 export function setWindowTranslucent(translucent: boolean): void {
@@ -74,16 +89,21 @@ export function setWindowTranslucent(translucent: boolean): void {
     // Ignore storage errors in restricted environments
   }
   useWindowMaterialStore.setState({ translucent });
+  if (!translucent) markDocument(false);
   void syncWindowMaterial();
 }
 
 /** Re-sync when the OS accessibility settings change. Returns the unsubscribe function. */
 export function watchSystemTransparency(): () => void {
-  if (typeof window.matchMedia !== 'function') return () => {};
-  const queries = OPAQUE_MEDIA_QUERIES.map((query) => window.matchMedia(query));
   const onChange = () => void syncWindowMaterial();
+  const queries =
+    typeof window.matchMedia === 'function'
+      ? OPAQUE_MEDIA_QUERIES.map((query) => window.matchMedia(query))
+      : [];
   for (const query of queries) query.addEventListener('change', onChange);
+  const nativeListener = onWindowMaterialSettingsChanged(onChange);
   return () => {
     for (const query of queries) query.removeEventListener('change', onChange);
+    void nativeListener.then((unlisten) => unlisten());
   };
 }

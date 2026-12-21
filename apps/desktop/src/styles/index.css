@@ -875,17 +875,6 @@ select optgroup {
   animation: dialog-panel-in 360ms cubic-bezier(0.3, 1.2, 0.4, 1) backwards;
 }
 
-/* Theme change: surfaces fade to the new palette. Text color is left out because an inherited
-   transition restarts at every nesting level and would lag behind. */
-:root[data-theme-switching="true"] *,
-:root[data-theme-switching="true"] *::before,
-:root[data-theme-switching="true"] *::after {
-  transition:
-    background-color 300ms ease,
-    border-color 300ms ease,
-    box-shadow 300ms ease !important;
-}
-
 @keyframes drawer-backdrop-in {
   from {
     opacity: 0;

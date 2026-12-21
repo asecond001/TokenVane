@@ -97,18 +97,6 @@ export function resetNativeThemeCacheForTests(): void {
   lastNativeTheme = undefined;
 }
 
-const THEME_CROSSFADE_MS = 320;
-let themeCrossfadeTimer: number | undefined;
-
-/** Let surfaces fade to the new palette for a moment instead of snapping (see index.css). */
-function crossfadeTheme(root: HTMLElement): void {
-  root.dataset.themeSwitching = 'true';
-  window.clearTimeout(themeCrossfadeTimer);
-  themeCrossfadeTimer = window.setTimeout(() => {
-    delete root.dataset.themeSwitching;
-  }, THEME_CROSSFADE_MS);
-}
-
 interface ApplyThemeOptions {
   syncNative?: boolean;
   persistStorage?: boolean;
@@ -121,9 +109,6 @@ function applyDomAndNativeTheme(
 ): void {
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
-    if (root.dataset.theme && root.dataset.theme !== resolved) {
-      crossfadeTheme(root);
-    }
     root.dataset.theme = resolved;
     syncColorSchemeMeta(mode);
   }

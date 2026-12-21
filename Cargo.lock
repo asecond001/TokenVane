@@ -5471,8 +5471,10 @@ name = "tokvane-desktop"
 version = "0.5.20"
 dependencies = [
  "arboard",
+ "block2",
  "chrono",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "serde",
  "serde_json",
@@ -5490,6 +5492,7 @@ dependencies = [
  "tokvane-core",
  "tracing",
  "tracing-subscriber",
+ "window-vibrancy",
  "windows-version",
 ]
 

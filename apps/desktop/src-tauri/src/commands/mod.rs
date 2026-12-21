@@ -71,12 +71,13 @@ pub fn apply_theme_to_app(app: &AppHandle, theme: &str) {
     for label in ["main", TRAY_POPUP_LABEL, FLOATING_MONITOR_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_theme(target);
-            let background = match label {
-                FLOATING_MONITOR_LABEL => continue,
-                "main" => window_material::main_background_color(theme, &win),
-                _ => theme_canvas_color(theme, Some(&win)),
-            };
-            let _ = win.set_background_color(Some(background));
+            match label {
+                FLOATING_MONITOR_LABEL => {}
+                "main" => window_material::refresh_main_background(theme, &win),
+                _ => {
+                    let _ = win.set_background_color(Some(theme_canvas_color(theme, Some(&win))));
+                }
+            }
         }
     }
 }
