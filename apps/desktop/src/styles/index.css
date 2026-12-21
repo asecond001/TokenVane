@@ -303,6 +303,75 @@ select optgroup {
   pointer-events: none;
 }
 
+/* The user's background picture, in place of the ambient light. The sheet and cards are thicker
+   than on the plain canvas; the translucent setting lets more of the picture through. */
+.workspace-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.workspace-backdrop > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 260ms ease;
+}
+
+.workspace-backdrop > div {
+  position: absolute;
+  inset: 0;
+  background-color: var(--bg-canvas);
+}
+
+[data-backdrop="image"] {
+  --sheet-bg: rgba(17, 21, 28, 0.7);
+  --surface-card-bg: rgba(21, 25, 33, 0.84);
+}
+
+:root[data-theme="light"] [data-backdrop="image"] {
+  --sheet-bg: rgba(252, 252, 253, 0.7);
+  --surface-card-bg: rgba(255, 255, 255, 0.84);
+}
+
+:root[data-window-material="on"] [data-backdrop="image"] {
+  --sheet-bg: rgba(17, 21, 28, 0.5);
+  --surface-card-bg: rgba(21, 25, 33, 0.74);
+}
+
+:root[data-window-material="on"][data-theme="light"] [data-backdrop="image"] {
+  --sheet-bg: rgba(252, 252, 253, 0.5);
+  --surface-card-bg: rgba(255, 255, 255, 0.76);
+}
+
+.crop-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-canvas);
+  cursor: grab;
+  touch-action: none;
+}
+
+.crop-frame:active {
+  cursor: grabbing;
+}
+
+.crop-frame:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.crop-frame > img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  pointer-events: none;
+}
+
 .ambient-orb {
   position: absolute;
   border-radius: 50%;
@@ -1007,7 +1076,8 @@ select optgroup {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root {
+  :root,
+  [data-backdrop="image"] {
     --sheet-bg: var(--bg-canvas) !important;
     --surface-card-bg: var(--bg-surface) !important;
     --surface-glass-elevated: var(--bg-elevated) !important;
@@ -1049,7 +1119,8 @@ select optgroup {
 }
 
 @media (forced-colors: active) {
-  .ambient-glow {
+  .ambient-glow,
+  .workspace-backdrop {
     display: none;
   }
   .surface-card,

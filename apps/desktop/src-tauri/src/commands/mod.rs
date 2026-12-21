@@ -138,13 +138,25 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+/// Whether `name` is one this app gives to stored pictures: `wallpaper_<digits>.<ext>`.
+fn is_stored_background(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("wallpaper_")?.split_once('.'))
+        .is_some_and(|(id, ext)| {
+            !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && ["png", "jpg", "webp", "gif", "bmp"].contains(&ext)
+        })
+}
+
+/// Deletes stored pictures other than `keep_filename`. Files the app did not create stay.
 fn cleanup_backgrounds_dir(dir: &Path, keep_filename: Option<&str>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || !is_stored_background(&entry.file_name()) {
             continue;
         }
         if let Some(keep) = keep_filename {
@@ -689,120 +701,71 @@ pub async fn update_preferences(
     Ok(updated)
 }
 
+/// Stores the background picture cropped by the frontend and switches the workspace to it.
 #[tauri::command]
-pub async fn import_background_image(
+pub async fn save_background_image(
     app: AppHandle,
     state: State<'_, AppState>,
-    source_path: String,
-) -> Result<String, IpcError> {
+    bytes: Vec<u8>,
+) -> Result<AppPreferences, IpcError> {
     let storage = state.storage.clone();
     let bg_dir = managed_backgrounds_dir(&state);
-    let (filename, updated) = run_blocking(move || {
-        import_background_image_blocking(&storage, &bg_dir, &source_path)
-    })
-    .await?;
+    let updated =
+        run_blocking(move || save_background_image_blocking(&storage, &bg_dir, &bytes)).await?;
     let _ = app.emit("preferences-updated", &updated);
-    Ok(filename)
+    Ok(updated)
 }
 
-fn import_background_image_blocking(
+fn save_background_image_blocking(
     storage: &Storage,
     bg_dir: &Path,
-    source_path: &str,
-) -> Result<(String, AppPreferences), IpcError> {
-    let trimmed = source_path.trim();
-    if trimmed.is_empty() {
-        return Err(IpcError::new(
-            "INVALID_PATH",
-            "Source image path cannot be empty.",
-        ));
+    bytes: &[u8],
+) -> Result<AppPreferences, IpcError> {
+    if bytes.len() as u64 > MAX_BG_IMAGE_BYTES {
+        return Err(IpcError::new("INVALID_IMAGE_SIZE", "图片过大"));
     }
+    let (ext, _mime) = detect_image_format(bytes)
+        .ok_or_else(|| IpcError::new("UNSUPPORTED_IMAGE_FORMAT", "图片数据无效"))?;
 
-    let src = PathBuf::from(trimmed);
-    let meta = std::fs::metadata(&src).map_err(|e| {
-        IpcError::new(
-            "BG_IO_ERROR",
-            format!("Failed to inspect selected image: {e}"),
-        )
-    })?;
-    if !meta.is_file() {
-        return Err(IpcError::new(
-            "INVALID_PATH",
-            "Selected background path is not a file.",
-        ));
-    }
-    if meta.len() == 0 || meta.len() > MAX_BG_IMAGE_BYTES {
-        return Err(IpcError::new(
-            "INVALID_IMAGE_SIZE",
-            "Background image size must be between 1 byte and 15 MiB.",
-        ));
-    }
-
-    let bytes = std::fs::read(&src).map_err(|e| {
-        IpcError::new("BG_IO_ERROR", format!("Failed to read background image: {e}"))
-    })?;
-    if bytes.is_empty() || (bytes.len() as u64) > MAX_BG_IMAGE_BYTES {
-        return Err(IpcError::new(
-            "INVALID_IMAGE_SIZE",
-            "Background image size must be between 1 byte and 15 MiB.",
-        ));
-    }
-
-    let (ext, _mime) = detect_image_format(&bytes).ok_or_else(|| {
-        IpcError::new(
-            "UNSUPPORTED_IMAGE_FORMAT",
-            "Supported background image formats: PNG, JPEG, WEBP, GIF, BMP.",
-        )
-    })?;
-
-    std::fs::create_dir_all(bg_dir).map_err(|e| {
-        IpcError::new(
-            "BG_IO_ERROR",
-            format!("Failed to create backgrounds directory: {e}"),
-        )
-    })?;
-
+    let io_error =
+        |e: std::io::Error| IpcError::new("BG_IO_ERROR", format!("保存背景图片失败: {e}"));
+    std::fs::create_dir_all(bg_dir).map_err(io_error)?;
     let filename = format!("wallpaper_{}.{}", Utc::now().timestamp_millis(), ext);
-    let dest_path = bg_dir.join(&filename);
-    std::fs::write(&dest_path, &bytes).map_err(|e| {
-        IpcError::new(
-            "BG_IO_ERROR",
-            format!("Failed to save background image copy: {e}"),
-        )
-    })?;
-
-    cleanup_backgrounds_dir(bg_dir, Some(&filename));
+    std::fs::write(bg_dir.join(&filename), bytes).map_err(io_error)?;
 
     let mut prefs = storage.get_preferences()?;
     prefs.bg_mode = "image".to_string();
     prefs.bg_image_path = Some(filename.clone());
     storage.update_preferences(&prefs)?;
-
-    let updated = storage.get_preferences()?;
-    Ok((filename, updated))
+    // Only now is the previous picture no longer needed.
+    cleanup_backgrounds_dir(bg_dir, Some(&filename));
+    Ok(storage.get_preferences()?)
 }
 
 #[tauri::command]
 pub async fn clear_background_image(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<(), IpcError> {
+) -> Result<AppPreferences, IpcError> {
     let storage = state.storage.clone();
     let bg_dir = managed_backgrounds_dir(&state);
-    let updated = run_blocking(move || {
-        cleanup_backgrounds_dir(&bg_dir, None);
-
-        let mut prefs = storage.get_preferences()?;
-        prefs.bg_image_path = None;
-        if prefs.bg_mode == "image" {
-            prefs.bg_mode = "none".to_string();
-        }
-        storage.update_preferences(&prefs)?;
-        Ok(storage.get_preferences()?)
-    })
-    .await?;
+    let updated = run_blocking(move || clear_background_image_blocking(&storage, &bg_dir)).await?;
     let _ = app.emit("preferences-updated", &updated);
-    Ok(())
+    Ok(updated)
+}
+
+fn clear_background_image_blocking(
+    storage: &Storage,
+    bg_dir: &Path,
+) -> Result<AppPreferences, IpcError> {
+    let mut prefs = storage.get_preferences()?;
+    prefs.bg_image_path = None;
+    if prefs.bg_mode == "image" {
+        prefs.bg_mode = "none".to_string();
+    }
+    storage.update_preferences(&prefs)?;
+    cleanup_backgrounds_dir(bg_dir, None);
+    Ok(storage.get_preferences()?)
 }
 
 #[tauri::command]
@@ -1938,6 +1901,42 @@ mod tests {
 
         assert!(save_share_image_blocking(&dir.join("receipt.txt"), &png).is_err());
         assert!(save_share_image_blocking(&dir.join("bad.png"), b"not a png").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_image_is_saved_replaced_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("tokenvane-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open_in_memory().expect("db");
+        // Files the user keeps in the same folder are not the app's to delete.
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let foreign = ["holiday.jpg", "wallpaper_beach.jpg", "wallpaper_1.txt"];
+        for name in foreign {
+            std::fs::write(dir.join(name), "mine").expect("foreign file");
+        }
+        let files = || std::fs::read_dir(&dir).expect("list").count() - foreign.len();
+
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+        let saved = save_background_image_blocking(&storage, &dir, &jpeg).expect("save");
+        assert_eq!(saved.bg_mode, "image");
+        assert_eq!(
+            background_image_data_url_blocking(&storage, &dir).expect("read"),
+            Some("data:image/jpeg;base64,/9j/4A==".to_string())
+        );
+
+        assert!(save_background_image_blocking(&storage, &dir, b"not an image").is_err());
+        assert_eq!(files(), 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let replaced = save_background_image_blocking(&storage, &dir, &jpeg).expect("replace");
+        assert_ne!(replaced.bg_image_path, saved.bg_image_path);
+        assert_eq!(files(), 1);
+
+        let cleared = clear_background_image_blocking(&storage, &dir).expect("clear");
+        assert_eq!(cleared.bg_mode, "none");
+        assert_eq!(cleared.bg_image_path, None);
+        assert_eq!(files(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

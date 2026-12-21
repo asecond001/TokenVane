@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
+import { BackgroundImageDialog } from '../components/BackgroundImageDialog';
 import { PageHeader } from '../components/PageLayout';
 import { SettingsNav, SettingsSection } from '../components/SettingsLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,12 +10,14 @@ import {
   ClipboardPaste,
   Copy,
   Download,
+  ImagePlus,
   KeyRound,
   QrCode,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
+  Trash2,
   Wand2,
 } from 'lucide-react';
 import { InlineProgressBar } from '../components/InlineProgressBar';
@@ -189,6 +192,10 @@ export function PreferencesPage({
   const clearNotice = useCallback(() => setNotice(null), []);
   const [syncEnvelope, setSyncEnvelope] = useState<SyncEnvelopeV1 | null>(null);
   const updater = useUpdaterStore();
+  const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const [backgroundFile, setBackgroundFile] = useState<File | null>(null);
+  const [removingBackground, setRemovingBackground] = useState(false);
+  const closeBackgroundDialog = useCallback(() => setBackgroundFile(null), []);
 
   const lastSyncedSnapshotRef = useRef<SyncedFormSnapshot | null>(null);
   const savedDeviceNameRef = useRef('');
@@ -202,6 +209,8 @@ export function PreferencesPage({
   } | null>(null);
 
   const activePrefs = prefs ?? bootstrap?.preferences ?? null;
+  const hasBackgroundImage =
+    activePrefs?.bg_mode === 'image' && Boolean(activePrefs.bg_image_path);
 
   useEffect(() => {
     const src = prefs ?? bootstrap?.preferences;
@@ -426,6 +435,29 @@ export function PreferencesPage({
       return;
     }
     void persistPreferences({ theme: nextTheme });
+  };
+
+  const showBackground = (saved: AppPreferences) => {
+    previewPreferences({ bg_mode: saved.bg_mode, bg_image_path: saved.bg_image_path });
+  };
+
+  const saveBackground = async (bytes: Uint8Array) => {
+    showBackground(await ipc.saveBackgroundImage(bytes));
+    setBackgroundFile(null);
+  };
+
+  const removeBackground = async () => {
+    setRemovingBackground(true);
+    try {
+      showBackground(await ipc.clearBackgroundImage());
+    } catch (err: unknown) {
+      setNotice({
+        text: err instanceof Error ? err.message : '移除背景图片失败',
+        kind: 'error',
+      });
+    } finally {
+      setRemovingBackground(false);
+    }
   };
 
   const savePrefsMutation = useMutation({
@@ -925,6 +957,14 @@ export function PreferencesPage({
       </PageHeader>
 
       <ActionNotice text={notice?.text ?? null} kind={notice?.kind} onClose={clearNotice} />
+      {backgroundFile && (
+        <BackgroundImageDialog
+          file={backgroundFile}
+          onClose={closeBackgroundDialog}
+          onSave={saveBackground}
+          onError={(text) => setNotice({ text, kind: 'error' })}
+        />
+      )}
 
       <div className="settings-layout">
         <SettingsNav sections={SETTINGS_SECTIONS} />
@@ -977,7 +1017,7 @@ export function PreferencesPage({
                   checked={windowMaterial.translucent}
                   onChange={(e) => setWindowTranslucent(e.target.checked)}
                 />
-                <span>半透明，透出桌面的色调</span>
+                <span>半透明</span>
               </label>
               {windowMaterial.translucent && windowMaterial.blockedBySystem && (
                 <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -987,6 +1027,57 @@ export function PreferencesPage({
             </div>
           </div>
         )}
+
+        <div
+          className="settings-row"
+        >
+          <div className="settings-label">
+            <div className="text-[13px] font-medium">背景图片</div>
+          </div>
+          <div className="settings-control flex flex-wrap items-center gap-2">
+            <input
+              ref={backgroundInputRef}
+              type="file"
+              accept="image/*"
+              aria-label="背景图片文件"
+              className="hidden"
+              onChange={(e) => {
+                setBackgroundFile(e.target.files?.[0] ?? null);
+                // Lets the same file be picked again.
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => backgroundInputRef.current?.click()}
+              className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{hasBackgroundImage ? '更换图片' : '选择图片'}</span>
+            </button>
+            {hasBackgroundImage && (
+              <button
+                type="button"
+                disabled={removingBackground}
+                onClick={() => void removeBackground()}
+                className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>移除</span>
+              </button>
+            )}
+          </div>
+        </div>
 
         <div
           className="settings-row"
@@ -1348,7 +1439,7 @@ export function PreferencesPage({
                   checked={autoCheckUpdates}
                   onChange={(e) => handleAutoCheckUpdatesToggle(e.target.checked)}
                 />
-                <span>启动时与每 12 小时自动检查客户端更新</span>
+                <span>自动检查更新</span>
               </label>
 
               {updater.availableUpdate ? (

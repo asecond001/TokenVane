@@ -60,6 +60,7 @@ function nowMinusHours(hours: number): number {
 }
 
 let previewFloatingVisible = false;
+let previewBackgroundUrl: string | null = null;
 
 function defaultPreviewPreferences(now: number): AppPreferences {
   return {
@@ -71,8 +72,8 @@ function defaultPreviewPreferences(now: number): AppPreferences {
     otlp_enabled: false,
     otlp_port: 4318,
     device_display_name: 'win-workstation',
-    bg_mode: 'none',
-    bg_image_path: null,
+    bg_mode: previewBackgroundUrl ? 'image' : 'none',
+    bg_image_path: previewBackgroundUrl,
     bg_preset_id: 'aurora_slate',
     bg_opacity: 0.18,
     bg_blur_px: 16,
@@ -602,12 +603,17 @@ function buildPreviewFallback<T>(command: string, args?: Record<string, unknown>
     case 'update_preferences':
       return ((args?.prefs as AppPreferences | undefined) ?? defaultPreviewPreferences(now)) as T;
     case 'get_background_image_data_url':
-      return null as T;
-    case 'import_background_image':
-      return ((args?.sourcePath as string | undefined) || 'preview-wallpaper.png') as T;
+      return previewBackgroundUrl as T;
+    case 'save_background_image':
+      previewBackgroundUrl = URL.createObjectURL(
+        new Blob([new Uint8Array(args?.bytes as number[])], { type: 'image/jpeg' })
+      );
+      return defaultPreviewPreferences(now) as T;
+    case 'clear_background_image':
+      previewBackgroundUrl = null;
+      return defaultPreviewPreferences(now) as T;
     case 'delete_subscription_plan':
     case 'set_subscription_plan_enabled':
-    case 'clear_background_image':
       return undefined as T;
     case 'trigger_scan_now':
       return {
@@ -1025,10 +1031,11 @@ export const ipc = {
   updatePreferences: (prefs: AppPreferences): Promise<AppPreferences> =>
     callIpc('update_preferences', { prefs }),
 
-  importBackgroundImage: (sourcePath: string): Promise<string> =>
-    callIpc('import_background_image', { sourcePath }),
+  /** Stores the cropped picture and makes it the workspace background. */
+  saveBackgroundImage: (bytes: Uint8Array): Promise<AppPreferences> =>
+    callIpc('save_background_image', { bytes: Array.from(bytes) }),
 
-  clearBackgroundImage: (): Promise<void> => callIpc('clear_background_image'),
+  clearBackgroundImage: (): Promise<AppPreferences> => callIpc('clear_background_image'),
 
   getBackgroundImageDataUrl: (): Promise<string | null> =>
     callIpc('get_background_image_data_url'),

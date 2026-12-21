@@ -6,6 +6,7 @@ import { AmbientGlow } from './components/AmbientGlow';
 import { CliAuthAlertBar } from './components/CliAuthAlertBar';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { WorkspaceBackdrop, useBackgroundImage } from './components/WorkspaceBackdrop';
 import {
   ipc,
   isTauriRuntime,
@@ -522,6 +523,9 @@ export function App() {
     },
   });
 
+  const activePreferences = preferences ?? bootstrap?.preferences ?? null;
+  const backgroundImage = useBackgroundImage(isAuxView ? null : activePreferences);
+
   if (isTrayView) {
     return (
       <Suspense fallback={null}>
@@ -537,8 +541,6 @@ export function App() {
       </Suspense>
     );
   }
-
-  const activePreferences = preferences ?? bootstrap?.preferences ?? null;
 
   const renderPage = () => {
     switch (activePage) {
@@ -567,13 +569,18 @@ export function App() {
 
   return (
     <div
+      data-backdrop={backgroundImage ? 'image' : undefined}
       className="relative h-screen w-screen flex flex-col overflow-hidden"
       style={{
         backgroundColor: 'var(--canvas-tint)',
         color: 'var(--text-primary)',
       }}
     >
-      <AmbientGlow page={activePage} />
+      {backgroundImage ? (
+        <WorkspaceBackdrop src={backgroundImage} />
+      ) : (
+        backgroundImage === null && <AmbientGlow page={activePage} />
+      )}
 
       <div className="relative z-10 flex flex-col flex-1 min-h-0">
         <TitleBar

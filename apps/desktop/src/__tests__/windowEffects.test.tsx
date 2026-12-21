@@ -138,10 +138,10 @@ describe('window background preference', () => {
   it('is offered only where the system supports it', async () => {
     useWindowMaterialStore.setState({ supported: false, translucent: true, blockedBySystem: false });
     renderWithQuery(<PreferencesPage />);
-    expect(screen.queryByLabelText('半透明，透出桌面的色调')).toBeNull();
+    expect(screen.queryByLabelText('半透明')).toBeNull();
 
     useWindowMaterialStore.setState({ supported: true });
-    const toggle = await screen.findByLabelText('半透明，透出桌面的色调');
+    const toggle = await screen.findByLabelText('半透明');
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());

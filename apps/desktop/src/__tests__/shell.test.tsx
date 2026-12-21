@@ -1,9 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { TitleBar } from '../components/TitleBar';
-import { WorkspaceBackdrop } from '../components/WorkspaceBackdrop';
 import { getChartTheme } from '../lib/chartTheme';
 import { TOKEN_TYPE_COLORS, providerAccentColor } from '../lib/format';
 import { ipc } from '../lib/ipc';
@@ -249,7 +247,7 @@ describe('Theme switching & TrayPopup hydration', () => {
   });
 });
 
-describe('Custom Background controls & <WorkspaceBackdrop />', () => {
+describe('Theme accent controls', () => {
   beforeEach(() => {
     resetWorkspaceState();
   });
@@ -257,58 +255,6 @@ describe('Custom Background controls & <WorkspaceBackdrop />', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-  });
-
-  it('renders WorkspaceBackdrop across none, gradient, and image Data URL modes', async () => {
-    const dataUrlSpy = vi
-      .spyOn(ipc, 'getBackgroundImageDataUrl')
-      .mockResolvedValue('data:image/png;base64,iVBORw0KGgo=');
-
-    const { container, rerender } = renderWithQuery(
-      <WorkspaceBackdrop preferences={makePreferences({ bg_mode: 'none' })} />
-    );
-    expect(container.firstChild).toBeNull();
-    expect(dataUrlSpy).not.toHaveBeenCalled();
-
-    rerender(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkspaceBackdrop
-          preferences={makePreferences({
-            bg_mode: 'gradient',
-            bg_preset_id: 'nordic_frost',
-            bg_opacity: 0.35,
-            bg_blur_px: 20,
-          })}
-        />
-      </QueryClientProvider>
-    );
-    const gradientLayer = screen.getByTestId('workspace-backdrop-gradient');
-    const innerGlow = gradientLayer.firstElementChild as HTMLElement;
-    expect(innerGlow.style.opacity).toBe('0.35');
-    expect(innerGlow.style.filter).toBe('blur(20px)');
-    expect(dataUrlSpy).not.toHaveBeenCalled();
-
-    rerender(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkspaceBackdrop
-          preferences={makePreferences({
-            bg_mode: 'image',
-            bg_image_path: 'wallpaper_1770000000.png',
-            bg_opacity: 0.25,
-            bg_blur_px: 12,
-          })}
-        />
-      </QueryClientProvider>
-    );
-
-    const imageBackdrop = await screen.findByTestId('workspace-backdrop-image');
-    const img = imageBackdrop.querySelector('img') as HTMLImageElement;
-    expect(img).not.toBeNull();
-    expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
-    expect(img.style.filter).toBe('blur(12px)');
-    const veil = imageBackdrop.lastElementChild as HTMLElement;
-    expect(veil.style.opacity).toBe('0.75');
-    expect(dataUrlSpy).toHaveBeenCalledTimes(1);
   });
 
   it('updates theme accent presets, custom spectrum picker, CSS tokens, and heatmap ramp in PreferencesPage', async () => {

@@ -92,7 +92,7 @@ pub fn run() {
             commands::reconcile_provider_official_api,
             commands::get_preferences,
             commands::update_preferences,
-            commands::import_background_image,
+            commands::save_background_image,
             commands::clear_background_image,
             commands::get_background_image_data_url,
             commands::export_monthly_report,
