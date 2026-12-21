@@ -139,9 +139,9 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 /// Whether `name` is one this app gives to stored pictures: `wallpaper_<digits>.<ext>`.
-fn is_stored_background(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix("wallpaper_")?.split_once('.'))
+fn is_stored_background(name: &str) -> bool {
+    name.strip_prefix("wallpaper_")
+        .and_then(|rest| rest.split_once('.'))
         .is_some_and(|(id, ext)| {
             !id.is_empty()
                 && id.bytes().all(|b| b.is_ascii_digit())
@@ -149,22 +149,10 @@ fn is_stored_background(name: &OsStr) -> bool {
         })
 }
 
-/// Deletes stored pictures other than `keep_filename`. Files the app did not create stay.
-fn cleanup_backgrounds_dir(dir: &Path, keep_filename: Option<&str>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() || !is_stored_background(&entry.file_name()) {
-            continue;
-        }
-        if let Some(keep) = keep_filename {
-            if entry.file_name() == OsStr::new(keep) {
-                continue;
-            }
-        }
-        let _ = std::fs::remove_file(path);
+/// Deletes the picture the preferences pointed to before. Nothing else in the folder is touched.
+fn remove_stored_background(dir: &Path, previous: Option<&str>) {
+    if let Some(name) = previous.filter(|name| is_stored_background(name)) {
+        let _ = std::fs::remove_file(dir.join(name));
     }
 }
 
@@ -735,10 +723,10 @@ fn save_background_image_blocking(
 
     let mut prefs = storage.get_preferences()?;
     prefs.bg_mode = "image".to_string();
-    prefs.bg_image_path = Some(filename.clone());
+    let previous = prefs.bg_image_path.replace(filename.clone());
     storage.update_preferences(&prefs)?;
     // Only now is the previous picture no longer needed.
-    cleanup_backgrounds_dir(bg_dir, Some(&filename));
+    remove_stored_background(bg_dir, previous.as_deref().filter(|name| *name != filename));
     Ok(storage.get_preferences()?)
 }
 
@@ -759,12 +747,12 @@ fn clear_background_image_blocking(
     bg_dir: &Path,
 ) -> Result<AppPreferences, IpcError> {
     let mut prefs = storage.get_preferences()?;
-    prefs.bg_image_path = None;
+    let previous = prefs.bg_image_path.take();
     if prefs.bg_mode == "image" {
         prefs.bg_mode = "none".to_string();
     }
     storage.update_preferences(&prefs)?;
-    cleanup_backgrounds_dir(bg_dir, None);
+    remove_stored_background(bg_dir, previous.as_deref());
     Ok(storage.get_preferences()?)
 }
 
@@ -1911,7 +1899,7 @@ mod tests {
         let storage = Storage::open_in_memory().expect("db");
         // Files the user keeps in the same folder are not the app's to delete.
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let foreign = ["holiday.jpg", "wallpaper_beach.jpg", "wallpaper_1.txt"];
+        let foreign = ["holiday.jpg", "wallpaper_1.jpg", "wallpaper_20261221.png"];
         for name in foreign {
             std::fs::write(dir.join(name), "mine").expect("foreign file");
         }
