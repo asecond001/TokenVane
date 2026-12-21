@@ -1,7 +1,6 @@
 //! Today overview, live sessions, model speed pulse and tray summary.
 
 use super::*;
-use crate::storage::repository::query_local_device;
 
 impl Storage {
     pub fn query_overview(&self, filter: &AnalyticsFilter, now_ms: i64) -> CoreResult<OverviewReport> {
@@ -377,33 +376,41 @@ impl Storage {
                     && s.latest_output_tps
                         .is_some_and(|v| v.is_finite() && v > 0.0)
             });
-            let has_raw_events: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
-                [],
-                |r| r.get(0),
-            )?;
-            let rollup_live = if has_raw_events {
-                Vec::new()
+            let (latest_output_tps, live_model_speeds) = if has_live_active_tps {
+                compute_live_model_speeds_and_tps(&active_sessions, None)
             } else {
-                query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?
-            };
-            let (latest_output_tps, live_model_speeds) = if !rollup_live.is_empty() {
-                let primary = rollup_live.iter().map(|s| s.output_tps).sum::<f64>()
-                    / rollup_live.len() as f64;
-                (Some(primary), rollup_live)
-            } else {
-                let fallback_latest = if has_live_active_tps {
-                    None
+                let has_raw_events: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_raw_events {
+                    let rollup_live =
+                        query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?;
+                    if !rollup_live.is_empty() {
+                        let primary = rollup_live.iter().map(|s| s.output_tps).sum::<f64>()
+                            / rollup_live.len() as f64;
+                        (Some(primary), rollup_live)
+                    } else {
+                        let fallback_latest = query_latest_tps_with_model(
+                            conn,
+                            eff_start_ms,
+                            eff_end_ms,
+                            provider,
+                            device_id,
+                        )?;
+                        (fallback_latest.map(|(tps, _, _)| tps), Vec::new())
+                    }
                 } else {
-                    query_latest_tps_with_model(
+                    let fallback_latest = query_latest_tps_with_model(
                         conn,
                         eff_start_ms,
                         eff_end_ms,
                         provider,
                         device_id,
-                    )?
-                };
-                compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
+                    )?;
+                    compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
+                }
             };
 
             Ok(OverviewReport {
@@ -863,10 +870,8 @@ fn query_active_work(
     Ok(work)
 }
 
-/// What other synced devices are working on, one entry per device and model with today's usage.
-///
-/// Only hourly totals are synced. A bucket that covers the last minutes and was written in the last
-/// minutes means the device is in use; older buckets are also rewritten when prices change.
+/// What other synced devices worked on in the last minutes, one entry per device and model with
+/// today's usage. Only hourly totals are synced, so the speed is the mean of the current hour.
 fn query_remote_activity(
     conn: &Connection,
     now_ms: i64,
@@ -875,78 +880,72 @@ fn query_remote_activity(
     device_id: Option<&str>,
     limit: usize,
 ) -> CoreResult<Vec<ActiveSessionSummary>> {
-    let local_device_id = query_local_device(conn)?.device_id;
-    let recent_cutoff_ms = now_ms.saturating_sub(RECENT_WINDOW_MS);
-    let recent_bucket_ms = recent_cutoff_ms.div_euclid(HOUR_MS) * HOUR_MS;
-    let from_ms = recent_bucket_ms.min(today_start_ms.div_euclid(HOUR_MS) * HOUR_MS);
-    // The other device's clock may run slightly ahead.
-    let latest_ms = now_ms.saturating_add(ACTIVE_STATE_WINDOW_MS);
-
     let scope = build_scope_clause(2, provider, device_id);
-    let next = 3 + scope.params.len();
-    let (local_at, recent_at, cutoff_at, limit_at) = (next, next + 1, next + 2, next + 3);
+    let today_at = 3 + scope.params.len();
+    let limit_at = today_at + 1;
     let sql = format!(
         r#"
-        SELECT device_id, provider_id, model_id,
-               (SELECT d.device_name FROM devices d
-                WHERE d.device_id = usage_hourly_rollups.device_id),
-               MIN(bucket_start_ms),
-               MAX(CASE WHEN bucket_start_ms >= ?{recent_at} THEN updated_at_ms END) AS last_active,
-               SUM(request_count),
-               SUM(input_tokens),
-               SUM(output_tokens),
-               SUM(cache_read_tokens),
-               SUM(cache_write_tokens),
-               SUM(reasoning_tokens),
-               SUM(estimated_cost_micro_usd),
-               SUM(CASE WHEN bucket_start_ms >= ?{recent_at} THEN tps_sum ELSE 0.0 END)
-                   / NULLIF(SUM(CASE WHEN bucket_start_ms >= ?{recent_at}
-                                THEN tps_sample_count ELSE 0 END), 0)
-        FROM usage_hourly_rollups
-        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
-          AND device_id != ?{local_at}
-          AND LOWER(model_id) NOT LIKE '%auto-review%'
-          AND LOWER(model_id) NOT LIKE '%auto_review%'
-        GROUP BY device_id, provider_id, model_id
-        HAVING last_active BETWEEN ?{cutoff_at} AND ?2 AND SUM(request_count) > 0
-        ORDER BY last_active DESC
-        LIMIT ?{limit_at}
+        WITH recent AS (
+            SELECT * FROM remote_activity
+            WHERE last_active_at_ms >= ?1 AND last_active_at_ms <= ?2{where_and}
+              AND LOWER(model_id) NOT LIKE '%auto-review%'
+              AND LOWER(model_id) NOT LIKE '%auto_review%'
+            ORDER BY last_active_at_ms DESC
+            LIMIT ?{limit_at}
+        )
+        SELECT a.device_id, a.provider_id, a.model_id, a.last_active_at_ms, d.device_name,
+               COALESCE(MIN(u.bucket_start_ms), a.bucket_start_ms),
+               COALESCE(SUM(u.request_count), 0),
+               COALESCE(SUM(u.input_tokens), 0),
+               COALESCE(SUM(u.output_tokens), 0),
+               COALESCE(SUM(u.cache_read_tokens), 0),
+               COALESCE(SUM(u.cache_write_tokens + u.reasoning_tokens), 0),
+               COALESCE(SUM(u.estimated_cost_micro_usd), 0),
+               SUM(CASE WHEN u.bucket_start_ms = a.bucket_start_ms THEN u.tps_sum END)
+                   / NULLIF(SUM(CASE WHEN u.bucket_start_ms = a.bucket_start_ms
+                                THEN u.tps_sample_count END), 0)
+        FROM recent a
+        JOIN devices d ON d.device_id = a.device_id
+        LEFT JOIN usage_hourly_rollups u
+               ON u.device_id = a.device_id AND u.provider_id = a.provider_id
+              AND u.model_id = a.model_id AND u.bucket_start_ms >= ?{today_at}
+        GROUP BY a.device_id, a.provider_id, a.model_id
         "#,
         where_and = scope.sql_and
     );
-    let mut bound = bound_range_params(from_ms, latest_ms, &scope.params);
+    // The other device's clock may run slightly ahead.
+    let latest_ms = now_ms.saturating_add(ACTIVE_STATE_WINDOW_MS);
+    let mut bound =
+        bound_range_params(now_ms.saturating_sub(RECENT_WINDOW_MS), latest_ms, &scope.params);
     bound.extend([
-        Value::Text(local_device_id),
-        Value::Integer(recent_bucket_ms),
-        Value::Integer(recent_cutoff_ms),
+        Value::Integer(today_start_ms.div_euclid(HOUR_MS) * HOUR_MS),
         Value::Integer(limit as i64),
     ]);
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(bound), |r| {
         let (device_id, provider_id, model_id): (String, String, String) =
             (r.get(0)?, r.get(1)?, r.get(2)?);
-        let last_active_at_ms = r.get::<_, i64>(5)?.min(now_ms);
+        let last_active_at_ms = r.get::<_, i64>(3)?.min(now_ms);
         let (input_tokens, output_tokens, cache_read_tokens): (i64, i64, i64) =
             (r.get(7)?, r.get(8)?, r.get(9)?);
-        let other_tokens = r.get::<_, i64>(10)? + r.get::<_, i64>(11)?;
         Ok(ActiveSessionSummary {
             session_key: short_session_key(&provider_id, &format!("{device_id}:{model_id}")),
             session_title: None,
-            device_name: Some(r.get::<_, Option<String>>(3)?.unwrap_or(device_id)),
+            device_name: Some(r.get(4)?),
             provider_id,
             model_id,
             project_label: "workspace".to_string(),
             activity_state: activity_state(last_active_at_ms, now_ms).to_string(),
-            started_at_ms: r.get(4)?,
+            started_at_ms: r.get(5)?,
             last_active_at_ms,
             request_count: r.get(6)?,
-            total_tokens: input_tokens + output_tokens + cache_read_tokens + other_tokens,
+            total_tokens: input_tokens + output_tokens + cache_read_tokens + r.get::<_, i64>(10)?,
             input_tokens,
             output_tokens,
             cache_read_tokens,
-            estimated_cost_micro_usd: r.get(12)?,
+            estimated_cost_micro_usd: r.get(11)?,
             latest_output_tps: r
-                .get::<_, Option<f64>>(13)?
+                .get::<_, Option<f64>>(12)?
                 .filter(|tps| *tps > 0.0 && *tps <= MAX_VALID_OUTPUT_TPS),
         })
     })?;

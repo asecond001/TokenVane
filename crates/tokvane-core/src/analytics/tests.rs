@@ -2027,8 +2027,12 @@ fn remote_bucket(bucket_start_ms: i64, updated_at_ms: i64) -> crate::domain::Syn
     }
 }
 
-fn storage_with_remote_buckets(deltas: Vec<crate::domain::SyncHourlyDelta>, now_ms: i64) -> Storage {
-    let storage = Storage::open_in_memory().expect("db");
+fn receive_remote_buckets(
+    storage: &Storage,
+    hourly_deltas: Vec<crate::domain::SyncHourlyDelta>,
+    replace_all_rollups: bool,
+    now_ms: i64,
+) {
     storage
         .apply_remote_sync_envelope_v1(
             &crate::domain::SyncEnvelopeV1 {
@@ -2037,31 +2041,33 @@ fn storage_with_remote_buckets(deltas: Vec<crate::domain::SyncHourlyDelta>, now_
                 device_display_name: "MacBook Pro".to_string(),
                 generated_at_ms: now_ms,
                 since_watermark_ms: 0,
-                hourly_deltas: deltas,
+                hourly_deltas,
                 subscription_snapshots: Vec::new(),
                 deleted_hourly_buckets: Vec::new(),
-                replace_all_rollups: false,
+                replace_all_rollups,
                 payg_snapshots: Vec::new(),
             },
             now_ms,
         )
         .expect("apply remote");
-    storage
 }
 
 #[test]
 fn work_on_another_device_is_listed_with_its_usage_today() {
     // 10:20 in UTC+8.
-    let now_ms = 1_798_510_800_000_i64 + 20 * 60_000;
+    let now_ms = 1_798_509_600_000_i64 + 20 * 60_000;
     let hour = now_ms.div_euclid(HOUR_MS) * HOUR_MS;
     let mut older_model = remote_bucket(hour - 3 * HOUR_MS, now_ms - 3 * HOUR_MS);
     older_model.model_id = "gpt-6".to_string();
-    let storage = storage_with_remote_buckets(
+    let storage = Storage::open_in_memory().expect("db");
+    receive_remote_buckets(
+        &storage,
         vec![
             remote_bucket(hour, now_ms - 30_000),
             remote_bucket(hour - 2 * HOUR_MS, now_ms - 2 * HOUR_MS),
             older_model,
         ],
+        false,
         now_ms,
     );
     let own = NormalizedUsageEvent {
@@ -2119,16 +2125,63 @@ fn work_on_another_device_is_listed_with_its_usage_today() {
 }
 
 #[test]
-fn past_usage_another_device_recalculates_is_not_activity() {
-    let now_ms = 1_798_510_800_000_i64 + 20 * 60_000;
-    let hour = now_ms.div_euclid(HOUR_MS) * HOUR_MS;
-    let storage = storage_with_remote_buckets(
-        vec![
-            remote_bucket(hour - 5 * HOUR_MS, now_ms - 10_000),
-            remote_bucket(hour - HOUR_MS, now_ms - 40 * 60_000),
-        ],
-        now_ms,
+fn recalculated_costs_of_another_device_are_not_activity() {
+    let hour = 1_798_509_600_000_i64;
+    let stopped_at = hour + 10 * 60_000;
+    let storage = Storage::open_in_memory().expect("db");
+    let past = remote_bucket(hour - 5 * HOUR_MS, hour - 5 * HOUR_MS);
+    receive_remote_buckets(
+        &storage,
+        vec![past.clone(), remote_bucket(hour, stopped_at)],
+        false,
+        stopped_at,
     );
-    let tray = storage.query_tray_summary(now_ms, 480).expect("tray");
-    assert!(tray.active_sessions.is_empty());
+    let active = |now_ms: i64| {
+        storage.query_tray_summary(now_ms, 480).expect("tray").active_sessions
+    };
+    assert_eq!(active(stopped_at + 60_000).len(), 1);
+
+    let now_ms = hour + 40 * 60_000;
+    for replace_all in [false, true] {
+        let mut repriced = vec![past.clone(), remote_bucket(hour, 0)];
+        for bucket in &mut repriced {
+            bucket.estimated_cost_micro_usd = 9_000;
+            bucket.updated_at_ms = now_ms;
+        }
+        receive_remote_buckets(&storage, repriced, replace_all, now_ms);
+        assert!(active(now_ms).is_empty());
+    }
+
+    let mut resumed = remote_bucket(hour, now_ms);
+    resumed.request_count += 1;
+    receive_remote_buckets(&storage, vec![resumed], false, now_ms);
+    assert_eq!(active(now_ms).len(), 1);
+}
+
+#[test]
+fn remote_usage_and_speed_do_not_carry_over_midnight() {
+    // Midnight in UTC+8.
+    let midnight = 1_798_560_000_000_i64;
+    let storage = Storage::open_in_memory().expect("db");
+    receive_remote_buckets(
+        &storage,
+        vec![remote_bucket(midnight - HOUR_MS, midnight - 2 * 60_000)],
+        false,
+        midnight - 60_000,
+    );
+    let work = |now_ms: i64| {
+        let mut work = storage.query_tray_summary(now_ms, 480).expect("tray").active_sessions;
+        assert_eq!(work.len(), 1);
+        work.remove(0)
+    };
+    let before = work(midnight + 60_000);
+    assert_eq!((before.total_tokens, before.activity_state.as_str()), (0, "recent"));
+
+    let now_ms = midnight + 5 * 60_000;
+    let mut first = remote_bucket(midnight, now_ms);
+    first.tps_sum = 20.0;
+    receive_remote_buckets(&storage, vec![first], false, now_ms);
+    let today = work(now_ms);
+    assert_eq!((today.total_tokens, today.request_count), (1_500, 2));
+    assert_eq!(today.latest_output_tps, Some(10.0));
 }

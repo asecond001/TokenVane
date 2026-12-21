@@ -3268,7 +3268,7 @@ fn v23_migration_drops_titles_that_are_notes_of_a_host_app() {
             for (key, title, source) in [
                 ("claude_code:note", "[客户端说明] 系统追加的环境说明，不是用户消息…", "derived"),
                 ("codex:orca", "[From Orca Lead] 检查悬浮窗", "derived"),
-                ("codex:own", "修复同步", "explicit"),
+                ("codex:own", "[输入说明] 把 CSV 转成 JSON", "user_prompt"),
                 ("codex:bg", "后台会话", "background"),
             ] {
                 conn.execute(
@@ -3292,6 +3292,6 @@ fn v23_migration_drops_titles_that_are_notes_of_a_host_app() {
                 .collect::<rusqlite::Result<_>>()?)
         })
         .expect("titles");
-    let expected = [("codex:bg", "后台会话"), ("codex:orca", "检查悬浮窗"), ("codex:own", "修复同步")];
+    let expected = [("codex:bg", "后台会话"), ("codex:orca", "检查悬浮窗"), ("codex:own", "[输入说明] 把 CSV 转成 JSON")];
     assert_eq!(titles, expected.map(|(k, t)| (k.to_string(), t.to_string())));
 }

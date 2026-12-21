@@ -11,8 +11,8 @@ use tokvane_core::domain::{
 
 use crate::error::CollectorResult;
 use crate::providers::{
-    cindy, cli_homes, collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content,
-    get_i64, now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
+    cindy, collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content, get_i64,
+    now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
     ProviderLogParser,
 };
 
@@ -34,8 +34,7 @@ impl ProviderLogParser for ClaudeCodeParser {
         let Some(home) = user_home_dir() else {
             return Vec::new();
         };
-        cli_homes(home.join(".claude"), std::env::var_os("CLAUDE_CONFIG_DIR"))
-            .into_iter()
+        std::iter::once(home.join(".claude"))
             .chain(cindy::account_homes(&home, "claude"))
             .map(|config_dir| config_dir.join("projects"))
             .collect()

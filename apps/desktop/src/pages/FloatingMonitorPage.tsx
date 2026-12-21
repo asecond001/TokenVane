@@ -443,7 +443,7 @@ export function FloatingMonitorPage() {
               groups={quotas}
               emptyText={summary ? '等待官方配额同步' : isError ? '摘要加载失败' : '正在加载配额…'}
               floating
-              narrow={viewport.width < 290}
+              width={viewport.width}
             />
           </div>
         );

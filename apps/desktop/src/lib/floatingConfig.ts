@@ -210,7 +210,7 @@ export function floatingPanelColumns(width: number): number {
 
 /** Metric cells per row in the top stat strip. */
 export function floatingStatsPerRow(width: number, statCount: number): number {
-  const perRow = width >= 380 ? 4 : width >= 300 ? 3 : 2;
+  const perRow = width >= 380 ? 4 : width >= 300 ? 3 : width >= 190 ? 2 : 1;
   return Math.max(1, Math.min(Math.max(1, statCount), perRow));
 }
 
@@ -234,7 +234,9 @@ export const FLOATING_LAYOUT = {
   quotaGroup: 23,
   quotaWindow: 19,
   /** Room for a provider with two windows; the list scrolls beyond that. */
-  quotaMin: 87,
+  quotaRoom: 87,
+  /** A short window still shows one quota. */
+  quotaMin: 56,
 } as const;
 
 export interface FloatingPanelRow {
@@ -278,7 +280,6 @@ function panelRows(panelIds: ReadonlyArray<FloatingModuleId>, columns: number): 
 
 function minRowHeight(row: ReadonlyArray<FloatingModuleId>): number {
   const L = FLOATING_LAYOUT;
-  if (row.includes('quotas')) return L.quotaMin;
   return L.panelChrome + (row.includes('sessions') ? L.sessionRow : L.listRow);
 }
 
@@ -304,7 +305,7 @@ export function computeFloatingLayout(
   const panelIds = modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
   const tight = width < 255 || height < 185;
   const available = height - L.header - (tight ? L.paddingTight : L.padding);
-  const quotaReserve = panelIds.includes('quotas') ? L.quotaMin : 0;
+  const quotaReserve = panelIds.includes('quotas') ? L.quotaRoom : 0;
 
   const statsPerRow = floatingStatsPerRow(width, statIds.length);
   const statRowsNeeded = Math.ceil(statIds.length / statsPerRow);
@@ -319,15 +320,17 @@ export function computeFloatingLayout(
 
   let spare = Math.max(0, available - statsHeight);
   const candidates = panelRows(panelIds, floatingPanelColumns(width));
-  const quotasFit = quotaReserve > 0 && spare >= quotaReserve;
-  if (quotasFit) spare -= quotaReserve;
+  const quotaHeight = spare >= L.quotaMin ? Math.min(quotaReserve, spare) : 0;
+  spare -= quotaHeight;
   let full = false;
   const rows: FloatingPanelRow[] = [];
   for (const panels of candidates) {
-    const rowHeight = minRowHeight(panels);
     if (panels.includes('quotas')) {
-      if (quotasFit) rows.push({ panels, height: rowHeight });
-    } else if (!full && spare >= rowHeight) {
+      if (quotaHeight > 0) rows.push({ panels, height: quotaHeight });
+      continue;
+    }
+    const rowHeight = minRowHeight(panels);
+    if (!full && spare >= rowHeight) {
       rows.push({ panels, height: rowHeight });
       spare -= rowHeight;
     } else {

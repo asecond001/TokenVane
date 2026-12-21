@@ -764,6 +764,7 @@ impl Storage {
                 "DELETE FROM usage_hourly_rollups WHERE device_id != ?1",
                 params![local_dev.device_id],
             )?;
+            tx.execute("DELETE FROM remote_activity", [])?;
             tx.execute("DELETE FROM remote_subscription_snapshots", [])?;
             tx.execute("DELETE FROM inferred_account_links", [])?;
             tx.execute("DELETE FROM remote_payg_snapshots", [])?;

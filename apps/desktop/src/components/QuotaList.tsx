@@ -8,8 +8,6 @@ import {
 } from '../lib/format';
 import { quotaLabel, quotaResetText, type QuotaGroup } from '../lib/quota';
 
-const quotaColumns = 'grid grid-cols-[minmax(0,1fr)_48px_57px] gap-2 items-center';
-
 /**
  * Remaining quota of every plan; scrolls when the plans do not all fit. Fills the height its flex
  * container leaves over. Shared by the tray popup and the floating window.
@@ -18,15 +16,18 @@ export function QuotaList({
   groups,
   emptyText,
   floating = false,
-  narrow = false,
+  width = Infinity,
 }: {
   groups: QuotaGroup[];
   emptyText: string;
   /** Inside the translucent floating window: tighter, and without headers that need a solid background. */
   floating?: boolean;
-  /** Leaves out the bars when only the numbers fit. */
-  narrow?: boolean;
+  /** Window width; a narrow one leaves out the bars, a very narrow one also the reset times. */
+  width?: number;
 }) {
+  const showBars = width >= 290;
+  const showResets = width >= 210;
+  const quotaColumns = `grid ${showResets ? 'grid-cols-[minmax(0,1fr)_48px_57px]' : 'grid-cols-[minmax(0,1fr)_40px]'} gap-2 items-center`;
   const count = groups.reduce((total, group) => total + group.windows.length, 0);
   const compact = floating || groups.length >= 3 || count >= 6;
   const viewport = useRef<HTMLElement>(null);
@@ -48,12 +49,12 @@ export function QuotaList({
       <div className={`${quotaColumns} shrink-0 ${floating ? 'pt-1.5' : 'pt-2.5 pb-1'} text-[10.5px] text-[var(--text-secondary)]`}>
         <h2 className="flex items-center gap-1.5 whitespace-nowrap">
           <span className="text-[12px] font-semibold text-[var(--text-primary)]">订阅配额</span>
-          {count > 0 && <span>{count} 项{scrollable && !narrow && ' · 可滚动'}</span>}
+          {count > 0 && showResets && <span>{count} 项{scrollable && showBars && ' · 可滚动'}</span>}
         </h2>
         {count > 0 && (
           <>
             <span className="text-right">剩余</span>
-            <span className="text-right">距重置</span>
+            {showResets && <span className="text-right">距重置</span>}
           </>
         )}
       </div>
@@ -82,7 +83,7 @@ export function QuotaList({
                 const color = quotaSeverityColor(win.used_percent, win.alert_level);
                 return (
                   <div key={win.window_id} className={`${quotaColumns} text-[11px] ${compact ? 'min-h-[19px]' : 'min-h-[21px]'}`}>
-                    <div className={narrow ? 'min-w-0' : 'grid grid-cols-[105px_1fr] gap-2 items-center'}>
+                    <div className={showBars ? 'grid grid-cols-[105px_1fr] gap-2 items-center' : 'min-w-0'}>
                       <span className="text-[var(--text-secondary)] [overflow-wrap:anywhere]" title={win.label}>
                         {quotaLabel(win.label)}
                       </span>
@@ -93,13 +94,15 @@ export function QuotaList({
                         aria-valuemin={0}
                         aria-valuemax={100}
                       >
-                        {!narrow && <InlineProgressBar percent={remaining} accentColor={color} heightPx={5} />}
+                        {showBars && <InlineProgressBar percent={remaining} accentColor={color} heightPx={5} />}
                       </div>
                     </div>
                     <span className="text-right font-semibold" style={{ color: remaining <= 20 ? color : undefined }}>
                       {remaining}%
                     </span>
-                    <span className="text-right text-[var(--text-secondary)]">{quotaResetText(win)}</span>
+                    {showResets && (
+                      <span className="text-right text-[var(--text-secondary)]">{quotaResetText(win)}</span>
+                    )}
                   </div>
                 );
               })}

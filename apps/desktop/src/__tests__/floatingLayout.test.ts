@@ -29,6 +29,11 @@ describe('computeFloatingLayout', () => {
     expect(wide.stats).toEqual(['tokens', 'cost', 'speed', 'requests']);
     expect(panelIds(wide)).toEqual([['quotas'], ['sessions']]);
 
+    // One quota is worth more than a session when there is room for one of them.
+    for (const height of [172, 185, 202, 203]) {
+      expect(panelIds(computeFloatingLayout(modules, 304, height))).toEqual([['quotas']]);
+    }
+
     // Also when the user put them last.
     const last = computeFloatingLayout(['tokens', 'sessions', 'pulse', 'quotas'], 304, 260);
     expect(panelIds(last)).toEqual([['quotas']]);

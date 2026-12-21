@@ -1461,10 +1461,24 @@ fn migrate_v21_to_v22(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
-/// Cleans titles saved before the notes a host app adds to a message were recognised. A title that
-/// is nothing but such a note is dropped; the next scan of a session still in use restores it.
+/// Adds the last activity of other devices, and cleans titles saved before the notes a host app adds
+/// to a message were recognised. A title that is nothing but such a note is dropped; the next scan
+/// of a session still in use restores it.
 fn migrate_v22_to_v23(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     let tx = conn.transaction()?;
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS remote_activity (
+            device_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            bucket_start_ms INTEGER NOT NULL,
+            usage_total INTEGER NOT NULL,
+            last_active_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (device_id, provider_id, model_id)
+        );
+        "#,
+    )?;
     let titles: Vec<(String, String)> = tx
         .prepare("SELECT session_key, title FROM session_titles WHERE source IN ('derived', 'user_prompt')")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?

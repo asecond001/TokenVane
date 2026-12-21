@@ -431,6 +431,12 @@ pub struct AppPreferences {
     pub updated_at_ms: i64,
 }
 
+/// Name of this device until the user chooses one.
+pub(crate) fn default_device_name() -> String {
+    let platform = if cfg!(target_os = "windows") { "win" } else { std::env::consts::OS };
+    format!("{platform}-workstation")
+}
+
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
@@ -441,7 +447,7 @@ impl Default for AppPreferences {
             launch_at_startup: false,
             otlp_enabled: false,
             otlp_port: 4318,
-            device_display_name: "win-workstation".to_string(),
+            device_display_name: default_device_name(),
             bg_mode: default_bg_mode(),
             bg_image_path: None,
             bg_preset_id: default_bg_preset_id(),
@@ -982,16 +988,21 @@ const BOILERPLATE_BLOCK_TAGS: &[&str] = &[
     "ghost-roster",
 ];
 
-/// Lines Cindy adds to the user's message, lower-cased.
+/// How the lines Cindy adds to the user's message begin, lower-cased. Each covers enough of the
+/// fixed wording that a message a user writes does not match.
 const HOST_NOTE_LINE_PREFIXES: &[&str] = &[
-    "[客户端说明]",
-    "[消息来源]",
-    "[输入说明]",
-    "[渠道说明]",
+    "[客户端说明] 系统追加的",
+    "[客户端说明] 以下为系统",
+    "[客户端说明] 以下是 cindy",
+    "[消息来源] 本条",
+    "[输入说明] 系统追加的",
+    "[渠道说明] 系统追加",
+    "[渠道说明] 以下为系统",
+    "[渠道说明] 本轮是用户通过",
     "[ui language] system note",
     "[ui_action_trigger]",
     "the project is pinned to git commit ",
-    "auto-bridged:",
+    "[auto-bridged: ",
 ];
 
 /// The user's own text starts after the last of these closing lines of a Cindy handoff note.
@@ -1344,6 +1355,8 @@ mod domain_tps_and_title_tests {
         );
         assert_eq!(title(note.to_string()), None);
         assert_eq!(title(pinned.to_string()), None);
+        let own = "[输入说明] 请把 CSV 文件转换成 JSON";
+        assert_eq!(title(own.to_string()), Some(own.to_string()));
         assert_eq!(
             title("<USER_REQUEST>\n# Maker Memory\n\nYou have a persistent, file-based memory system.\n</USER_REQUEST>".to_string()),
             None

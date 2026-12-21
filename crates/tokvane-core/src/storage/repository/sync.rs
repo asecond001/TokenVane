@@ -921,7 +921,40 @@ pub(crate) fn merge_remote_envelope_tx(
                 });
         }
 
+        // A bucket is also rewritten when only its cost changes, so activity is dated by the update
+        // that last changed the usage itself. It cannot be later than the hour the bucket covers.
+        let mut activity_stmt = tx.prepare_cached(
+            r#"
+            INSERT INTO remote_activity (
+                device_id, provider_id, model_id, bucket_start_ms, usage_total, last_active_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(device_id, provider_id, model_id) DO UPDATE SET
+                bucket_start_ms = excluded.bucket_start_ms,
+                usage_total = excluded.usage_total,
+                last_active_at_ms = excluded.last_active_at_ms
+            WHERE excluded.bucket_start_ms > remote_activity.bucket_start_ms
+               OR (excluded.bucket_start_ms = remote_activity.bucket_start_ms
+                   AND excluded.usage_total != remote_activity.usage_total
+                   AND excluded.last_active_at_ms >= remote_activity.last_active_at_ms)
+            "#,
+        )?;
+
         for delta in canonical_deltas.values() {
+            if delta.request_count > 0 {
+                activity_stmt.execute(params![
+                    remote_device_id,
+                    delta.provider_id,
+                    delta.model_id,
+                    delta.bucket_start_ms,
+                    delta.request_count
+                        + delta.input_tokens
+                        + delta.output_tokens
+                        + delta.cache_read_tokens
+                        + delta.cache_write_tokens
+                        + delta.reasoning_tokens,
+                    delta.updated_at_ms.min(delta.bucket_start_ms + HOUR_MS),
+                ])?;
+            }
             let changed = hourly_stmt.execute(params![
                 remote_device_id,
                 delta.provider_id,
@@ -963,6 +996,15 @@ pub(crate) fn merge_remote_envelope_tx(
               AND updated_at_ms <= ?5
             "#,
         )?;
+        let mut del_activity_stmt = tx.prepare_cached(
+            r#"
+            DELETE FROM remote_activity
+            WHERE device_id = ?1
+              AND provider_id = ?2
+              AND model_id = ?3
+              AND bucket_start_ms = ?4
+            "#,
+        )?;
         for del in &envelope.deleted_hourly_buckets {
             let removed = del_stmt.execute(params![
                 remote_device_id,
@@ -972,6 +1014,12 @@ pub(crate) fn merge_remote_envelope_tx(
                 del.deleted_at_ms,
             ])?;
             if removed > 0 {
+                del_activity_stmt.execute(params![
+                    remote_device_id,
+                    del.provider_id,
+                    del.model_id,
+                    del.bucket_start_ms,
+                ])?;
                 hourly_deleted += removed;
                 affected_days.insert((
                     remote_device_id.to_string(),

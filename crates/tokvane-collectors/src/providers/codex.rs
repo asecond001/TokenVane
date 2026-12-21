@@ -12,7 +12,7 @@ use tokvane_core::domain::{
 
 use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
-    cindy, cli_homes, compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
+    cindy, compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
     provider_probe_dir, strip_ansi_codes, user_home_dir, CodexRawTotals, FileParseContext,
     ParsedLineResult, ProviderLogParser,
 };
@@ -464,15 +464,10 @@ pub async fn check_codex_cli_auth_status() -> CollectorResult<Option<bool>> {
 /// Archiving a thread moves its rollout from `sessions/` to `archived_sessions/`. Both are read;
 /// event ids derive from the session rather than the path, so a moved file is not counted twice.
 fn codex_roots(homes: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for home in homes {
-        for root in [home.join("sessions"), home.join("archived_sessions")] {
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-    }
-    roots
+    homes
+        .into_iter()
+        .flat_map(|home| [home.join("sessions"), home.join("archived_sessions")])
+        .collect()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -491,9 +486,7 @@ impl ProviderLogParser for CodexParser {
 
     fn default_roots(&self) -> Vec<PathBuf> {
         let home = user_home_dir();
-        let own = home
-            .iter()
-            .flat_map(|h| cli_homes(h.join(".codex"), std::env::var_os("CODEX_HOME")));
+        let own = home.iter().map(|h| h.join(".codex"));
         let cindy_accounts = home.iter().flat_map(|h| cindy::account_homes(h, "codex"));
         let cindy_homes = cindy::data_dirs(home.as_deref());
         codex_roots(
@@ -1151,7 +1144,6 @@ mod tests {
             assert!(roots.contains(&codex_home.join("sessions")));
             assert!(roots.contains(&codex_home.join("archived_sessions")));
         }
-        assert_eq!(codex_roots([own.clone(), own]).len(), 2);
     }
 
     #[test]
