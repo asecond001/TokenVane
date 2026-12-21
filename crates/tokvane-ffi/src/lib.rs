@@ -158,7 +158,7 @@ impl MobileCoreEngine {
         now_ms: i64,
     ) -> Result<String, FfiError> {
         let filter: AnalyticsFilter = parse_json(&filter_json)?;
-        let report = self.storage.query_overview(&filter, now_ms)?;
+        let report = self.storage.query_mobile_overview(&filter, now_ms)?;
         to_json(&report)
     }
 

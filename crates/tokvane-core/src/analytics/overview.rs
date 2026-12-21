@@ -376,42 +376,13 @@ impl Storage {
                     && s.latest_output_tps
                         .is_some_and(|v| v.is_finite() && v > 0.0)
             });
-            let (latest_output_tps, live_model_speeds) = if has_live_active_tps {
-                compute_live_model_speeds_and_tps(&active_sessions, None)
+            let fallback_latest = if has_live_active_tps {
+                None
             } else {
-                let has_raw_events: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if !has_raw_events {
-                    let rollup_live =
-                        query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?;
-                    if !rollup_live.is_empty() {
-                        let primary = rollup_live.iter().map(|s| s.output_tps).sum::<f64>()
-                            / rollup_live.len() as f64;
-                        (Some(primary), rollup_live)
-                    } else {
-                        let fallback_latest = query_latest_tps_with_model(
-                            conn,
-                            eff_start_ms,
-                            eff_end_ms,
-                            provider,
-                            device_id,
-                        )?;
-                        (fallback_latest.map(|(tps, _, _)| tps), Vec::new())
-                    }
-                } else {
-                    let fallback_latest = query_latest_tps_with_model(
-                        conn,
-                        eff_start_ms,
-                        eff_end_ms,
-                        provider,
-                        device_id,
-                    )?;
-                    compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
-                }
+                query_latest_tps_with_model(conn, eff_start_ms, eff_end_ms, provider, device_id)?
             };
+            let (latest_output_tps, live_model_speeds) =
+                compute_live_model_speeds_and_tps(&active_sessions, fallback_latest);
 
             Ok(OverviewReport {
                 total_tokens: current.total_tokens(),
@@ -446,6 +417,30 @@ impl Storage {
                 active_sessions,
             })
         })
+    }
+
+    /// The overview of a device that only displays what others synced. Its live speed follows the
+    /// same rule as the mobile widget.
+    pub fn query_mobile_overview(
+        &self,
+        filter: &AnalyticsFilter,
+        now_ms: i64,
+    ) -> CoreResult<OverviewReport> {
+        let mut report = self.query_overview(filter, now_ms)?;
+        let live = self.with_read_conn(|conn| {
+            query_recent_rollup_live_speeds(
+                conn,
+                now_ms,
+                normalized_optional_filter(&filter.provider_id),
+                normalized_optional_filter(&filter.device_id),
+            )
+        })?;
+        if !live.is_empty() {
+            report.latest_output_tps =
+                Some(live.iter().map(|s| s.output_tps).sum::<f64>() / live.len() as f64);
+        }
+        report.live_model_speeds = live;
+        Ok(report)
     }
 
     pub fn query_tray_summary(&self, now_ms: i64, tz_offset_minutes: i32) -> CoreResult<TraySummary> {
@@ -882,12 +877,18 @@ fn query_remote_activity(
 ) -> CoreResult<Vec<ActiveSessionSummary>> {
     let scope = build_scope_clause(2, provider, device_id);
     let today_at = 3 + scope.params.len();
-    let limit_at = today_at + 1;
+    let (now_at, limit_at) = (today_at + 1, today_at + 2);
     let sql = format!(
         r#"
         WITH recent AS (
-            SELECT * FROM remote_activity
+            SELECT * FROM remote_activity a
             WHERE last_active_at_ms >= ?1 AND last_active_at_ms <= ?2{where_and}
+              AND EXISTS (
+                  SELECT 1 FROM usage_hourly_rollups u
+                  WHERE u.device_id = a.device_id AND u.provider_id = a.provider_id
+                    AND u.model_id = a.model_id AND u.bucket_start_ms = a.bucket_start_ms
+                    AND u.request_count > 0
+              )
               AND LOWER(model_id) NOT LIKE '%auto-review%'
               AND LOWER(model_id) NOT LIKE '%auto_review%'
             ORDER BY last_active_at_ms DESC
@@ -908,7 +909,8 @@ fn query_remote_activity(
         JOIN devices d ON d.device_id = a.device_id
         LEFT JOIN usage_hourly_rollups u
                ON u.device_id = a.device_id AND u.provider_id = a.provider_id
-              AND u.model_id = a.model_id AND u.bucket_start_ms >= ?{today_at}
+              AND u.model_id = a.model_id
+              AND u.bucket_start_ms BETWEEN ?{today_at} AND ?{now_at}
         GROUP BY a.device_id, a.provider_id, a.model_id
         "#,
         where_and = scope.sql_and
@@ -919,6 +921,7 @@ fn query_remote_activity(
         bound_range_params(now_ms.saturating_sub(RECENT_WINDOW_MS), latest_ms, &scope.params);
     bound.extend([
         Value::Integer(today_start_ms.div_euclid(HOUR_MS) * HOUR_MS),
+        Value::Integer(now_ms),
         Value::Integer(limit as i64),
     ]);
     let mut stmt = conn.prepare_cached(&sql)?;

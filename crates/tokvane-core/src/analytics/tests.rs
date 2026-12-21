@@ -1561,7 +1561,7 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
 
     // 2. Live speed active within 3m of rollup update, then decays cleanly to empty after 3m.
     let ov_active = storage
-        .query_overview(
+        .query_mobile_overview(
             &AnalyticsFilter {
                 start_ms: bucket,
                 end_ms: bucket + 120_000,
@@ -1582,7 +1582,7 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
     assert_eq!(claude_prov.active_window_label.as_deref(), Some("5h 滚动窗口"));
 
     let ov_idle = storage
-        .query_overview(
+        .query_mobile_overview(
             &AnalyticsFilter {
                 start_ms: bucket,
                 end_ms: bucket + 600_000,
@@ -2152,10 +2152,52 @@ fn recalculated_costs_of_another_device_are_not_activity() {
         assert!(active(now_ms).is_empty());
     }
 
-    let mut resumed = remote_bucket(hour, now_ms);
-    resumed.request_count += 1;
-    receive_remote_buckets(&storage, vec![resumed], false, now_ms);
+    // A request moves to another model, then an older snapshot arrives late.
+    let mut fewer = remote_bucket(hour, now_ms);
+    fewer.request_count -= 1;
+    receive_remote_buckets(&storage, vec![fewer], false, now_ms);
+    assert!(active(now_ms).is_empty());
+    receive_remote_buckets(&storage, vec![remote_bucket(hour, now_ms - 60_000)], false, now_ms);
+    assert!(active(now_ms).is_empty());
+
+    receive_remote_buckets(&storage, vec![remote_bucket(hour, now_ms)], false, now_ms);
     assert_eq!(active(now_ms).len(), 1);
+
+    // The device no longer has this usage at all.
+    receive_remote_buckets(&storage, vec![past], true, now_ms);
+    assert!(active(now_ms).is_empty());
+}
+
+#[test]
+fn work_synced_before_the_update_is_listed_after_it() {
+    let hour = 1_798_509_600_000_i64;
+    let now_ms = hour + 20 * 60_000;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("v22.sqlite");
+    let storage = Storage::open_file(&path).expect("db");
+    receive_remote_buckets(
+        &storage,
+        vec![remote_bucket(hour - HOUR_MS, hour), remote_bucket(hour, now_ms)],
+        false,
+        now_ms,
+    );
+    storage
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "DROP TABLE remote_activity; DELETE FROM schema_migrations WHERE version >= 23;",
+            )?;
+            Ok(())
+        })
+        .expect("rewind to v22");
+    drop(storage);
+
+    let work = Storage::open_file(&path)
+        .expect("migrate")
+        .query_tray_summary(now_ms, 480)
+        .expect("tray")
+        .active_sessions;
+    assert_eq!(work.len(), 1);
+    assert_eq!((work[0].last_active_at_ms, work[0].latest_output_tps), (now_ms, Some(50.0)));
 }
 
 #[test]

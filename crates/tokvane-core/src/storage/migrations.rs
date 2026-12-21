@@ -1474,9 +1474,24 @@ fn migrate_v22_to_v23(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
             model_id TEXT NOT NULL,
             bucket_start_ms INTEGER NOT NULL,
             usage_total INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
             last_active_at_ms INTEGER NOT NULL,
             PRIMARY KEY (device_id, provider_id, model_id)
         );
+
+        -- With MAX(), SQLite takes the other columns from the row of the newest bucket.
+        INSERT OR IGNORE INTO remote_activity (
+            device_id, provider_id, model_id, bucket_start_ms,
+            usage_total, updated_at_ms, last_active_at_ms
+        )
+        SELECT device_id, provider_id, model_id, MAX(bucket_start_ms),
+               request_count + input_tokens + output_tokens
+                   + cache_read_tokens + cache_write_tokens + reasoning_tokens,
+               updated_at_ms, MIN(updated_at_ms, bucket_start_ms + 3600000)
+        FROM usage_hourly_rollups
+        WHERE request_count > 0
+          AND device_id IN (SELECT device_id FROM devices WHERE platform = 'remote')
+        GROUP BY device_id, provider_id, model_id;
         "#,
     )?;
     let titles: Vec<(String, String)> = tx

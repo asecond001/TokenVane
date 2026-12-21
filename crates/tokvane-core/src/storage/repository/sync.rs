@@ -921,21 +921,28 @@ pub(crate) fn merge_remote_envelope_tx(
                 });
         }
 
-        // A bucket is also rewritten when only its cost changes, so activity is dated by the update
-        // that last changed the usage itself. It cannot be later than the hour the bucket covers.
+        // Buckets are also rewritten when only their cost changes or requests move to another model,
+        // so activity is dated by the update that last added usage. It cannot be later than the hour
+        // the bucket covers.
         let mut activity_stmt = tx.prepare_cached(
             r#"
             INSERT INTO remote_activity (
-                device_id, provider_id, model_id, bucket_start_ms, usage_total, last_active_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                device_id, provider_id, model_id, bucket_start_ms,
+                usage_total, updated_at_ms, last_active_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, MIN(?6, ?4 + 3600000))
             ON CONFLICT(device_id, provider_id, model_id) DO UPDATE SET
                 bucket_start_ms = excluded.bucket_start_ms,
                 usage_total = excluded.usage_total,
-                last_active_at_ms = excluded.last_active_at_ms
+                updated_at_ms = excluded.updated_at_ms,
+                last_active_at_ms = CASE
+                    WHEN excluded.bucket_start_ms > remote_activity.bucket_start_ms
+                      OR excluded.usage_total > remote_activity.usage_total
+                    THEN excluded.last_active_at_ms
+                    ELSE remote_activity.last_active_at_ms
+                END
             WHERE excluded.bucket_start_ms > remote_activity.bucket_start_ms
                OR (excluded.bucket_start_ms = remote_activity.bucket_start_ms
-                   AND excluded.usage_total != remote_activity.usage_total
-                   AND excluded.last_active_at_ms >= remote_activity.last_active_at_ms)
+                   AND excluded.updated_at_ms >= remote_activity.updated_at_ms)
             "#,
         )?;
 
@@ -952,7 +959,7 @@ pub(crate) fn merge_remote_envelope_tx(
                         + delta.cache_read_tokens
                         + delta.cache_write_tokens
                         + delta.reasoning_tokens,
-                    delta.updated_at_ms.min(delta.bucket_start_ms + HOUR_MS),
+                    delta.updated_at_ms,
                 ])?;
             }
             let changed = hourly_stmt.execute(params![
