@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-table';
 import type { EChartsOption } from 'echarts';
 import { AnimatedNumber } from '../components/AnimatedNumber';
+import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { EChartBox } from '../components/EChartBox';
 import { TimeRangeControl } from '../components/TimeRangeControl';
 import { useChartTheme } from '../lib/chartTheme';
@@ -498,12 +499,9 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
   return (
     <div className="space-y-4">
       {!embedded && (
-        <section className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-[16px] font-semibold tracking-tight">速度监测</h1>
-          </div>
+        <PageHeader title="速度监测">
           <TimeRangeControl />
-        </section>
+        </PageHeader>
       )}
 
       {isLoading && !data ? (
@@ -516,77 +514,39 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
         </div>
       ) : (
         <>
-          {/* Module 0: 4 Equal-Width White Summary Cards */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="surface-card px-5 py-4">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                全局加权均值
-              </div>
-              <div className="mt-1 text-[22px] font-semibold tracking-tight tabular-nums">
-                <AnimatedNumber value={summaryStats.weightedMeanTps} formatter={formatTps} />
-              </div>
-              <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                按有效样本数加权
-              </div>
-            </div>
-
-            <div className="surface-card px-5 py-4">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                最快模型 P95
-              </div>
-              <div
-                className="mt-1 text-[22px] font-semibold tracking-tight tabular-nums"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {summaryStats.fastestModel
-                  ? formatTps(summaryStats.fastestModel.p95_tps)
-                  : '—'}
-              </div>
-              <div
-                className="mt-0.5 text-[11px] truncate"
-                style={{ color: 'var(--text-muted)' }}
-                title={summaryStats.fastestModel?.model_id}
-              >
-                {summaryStats.fastestModel ? summaryStats.fastestModel.model_id : '等待模型样本'}
-              </div>
-            </div>
-
-            <div className="surface-card px-5 py-4">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                全局平均首字延迟
-              </div>
-              <div className="mt-1 text-[22px] font-semibold tracking-tight tabular-nums">
-                {formatDurationMs(summaryStats.weightedTtftMs)}
-              </div>
-              <div
-                className="mt-0.5 text-[11px] tabular-nums"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                平均总耗时 {formatDurationMs(summaryStats.weightedDurationMs)}
-              </div>
-            </div>
-
-            <div className="surface-card px-5 py-4">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                有效测速样本
-              </div>
-              <div className="mt-1 text-[22px] font-semibold tracking-tight tabular-nums">
-                {formatExactInt(summaryStats.totalSamples)}
-              </div>
-              <div
-                className="mt-0.5 text-[11px] tabular-nums"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {models.length} 组模型 · {providers.length} 个源
-              </div>
-            </div>
-          </section>
+          <StatStrip>
+            <Stat
+              label="全局加权均值"
+              value={<AnimatedNumber value={summaryStats.weightedMeanTps} formatter={formatTps} />}
+              hint="按有效样本数加权"
+            />
+            <Stat
+              label="最快模型 P95"
+              value={summaryStats.fastestModel ? formatTps(summaryStats.fastestModel.p95_tps) : '—'}
+              hint={summaryStats.fastestModel ? summaryStats.fastestModel.model_id : '等待模型样本'}
+              hintTitle={summaryStats.fastestModel?.model_id}
+            />
+            <Stat
+              label="全局平均首字延迟"
+              value={formatDurationMs(summaryStats.weightedTtftMs)}
+              hint={<>平均总耗时 {formatDurationMs(summaryStats.weightedDurationMs)}</>}
+            />
+            <Stat
+              label="有效测速样本"
+              value={formatExactInt(summaryStats.totalSamples)}
+              hint={
+                <>
+                  {models.length} 组模型 · {providers.length} 个源
+                </>
+              }
+            />
+          </StatStrip>
 
           {/* Module 1: Provider Speed & Latency Overview Strip */}
           <section className="surface-card p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
-                <h2 className="text-[13.5px] font-semibold">模型提供商维度速度与延迟总览</h2>
+                <h2 className="section-title">模型提供商维度速度与延迟总览</h2>
                 {data?.from_hourly_rollups && (
                   <span
                     className="px-1.5 py-0.5 text-[10.5px] rounded-md"
@@ -659,7 +619,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           <section className="surface-card p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div>
-                <h2 className="text-[13.5px] font-semibold">模型 × 模型提供商速率对比</h2>
+                <h2 className="section-title">模型 × 模型提供商速率对比</h2>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
@@ -754,7 +714,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           {/* Module 3: Model × Provider High-Density Sortable Table */}
           <section className="surface-card p-5">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="text-[13.5px] font-semibold">模型 × 模型提供商速度与耗时明细表</h2>
+              <h2 className="section-title">模型 × 模型提供商速度与耗时明细表</h2>
               <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 共 {models.length} 组
               </span>

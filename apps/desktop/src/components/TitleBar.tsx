@@ -15,7 +15,7 @@ import {
 import { ipc, isTauriRuntime } from '../lib/ipc';
 import { isMacOS } from '../lib/platform';
 import { downloadAndInstallUpdate, useUpdaterStore } from '../lib/updater';
-import { useWorkspaceStore, type NavPage } from '../stores/workspaceStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { CurrencyCode, ThemeMode } from '../types/ipc';
 import appIconUrl from '../assets/app-icon.png';
 
@@ -23,22 +23,11 @@ export interface TitleBarProps {
   collectorWatching: boolean;
   isScanning: boolean;
   livePulseSeq?: number;
-  hasBackdrop?: boolean;
   floatingEnabled?: boolean;
   onScanNow: () => void;
   onPersistCurrency?: (currency: CurrencyCode) => void;
   onPersistTheme?: (theme: ThemeMode) => void;
 }
-
-const PAGE_TITLES: Record<NavPage, string> = {
-  overview: '概览',
-  trends: '趋势分析',
-  monthly: '统计',
-  models: '模型对比',
-  subscriptions: '用量',
-  sources: '数据源与合规',
-  preferences: '偏好设置',
-};
 
 const BUILTIN_PROVIDER_FILTERS = [
   { id: 'all', label: '全部源' },
@@ -62,14 +51,12 @@ export function TitleBar({
   collectorWatching,
   isScanning,
   livePulseSeq = 0,
-  hasBackdrop = false,
   floatingEnabled,
   onScanNow,
   onPersistCurrency,
   onPersistTheme,
 }: TitleBarProps) {
   const {
-    activePage,
     providerFilter,
     deviceFilter,
     currency,
@@ -209,8 +196,6 @@ export function TitleBar({
   };
 
   const nativeWindowControls = isMacOS();
-  const borderToken = hasBackdrop ? 'var(--border-hairline)' : 'var(--border-subtle)';
-  const controlBgToken = hasBackdrop ? 'var(--bg-input)' : 'var(--bg-canvas)';
 
   const dotClass = livePulseActive
     ? 'live-pulse-dot'
@@ -227,36 +212,30 @@ export function TitleBar({
 
   return (
     <header
-      className={`${hasBackdrop ? 'liquid-chrome' : 'chrome-surface'} relative z-20 flex items-center justify-between px-3 shrink-0 select-none`}
+      className="relative z-20 flex items-center justify-between pl-5 pr-2.5 shrink-0 select-none"
       style={{
-        height: '40px',
+        height: '48px',
         // Leave room for the native traffic-light buttons overlaid on the title bar.
         paddingLeft: nativeWindowControls ? '84px' : undefined,
-        backgroundColor: hasBackdrop ? 'var(--bg-translucent-chrome)' : 'var(--surface-glass-chrome)',
-        borderBottom: `1px solid ${borderToken}`,
       }}
     >
-      {/* Left: Brand & Active Section Title (Draggable) */}
+      {/* Left: Brand above the sidebar (Draggable) */}
       <div
         data-tauri-drag-region
-        className="flex items-center gap-2 h-full min-w-[196px]"
+        className="flex items-center gap-2.5 h-full"
       >
         <img
           src={appIconUrl}
           alt=""
           aria-hidden="true"
           draggable={false}
-          className="w-5 h-5 shrink-0 select-none pointer-events-none"
+          className="w-[22px] h-[22px] shrink-0 select-none pointer-events-none"
         />
         <span
-          className="text-[12.5px] font-semibold tracking-tight"
+          className="text-[14px] font-semibold tracking-tight pointer-events-none"
           style={{ color: 'var(--text-primary)' }}
         >
           TokenVane
-        </span>
-        <span style={{ color: 'var(--text-muted)' }}>/</span>
-        <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-          {PAGE_TITLES[activePage]}
         </span>
       </div>
 
@@ -273,8 +252,8 @@ export function TitleBar({
             onChange={(e) => setDeviceFilter(e.target.value)}
             className="px-2 py-1 text-[11.5px] rounded-lg outline-none cursor-pointer"
             style={{
-              backgroundColor: controlBgToken,
-              border: `1px solid ${borderToken}`,
+              backgroundColor: 'var(--surface-tonal-2)',
+              border: '1px solid var(--border-hairline)',
               color: 'var(--text-primary)',
             }}
           >
@@ -294,8 +273,8 @@ export function TitleBar({
           onChange={(e) => setProviderFilter(e.target.value)}
           className="px-2 py-1 text-[11.5px] rounded-lg outline-none cursor-pointer"
           style={{
-            backgroundColor: controlBgToken,
-            border: `1px solid ${borderToken}`,
+            backgroundColor: 'var(--surface-tonal-2)',
+            border: '1px solid var(--border-hairline)',
             color: 'var(--text-primary)',
           }}
         >
@@ -310,9 +289,8 @@ export function TitleBar({
         <div
           className="seg-group"
           style={{
-            backgroundColor: controlBgToken,
-            borderColor: borderToken,
-            boxShadow: 'var(--border-specular)',
+            backgroundColor: 'var(--surface-tonal-2)',
+            borderColor: 'var(--border-hairline)',
           }}
         >
           {(['USD', 'CNY'] as const).map((code) => {
@@ -335,7 +313,7 @@ export function TitleBar({
         </div>
 
         {/* Collector Live Status Dot + Manual Refresh + Floating Toggle + Theme Cycle + Update Button */}
-        <div className="flex items-center gap-1.5 pl-1 pr-1.5">
+        <div className="flex items-center gap-1 pl-1">
           {updater.availableUpdate && (
             <button
               type="button"
@@ -363,7 +341,7 @@ export function TitleBar({
           <span
             data-testid="titlebar-live-dot"
             title={dotTitle}
-            className={`inline-block w-2 h-2 rounded-full ${dotClass}`}
+            className={`inline-block w-2 h-2 mx-1 rounded-full ${dotClass}`}
             style={{ backgroundColor: dotColor }}
           />
           <button
@@ -371,7 +349,7 @@ export function TitleBar({
             aria-label="立即增量扫描"
             title="立即增量扫描"
             onClick={onScanNow}
-            className="btn-interactive p-1 rounded-lg cursor-pointer"
+            className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
@@ -383,7 +361,7 @@ export function TitleBar({
             data-active={isFloatingActive ? 'true' : undefined}
             title={isFloatingActive ? '隐藏实时桌面悬浮窗' : '开启实时桌面悬浮窗'}
             onClick={() => void handleToggleFloating()}
-            className="btn-interactive p-1 rounded-lg cursor-pointer"
+            className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
             style={{
               backgroundColor: isFloatingActive ? 'var(--accent-tonal-bg)' : undefined,
               color: isFloatingActive ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
@@ -396,7 +374,7 @@ export function TitleBar({
             aria-label="切换主题"
             title={`切换主题（当前: ${THEME_LABELS[theme]}）`}
             onClick={cycleTheme}
-            className="btn-interactive p-1 rounded-lg cursor-pointer"
+            className="btn-interactive inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             {theme === 'light' ? (
@@ -414,7 +392,7 @@ export function TitleBar({
           <>
             <div
               className="h-4 w-px mx-0.5"
-              style={{ backgroundColor: borderToken }}
+              style={{ backgroundColor: 'var(--border-subtle)' }}
             />
 
             <div className="flex items-center">

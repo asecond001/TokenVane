@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
+import { PageHeader } from '../components/PageLayout';
+import { SettingsNav, SettingsSection } from '../components/SettingsLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
 import {
   Check,
-  Cloud,
   ClipboardPaste,
   Copy,
   Download,
@@ -115,6 +116,14 @@ function generateSecretToken(byteLength = 24): string {
   }
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+const SETTINGS_SECTIONS = [
+  { id: 'appearance', label: '外观' },
+  { id: 'desktop', label: '桌面与悬浮窗' },
+  { id: 'currency', label: '货币与定价' },
+  { id: 'system', label: '系统与更新' },
+  { id: 'sync', label: '云端同步' },
+];
 
 export function PreferencesPage({
   onApplyTheme,
@@ -899,21 +908,7 @@ export function PreferencesPage({
 
   return (
     <div className="space-y-4">
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <h1 className="text-[16px] font-semibold tracking-tight">偏好设置</h1>
-          <span
-            className="px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--surface-card-border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            v{APP_VERSION}
-          </span>
-        </div>
-
+      <PageHeader title="偏好设置" meta={<span>v{APP_VERSION}</span>}>
         <button
           type="button"
           onClick={() => savePrefsMutation.mutate()}
@@ -927,30 +922,21 @@ export function PreferencesPage({
           <Save className="w-3.5 h-3.5" />
           <span>{savePrefsMutation.isPending ? '保存中…' : '保存设置'}</span>
         </button>
-      </section>
+      </PageHeader>
 
       <ActionNotice text={notice?.text ?? null} kind={notice?.kind} onClose={clearNotice} />
 
-      {/* 1. 外观 */}
-      <section className="surface-card p-5 space-y-1">
+      <div className="settings-layout">
+        <SettingsNav sections={SETTINGS_SECTIONS} />
+        <div className="min-w-0 space-y-7">
+      <SettingsSection id="appearance" title="外观">
         <div
-          className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
-          style={{
-            color: 'var(--text-muted)',
-            borderBottom: '1px solid var(--border-subtle)',
-          }}
+          className="settings-row"
         >
-          外观
-        </div>
-
-        <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
-        >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">深色/浅色模式</div>
           </div>
-          <div className="col-span-8 flex flex-wrap items-center gap-2">
+          <div className="settings-control flex flex-wrap items-center gap-2">
             {THEME_OPTIONS.map((opt) => {
               const active = theme === opt.id;
               return (
@@ -978,23 +964,23 @@ export function PreferencesPage({
 
         {windowMaterial.supported && (
           <div
-            className="py-3.5 grid grid-cols-12 gap-4 items-center"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
+            className="settings-row"
           >
-            <div className="col-span-4">
+            <div className="settings-label">
               <div className="text-[13px] font-medium">窗口背景</div>
             </div>
-            <div className="col-span-8 text-[12px]">
-              <label className="flex items-center gap-2 cursor-pointer">
+            <div className="settings-control text-[12px]">
+              <label className="toggle-row">
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={windowMaterial.translucent}
                   onChange={(e) => setWindowTranslucent(e.target.checked)}
                 />
                 <span>半透明，透出桌面的色调</span>
               </label>
               {windowMaterial.translucent && windowMaterial.blockedBySystem && (
-                <div className="mt-1 pl-5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   系统已关闭透明效果或开启了高对比度，当前显示为不透明
                 </div>
               )}
@@ -1003,14 +989,13 @@ export function PreferencesPage({
         )}
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-start"
-          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+          className="settings-row"
         >
-          <div className="col-span-4 pt-1">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">主题色</div>
           </div>
 
-          <div className="col-span-8 space-y-3">
+          <div className="settings-control space-y-3">
             <div className="flex flex-wrap items-center gap-2.5">
               {THEME_ACCENT_PRESETS.map((preset) => {
                 const isSelected = themeAccentHex === preset.hex;
@@ -1089,39 +1074,29 @@ export function PreferencesPage({
             </div>
           </div>
         </div>
-      </section>
+      </SettingsSection>
 
-      {/* 2. 桌面与悬浮窗 */}
-      <section className="surface-card p-5 space-y-1">
+      <SettingsSection id="desktop" title="桌面与悬浮窗">
         <div
-          className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
-          style={{
-            color: 'var(--text-muted)',
-            borderBottom: '1px solid var(--border-subtle)',
-          }}
+          className="settings-row"
         >
-          桌面与悬浮窗
-        </div>
-
-        <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
-        >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">窗口与启动</div>
           </div>
-          <div className="col-span-8 flex flex-wrap items-center gap-6 text-[12px]">
-            <label className="flex items-center gap-2 cursor-pointer">
+          <div className="settings-control space-y-3 text-[12.5px]">
+            <label className="toggle-row">
               <input
                 type="checkbox"
+                className="switch"
                 checked={minimizeToTray}
                 onChange={(e) => handleMinimizeToTrayToggle(e.target.checked)}
               />
               <span>{isMacOS() ? '关闭窗口时保留在菜单栏' : '关闭窗口时最小化至托盘'}</span>
             </label>
-            <label className="flex items-center gap-2 cursor-pointer">
+            <label className="toggle-row">
               <input
                 type="checkbox"
+                className="switch"
                 checked={launchAtStartup}
                 onChange={(e) => handleLaunchAtStartupToggle(e.target.checked)}
               />
@@ -1131,16 +1106,16 @@ export function PreferencesPage({
         </div>
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
+          className="settings-row"
         >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">后台 CLI 配额轮询</div>
           </div>
-          <div className="col-span-8 text-[12px]">
-            <label className="flex items-center gap-2 cursor-pointer">
+          <div className="settings-control text-[12px]">
+            <label className="toggle-row">
               <input
                 type="checkbox"
+                className="switch"
                 checked={backgroundCliQuotaPoll}
                 onChange={(e) => handleBackgroundCliQuotaPollToggle(e.target.checked)}
               />
@@ -1150,17 +1125,17 @@ export function PreferencesPage({
         </div>
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-start"
-          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+          className="settings-row"
         >
-          <div className="col-span-4 pt-0.5">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">桌面悬浮窗</div>
           </div>
-          <div className="col-span-8 space-y-3 text-[12px]">
+          <div className="settings-control space-y-3 text-[12px]">
             <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="toggle-row">
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={floatingWindowEnabled}
                   onChange={(e) => handleFloatingWindowToggle(e.target.checked)}
                 />
@@ -1227,28 +1202,16 @@ export function PreferencesPage({
             )}
           </div>
         </div>
-      </section>
+      </SettingsSection>
 
-      {/* 3. 货币与定价 */}
-      <section className="surface-card p-5 space-y-1">
+      <SettingsSection id="currency" title="货币与定价">
         <div
-          className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
-          style={{
-            color: 'var(--text-muted)',
-            borderBottom: '1px solid var(--border-subtle)',
-          }}
+          className="settings-row"
         >
-          货币与定价
-        </div>
-
-        <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
-        >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">显示币种与汇率</div>
           </div>
-          <div className="col-span-8 flex flex-wrap items-center gap-3">
+          <div className="settings-control flex flex-wrap items-center gap-3">
             <select
               aria-label="显示币种"
               value={currencyDraft}
@@ -1335,16 +1298,16 @@ export function PreferencesPage({
         </div>
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+          className="settings-row"
         >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">模型与套餐目录同步</div>
           </div>
-          <div className="col-span-8 flex flex-wrap items-center gap-4 text-[11.5px]">
-            <label className="flex items-center gap-2 cursor-pointer">
+          <div className="settings-control space-y-1.5 text-[11.5px]">
+            <label className="toggle-row">
               <input
                 type="checkbox"
+                className="switch"
                 checked={autoSyncPricing}
                 onChange={(e) => handleAutoSyncPricingToggle(e.target.checked)}
               />
@@ -1367,32 +1330,21 @@ export function PreferencesPage({
             </span>
           </div>
         </div>
-      </section>
+      </SettingsSection>
 
-      {/* 4. 系统与更新 */}
-      <section className="surface-card p-5 space-y-1">
+      <SettingsSection id="system" title="系统与更新">
         <div
-          className="pb-2 text-[11px] font-semibold uppercase tracking-wider"
-          style={{
-            color: 'var(--text-muted)',
-            borderBottom: '1px solid var(--border-subtle)',
-          }}
+          className="settings-row"
         >
-          系统与更新
-        </div>
-
-        <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
-        >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">版本更新</div>
           </div>
-          <div className="col-span-8 space-y-2 text-[12px]">
+          <div className="settings-control space-y-2 text-[12px]">
             <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="toggle-row">
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={autoCheckUpdates}
                   onChange={(e) => handleAutoCheckUpdatesToggle(e.target.checked)}
                 />
@@ -1473,13 +1425,12 @@ export function PreferencesPage({
         </div>
 
         <div
-          className="py-3.5 grid grid-cols-12 gap-4 items-center"
-          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+          className="settings-row"
         >
-          <div className="col-span-4">
+          <div className="settings-label">
             <div className="text-[13px] font-medium">设备与存储</div>
           </div>
-          <div className="col-span-8 space-y-2 text-[12px]">
+          <div className="settings-control space-y-2 text-[12px]">
             <div className="flex flex-wrap items-center gap-3">
               <span style={{ color: 'var(--text-secondary)' }}>设备显示名：</span>
               <input
@@ -1523,24 +1474,12 @@ export function PreferencesPage({
             </div>
           </div>
         </div>
-      </section>
+      </SettingsSection>
 
-      {/* 5. 云端同步 */}
-      <section className="surface-card p-5 space-y-4">
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 pb-2"
-          style={{ borderBottom: '1px solid var(--border-subtle)' }}
-        >
-          <div className="flex items-center gap-2">
-            <Cloud className="w-4 h-4" style={{ color: 'var(--accent-sky)' }} />
-            <h2
-              className="text-[11px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              云端同步
-            </h2>
-          </div>
-
+      <SettingsSection
+        id="sync"
+        title="云端同步"
+        actions={
           <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
             <span
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md"
@@ -1577,14 +1516,14 @@ export function PreferencesPage({
               <span>{triggerCloudSyncMutation.isPending ? '同步中…' : '立即同步'}</span>
             </button>
           </div>
-        </div>
+        }
+      >
 
         {/* Unified Setup Form */}
         <div
-          className="pb-4 grid grid-cols-12 gap-4 items-start"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
+          className="settings-row"
         >
-          <div className="col-span-4 space-y-1.5">
+          <div className="settings-label space-y-1.5">
             <div className="flex items-center gap-1.5 text-[13px] font-medium">
               <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
               <span>连接配置</span>
@@ -1596,19 +1535,21 @@ export function PreferencesPage({
             </div>
           </div>
 
-          <div className="col-span-8 space-y-3 text-[12px]">
+          <div className="settings-control space-y-3 text-[12px]">
             <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="toggle-row">
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={syncEnabledDraft}
                   onChange={(e) => setSyncEnabledDraft(e.target.checked)}
                 />
                 <span>启用云端同步</span>
               </label>
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="toggle-row">
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={syncE2eeDraft}
                   onChange={(e) => setSyncE2eeDraft(e.target.checked)}
                 />
@@ -1759,7 +1700,7 @@ export function PreferencesPage({
 
                 {deployMode === 'cloudflare_api' && (
                   <div className="grid grid-cols-12 gap-2.5 items-end">
-                    <div className="col-span-8 space-y-1">
+                    <div className="settings-control space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
                         <span style={{ color: 'var(--text-secondary)' }}>Cloudflare API 令牌</span>
                         <span
@@ -1784,7 +1725,7 @@ export function PreferencesPage({
                         style={SYNC_FIELD_STYLE}
                       />
                     </div>
-                    <div className="col-span-4 space-y-1">
+                    <div className="settings-label space-y-1">
                       <span className="block text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                         Account ID
                       </span>
@@ -2083,17 +2024,16 @@ export function PreferencesPage({
         {pairingExpanded && pairingBundle && (
           <div
             data-testid="mobile-pairing-panel"
-            className="pb-4 grid grid-cols-12 gap-4 items-start"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
+            className="settings-row"
           >
-            <div className="col-span-4 space-y-1">
+            <div className="settings-label space-y-1">
               <div className="flex items-center gap-1.5 text-[13px] font-medium">
                 <QrCode className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
                 <span>扫码或粘贴链接配对</span>
               </div>
             </div>
 
-            <div className="col-span-8 flex flex-wrap items-start gap-5">
+            <div className="settings-control flex flex-wrap items-start gap-5">
               <div
                 className="p-2 rounded-lg shrink-0"
                 style={{
@@ -2192,7 +2132,9 @@ export function PreferencesPage({
             </pre>
           </div>
         )}
-      </section>
+      </SettingsSection>
+        </div>
+      </div>
     </div>
   );
 }

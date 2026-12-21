@@ -501,6 +501,7 @@ describe('Bug fixes verification: Overview today shares, Kimi QUOTA display & Li
 
     renderWithQuery(<DataSourcesPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Kimi Code 采集设置' }));
     expect(
       await screen.findByText('Kimi Code 实时配额已同步至「用量」')
     ).toBeInTheDocument();
@@ -1002,6 +1003,7 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
 
     renderWithQuery(<DataSourcesPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Antigravity 采集设置' }));
     expect(
       await screen.findByText('Antigravity 官方 CLI 配额已同步至「用量」')
     ).toBeInTheDocument();
@@ -1119,6 +1121,7 @@ describe('v0.2.7 Unified 用量 Account Hub & Positive UI Copy', () => {
 
     renderWithQuery(<DataSourcesPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Claude Code 采集设置' }));
     expect(await screen.findByText('Claude Code 官方 CLI 配额已同步至「用量」')).toBeInTheDocument();
     expect(screen.queryByText('Kimi Code 实时配额已同步至「用量」')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '刷新 CLI 配额' })).toBeInTheDocument();

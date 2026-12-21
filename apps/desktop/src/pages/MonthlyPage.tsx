@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionMenu } from '../components/ActionMenu';
+import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { ShareReceiptDialog } from '../components/ShareReceiptDialog';
 import { ActionNotice } from '../components/ActionNotice';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -517,58 +518,41 @@ export function MonthlyPage() {
   return (
     <div className="space-y-4">
       {/* Header + Month Picker + Export */}
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-[16px] font-semibold tracking-tight">统计</h1>
-          <span
-            data-testid="stats-date-span"
-            className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--surface-card-border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {spanLabel}
-          </span>
-        </div>
+      <PageHeader title="统计" meta={<span data-testid="stats-date-span">{spanLabel}</span>}>
+        <TimeRangeControl />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <TimeRangeControl />
+        <button
+          type="button"
+          onClick={() => setShareOpen(true)}
+          disabled={!data}
+          className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            border: '1px solid var(--border-subtle)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <ReceiptText className="w-3.5 h-3.5" />
+          分享账单
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setShareOpen(true)}
-            disabled={!data}
-            className="btn-interactive inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <ReceiptText className="w-3.5 h-3.5" />
-            分享账单
-          </button>
-
-          <ActionMenu
-            label="导出"
-            icon={<Download className="w-3.5 h-3.5" />}
-            items={[
-              {
-                id: 'export-csv',
-                label: '导出 CSV',
-                onSelect: () => void handleExport('csv'),
-              },
-              {
-                id: 'export-json',
-                label: '导出 JSON',
-                onSelect: () => void handleExport('json'),
-              },
-            ]}
-          />
-        </div>
-      </section>
+        <ActionMenu
+          label="导出"
+          icon={<Download className="w-3.5 h-3.5" />}
+          items={[
+            {
+              id: 'export-csv',
+              label: '导出 CSV',
+              onSelect: () => void handleExport('csv'),
+            },
+            {
+              id: 'export-json',
+              label: '导出 JSON',
+              onSelect: () => void handleExport('json'),
+            },
+          ]}
+        />
+      </PageHeader>
 
       <ActionNotice text={exportNotice} kind="success" onClose={clearExportNotice} />
       {shareOpen && data && (
@@ -581,89 +565,59 @@ export function MonthlyPage() {
         />
       )}
 
-      {/* Top 4 Equal-Width White KPI Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            API 等效价值 ({currency})
-          </div>
-          <div className="mt-1.5 text-[24px] font-semibold tracking-tight tabular-nums">
-            {isLoading && !data ? (
-              '…'
-            ) : (
-              <AnimatedNumber value={apiVal} formatter={costFormatter} />
-            )}
-          </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            日均 {formatCost(dailyAvgCostMicro, currency, usdToCnyRate)}
-            {isOngoingCurrentMonth
-              ? ` · 月末预计 ${formatCost(projectedMonthCostMicro, currency, usdToCnyRate)}`
-              : ''}
-          </div>
-        </div>
-
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            总 Token
-          </div>
-          <div className="mt-1.5 text-[24px] font-semibold tracking-tight tabular-nums">
-            {isLoading && !data ? (
+      <StatStrip>
+        <Stat
+          label={`API 等效价值 (${currency})`}
+          value={isLoading && !data ? '…' : <AnimatedNumber value={apiVal} formatter={costFormatter} />}
+          hint={
+            <>
+              日均 {formatCost(dailyAvgCostMicro, currency, usdToCnyRate)}
+              {isOngoingCurrentMonth
+                ? ` · 月末预计 ${formatCost(projectedMonthCostMicro, currency, usdToCnyRate)}`
+                : ''}
+            </>
+          }
+        />
+        <Stat
+          label="总 Token"
+          value={
+            isLoading && !data ? (
               '…'
             ) : (
               <AnimatedNumber value={data?.month_total_tokens ?? 0} formatter={formatTokens} />
-            )}
-          </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            日均 {formatTokens(dailyAvgTokens)}
-          </div>
-        </div>
-
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            缓存节省金额 ({currency})
-          </div>
-          <div
-            className="mt-1.5 text-[24px] font-semibold tracking-tight tabular-nums"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            {isLoading && !data ? (
+            )
+          }
+          hint={<>日均 {formatTokens(dailyAvgTokens)}</>}
+        />
+        <Stat
+          label={`缓存节省金额 (${currency})`}
+          value={
+            isLoading && !data ? (
               '…'
             ) : (
-              <AnimatedNumber
-                value={monthCacheSaved}
-                formatter={costFormatter}
-              />
-            )}
-          </div>
-          <div className="mt-1 text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-            缓存减免比例 {cacheSaveRatio.toFixed(1)}%
-          </div>
-        </div>
-
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            有效请求数
-          </div>
-          <div className="mt-1.5 text-[24px] font-semibold tracking-tight tabular-nums">
-            {isLoading && !data ? (
+              <AnimatedNumber value={monthCacheSaved} formatter={costFormatter} />
+            )
+          }
+          hint={<>缓存减免比例 {cacheSaveRatio.toFixed(1)}%</>}
+          hintStyle={{ color: 'var(--accent-emerald)' }}
+        />
+        <Stat
+          label="有效请求数"
+          value={
+            isLoading && !data ? (
               '…'
             ) : (
-              <AnimatedNumber
-                value={data?.month_total_requests ?? 0}
-                formatter={formatExactInt}
-              />
-            )}
-          </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            {data?.daily_ledger.length ?? 0} 个活跃日
-          </div>
-        </div>
-      </section>
+              <AnimatedNumber value={data?.month_total_requests ?? 0} formatter={formatExactInt} />
+            )
+          }
+          hint={<>{data?.daily_ledger.length ?? 0} 个活跃日</>}
+        />
+      </StatStrip>
 
       {/* Monthly Cost Composition: Provider & Top 5 Models */}
       <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[13.5px] font-semibold">账单构成</h2>
+          <h2 className="section-title">账单构成</h2>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
             按 {currency} API 等效费用占比排序
           </span>
@@ -767,7 +721,7 @@ export function MonthlyPage() {
       <section className="surface-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-3">
-            <h2 className="text-[13.5px] font-semibold">365 天活跃度热力图</h2>
+            <h2 className="section-title">365 天活跃度热力图</h2>
             <div
               data-testid="heatmap-legend"
               className="inline-flex items-center gap-1 text-[10.5px]"
@@ -815,7 +769,7 @@ export function MonthlyPage() {
 
       {/* Daily Ledger TanStack Table */}
       <section className="surface-card p-5">
-        <h2 className="text-[13.5px] font-semibold mb-3">按日账单明细</h2>
+        <h2 className="section-title mb-3">按日账单明细</h2>
         {(data?.daily_ledger.length ?? 0) === 0 ? (
           <div className="py-10 text-center text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
             {spanLabel} 等待用量记录

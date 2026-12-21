@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import { BarChart2, LineChart } from 'lucide-react';
 import { EChartBox } from '../components/EChartBox';
+import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { TimeRangeControl } from '../components/TimeRangeControl';
 import { useChartTheme } from '../lib/chartTheme';
 import {
@@ -449,95 +450,63 @@ export function TrendsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Layer 1: Page Header with Time Range on Right (Aligned with 统计 / 模型对比) */}
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-[16px] font-semibold tracking-tight">趋势分析</h1>
-          {data?.effective_granularity && (
-            <span
-              className="px-1.5 py-0.5 text-[10.5px] rounded-md tabular-nums"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                border: '1px solid var(--surface-card-border)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {granularity === 'auto'
-                ? `自动: ${GRANULARITY_LABELS[effectiveGranularity]}`
-                : GRANULARITY_LABELS[effectiveGranularity]}
-            </span>
-          )}
-          <span
-            data-testid="trends-date-span"
-            className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--surface-card-border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {resolvedSpanLabel}
-          </span>
-        </div>
-
+      <PageHeader
+        title="趋势分析"
+        meta={
+          <>
+            <span data-testid="trends-date-span">{resolvedSpanLabel}</span>
+            {data?.effective_granularity && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {granularity === 'auto'
+                    ? `自动: ${GRANULARITY_LABELS[effectiveGranularity]}`
+                    : GRANULARITY_LABELS[effectiveGranularity]}
+                </span>
+              </>
+            )}
+          </>
+        }
+      >
         <TimeRangeControl />
-      </section>
+      </PageHeader>
 
-      {/* Period Summary Strip: 4 Equal-Width White Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="surface-card px-5 py-3.5">
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            区间总 Token
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[20px] font-semibold tabular-nums">
-              {formatTokens(periodSummary.totalTokens)}
-            </span>
-            {periodSummary.tokensDeltaPct !== null && (
-              <span className="text-[11.5px] tabular-nums" data-testid="trends-tokens-delta">
-                <DeltaCell pct={periodSummary.tokensDeltaPct} />
+      <StatStrip>
+        <Stat
+          label="区间总 Token"
+          value={formatTokens(periodSummary.totalTokens)}
+          hint={
+            periodSummary.tokensDeltaPct !== null && (
+              <span data-testid="trends-tokens-delta">
+                较上一周期 <DeltaCell pct={periodSummary.tokensDeltaPct} />
               </span>
-            )}
-          </div>
-        </div>
-        <div className="surface-card px-5 py-3.5">
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            区间等效费用 ({currency})
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[20px] font-semibold tabular-nums">
-              {formatCost(periodSummary.totalCostMicro, currency, usdToCnyRate)}
-            </span>
-            {periodSummary.costDeltaPct !== null && (
-              <span className="text-[11.5px] tabular-nums" data-testid="trends-cost-delta">
-                <DeltaCell pct={periodSummary.costDeltaPct} />
+            )
+          }
+        />
+        <Stat
+          label={`区间等效费用 (${currency})`}
+          value={formatCost(periodSummary.totalCostMicro, currency, usdToCnyRate)}
+          hint={
+            periodSummary.costDeltaPct !== null && (
+              <span data-testid="trends-cost-delta">
+                较上一周期 <DeltaCell pct={periodSummary.costDeltaPct} />
               </span>
-            )}
-          </div>
-        </div>
-        <div className="surface-card px-5 py-3.5">
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            日均 Token / 费用
-          </div>
-          <div className="mt-1 text-[18px] font-semibold tabular-nums">
-            {formatTokens(periodSummary.avgDailyTokens)}{' '}
-            <span className="text-[12.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
-              / {formatCost(periodSummary.avgDailyCostMicro, currency, usdToCnyRate)}
-            </span>
-          </div>
-        </div>
-        <div className="surface-card px-5 py-3.5">
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            峰值时段
-          </div>
-          <div className="mt-1 text-[16px] font-semibold tabular-nums truncate">
-            {periodSummary.peakBucketLabel}{' '}
-            <span className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-              {periodSummary.peakBucketTokens > 0 ? formatTokens(periodSummary.peakBucketTokens) : ''}
-            </span>
-          </div>
-        </div>
-      </section>
+            )
+          }
+        />
+        <Stat
+          label="日均 Token / 费用"
+          value={formatTokens(periodSummary.avgDailyTokens)}
+          hint={formatCost(periodSummary.avgDailyCostMicro, currency, usdToCnyRate)}
+        />
+        <Stat
+          label="峰值时段"
+          value={periodSummary.peakBucketLabel}
+          hint={
+            periodSummary.peakBucketTokens > 0 && formatTokens(periodSummary.peakBucketTokens)
+          }
+        />
+      </StatStrip>
 
       {/* Layer 2: Unified Chart Card (Toolbar + Interactive Legend + ECharts) */}
       <section className="surface-card p-5 space-y-4">
@@ -727,7 +696,7 @@ export function TrendsPage() {
       {/* Period Delta / Summary Table */}
       <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[13.5px] font-semibold">
+          <h2 className="section-title">
             {isAllTime ? '全周期累计分布汇总' : '区间增量变化对比'}
           </h2>
         </div>

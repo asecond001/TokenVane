@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { InlineProgressBar } from '../components/InlineProgressBar';
+import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { TimeRangeControl } from '../components/TimeRangeControl';
 import {
   formatCost,
@@ -57,33 +58,32 @@ export function ModelsComparePage() {
 
   return (
     <div className="space-y-4">
-      <section className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-5">
-          <h1 className="text-[16px] font-semibold tracking-tight">模型对比</h1>
-          <div
-            className="flex items-center gap-4"
-            role="tablist"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
-          >
-            {VIEWS.map((v) => {
-              const active = view === v.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setView(v.id)}
-                  className="tab-underline text-[12.5px] cursor-pointer whitespace-nowrap"
-                >
-                  {v.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      <PageHeader title="模型对比">
         {view !== 'catalog' && <TimeRangeControl />}
-      </section>
+      </PageHeader>
+
+      <div className="seg-group" role="tablist">
+        {VIEWS.map((v) => {
+          const active = view === v.id;
+          return (
+            <button
+              key={v.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-active={active}
+              onClick={() => setView(v.id)}
+              className="seg-pill px-4 py-1 text-[12.5px] cursor-pointer whitespace-nowrap"
+              style={{
+                color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
+                fontWeight: active ? 500 : 400,
+              }}
+            >
+              {v.label}
+            </button>
+          );
+        })}
+      </div>
 
       {view === 'compare' && <ComparisonView />}
       {view === 'cost' && <ModelsPricingPage embedded view="efficiency" />}
@@ -228,8 +228,7 @@ function ComparisonView() {
 
   return (
     <div className="space-y-4" data-testid="models-compare-view">
-      {/* Highlights: 4 Equal-Width White Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <StatStrip>
         {(
           [
             { label: '主力模型', row: bestValue.top, value: bestValue.top ? formatCost(bestValue.top.cost_micro_usd, currency, usdToCnyRate) : '—' },
@@ -238,25 +237,19 @@ function ComparisonView() {
             { label: '首字最快', row: bestValue.snappiest, value: formatDurationMs(bestValue.snappiest?.avg_ttft_ms) },
           ] as const
         ).map((item) => (
-          <div key={item.label} className="surface-card px-5 py-3.5">
-            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-              {item.label}
-            </div>
-            <div className="mt-1 text-[17px] font-semibold tabular-nums truncate">{item.value}</div>
-            <div
-              className="mt-0.5 text-[11px] truncate font-mono"
-              style={{ color: 'var(--text-muted)' }}
-              title={item.row?.model_id}
-            >
-              {item.row ? item.row.model_id : '—'}
-            </div>
-          </div>
+          <Stat
+            key={item.label}
+            label={item.label}
+            value={item.value}
+            hint={<span className="font-mono">{item.row ? item.row.model_id : '—'}</span>}
+            hintTitle={item.row?.model_id}
+          />
         ))}
-      </section>
+      </StatStrip>
 
       {/* Provider comparison */}
       <section className="surface-card p-5">
-        <h2 className="text-[13.5px] font-semibold mb-3">提供商对比</h2>
+        <h2 className="section-title mb-3">提供商对比</h2>
         <div className="overflow-x-auto">
           <table className="workspace-table w-full border-collapse text-left" data-testid="provider-compare-table">
             <thead>
@@ -338,7 +331,7 @@ function ComparisonView() {
       {/* Model comparison */}
       <section className="surface-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 className="text-[13.5px] font-semibold">模型对比</h2>
+          <h2 className="section-title">模型对比</h2>
             <div
               className="seg-group"
               role="radiogroup"

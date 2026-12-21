@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
+import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink, Info, Pause, Pencil, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
@@ -876,12 +877,17 @@ export function SubscriptionsPage() {
   const hasAnyContent =
     hasAnyQuotaSection || paygAccounts.length > 0 || remoteDeviceGroups.length > 0;
 
+  const remainingPcts = [
+    ...quotaAccounts.flatMap((s) => s.windows.map((w) => remainingPercentFromUsed(w.used_percent))),
+    ...unboundObservedGroups.flatMap((g) =>
+      g.windows.map((o) => remainingPercentFromUsed(o.used_percent))
+    ),
+  ].filter((v) => Number.isFinite(v));
+  const minRemaining = remainingPcts.length > 0 ? Math.min(...remainingPcts) : null;
+
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-[16px] font-semibold tracking-tight">用量</h1>
-
+      <PageHeader title="用量">
         <button
           type="button"
           onClick={() => openAddAccountDrawer('login')}
@@ -894,7 +900,7 @@ export function SubscriptionsPage() {
           <Plus className="w-3.5 h-3.5" />
           <span>添加账户</span>
         </button>
-      </section>
+      </PageHeader>
 
       <ActionNotice text={notice?.text ?? null} kind={notice?.kind} onClose={clearNotice} />
 
@@ -909,68 +915,35 @@ export function SubscriptionsPage() {
         </div>
       ) : (
         <>
-          {/* Compact Account Hub Summary Strip: 4 Equal-Width White Cards */}
-          <section className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 text-[12px] tabular-nums">
-            <div className="surface-card px-4 py-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                配额监测窗口
-              </div>
-              <div className="mt-0.5 text-[17px] font-semibold">
-                {quotaAccounts.reduce((acc, s) => acc + s.windows.length, 0) +
-                  unboundObservedGroups.reduce((acc, g) => acc + g.windows.length, 0)}
-              </div>
-            </div>
-            <div className="surface-card px-4 py-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                按量余额账户
-              </div>
-              <div className="mt-0.5 text-[17px] font-semibold">{paygAccounts.length}</div>
-            </div>
-            <div className="surface-card px-4 py-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                同步设备
-              </div>
-              <div className="mt-0.5 text-[17px] font-semibold">{syncedDeviceCount}</div>
-            </div>
-            <div className="surface-card px-4 py-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                最低剩余
-              </div>
-              {(() => {
-                const remainingPcts = [
-                  ...quotaAccounts.flatMap((s) =>
-                    s.windows.map((w) => remainingPercentFromUsed(w.used_percent))
-                  ),
-                  ...unboundObservedGroups.flatMap((g) =>
-                    g.windows.map((o) => remainingPercentFromUsed(o.used_percent))
-                  ),
-                ].filter((v) => Number.isFinite(v));
-                const minRemaining = remainingPcts.length > 0 ? Math.min(...remainingPcts) : null;
-                const peakColor =
+          <StatStrip>
+            <Stat
+              label="配额监测窗口"
+              value={
+                quotaAccounts.reduce((acc, s) => acc + s.windows.length, 0) +
+                unboundObservedGroups.reduce((acc, g) => acc + g.windows.length, 0)
+              }
+            />
+            <Stat label="按量余额账户" value={paygAccounts.length} />
+            <Stat label="同步设备" value={syncedDeviceCount} />
+            <Stat
+              label="最低剩余"
+              value={minRemaining !== null ? `${minRemaining.toFixed(1)}%` : '—'}
+              valueStyle={{
+                color:
                   minRemaining !== null && minRemaining <= 5
                     ? 'var(--accent-rose)'
                     : minRemaining !== null && minRemaining <= 20
                       ? 'var(--accent-amber)'
-                      : 'var(--text-primary)';
-                return (
-                  <div className="mt-0.5 text-[17px] font-semibold" style={{ color: peakColor }}>
-                    {minRemaining !== null ? `${minRemaining.toFixed(1)}%` : '—'}
-                  </div>
-                );
-              })()}
-            </div>
-          </section>
+                      : 'var(--text-primary)',
+              }}
+            />
+          </StatStrip>
 
           {/* Section 1: Authoritative Quota Windows (CLI / Official API / Official Log Snapshot) */}
           {hasAnyQuotaSection && (
             <section className="space-y-3">
               <div className="flex items-center justify-between px-0.5">
-                <h2
-                  className="text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  配额窗口
-                </h2>
+                <h2 className="section-title">配额窗口</h2>
                 <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                   {quotaAccounts.length + unboundObservedGroups.length} 项数据源
                 </span>
@@ -1351,12 +1324,7 @@ export function SubscriptionsPage() {
           {paygAccounts.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center justify-between px-0.5">
-                <h2
-                  className="text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  按量账户
-                </h2>
+                <h2 className="section-title">按量账户</h2>
                 <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                   {paygAccounts.length} 项账户
                 </span>
@@ -1676,12 +1644,7 @@ export function SubscriptionsPage() {
           {/* Section 3: Cross-Device Synced Remote Quota Snapshots (Read-only) */}
           {remoteDeviceGroups.length > 0 && (
             <section className="space-y-3">
-              <h2
-                className="text-[11px] font-semibold uppercase tracking-wider px-0.5"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                其他设备配额
-              </h2>
+              <h2 className="section-title">其他设备配额</h2>
 
               <div className="space-y-3">
                 {remoteDeviceGroups.map((devGroup) => (

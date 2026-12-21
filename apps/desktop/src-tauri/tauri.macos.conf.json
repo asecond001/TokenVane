@@ -15,7 +15,7 @@
         "transparent": true,
         "trafficLightPosition": {
           "x": 14,
-          "y": 20
+          "y": 24
         },
         "center": true,
         "resizable": true,

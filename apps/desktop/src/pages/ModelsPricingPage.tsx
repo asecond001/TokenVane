@@ -794,7 +794,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             >
               <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-[13.5px] font-semibold">主力模型效率对比 (Top 8)</h2>
+                  <h2 className="section-title">主力模型效率对比 (Top 8)</h2>
                 </div>
                 <div
                   className="seg-group"

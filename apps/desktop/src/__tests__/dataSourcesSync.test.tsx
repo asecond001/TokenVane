@@ -235,6 +235,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
 
     renderWithQuery(<DataSourcesPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Kimi Code 采集设置' }));
     const refreshBtn = await screen.findByRole('button', { name: '刷新余额' });
     fireEvent.click(refreshBtn);
 
@@ -361,7 +362,7 @@ describe('v0.2.0 Phase 2 Live Summary, Phase 2 Providers/Custom Rules & Cloud Sy
 
     renderWithQuery(<PreferencesPage />);
 
-    expect(await screen.findByText('云端同步')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '云端同步' })).toBeInTheDocument();
     await waitFor(() => {
       expect(getSyncStatusSpy).toHaveBeenCalled();
     });

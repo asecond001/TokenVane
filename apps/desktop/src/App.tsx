@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type EventCallback, listen } from '@tauri-apps/api/event';
 import { ProviderAuthModal } from './components/ProviderAuthModal';
@@ -176,6 +176,7 @@ export function App() {
   const hydratedPrefsRef = useRef(false);
   const revealedMainRef = useRef(false);
   const inFlightPrefsWritesRef = useRef(0);
+  const mainRef = useRef<HTMLElement>(null);
   const latestPrefsWriteIdRef = useRef(0);
   const [livePulseSeq, setLivePulseSeq] = useState(0);
   const [windowVisible, setWindowVisible] = useState(() =>
@@ -506,6 +507,11 @@ export function App() {
     [applyAndPersistPreferences]
   );
 
+  // The scroll container outlives the page inside it, so each page has to start at the top.
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo?.({ top: 0 });
+  }, [activePage]);
+
   const scanMutation = useMutation({
     mutationFn: () => ipc.triggerScanNow(),
     onSuccess: async () => {
@@ -574,7 +580,6 @@ export function App() {
           collectorWatching={bootstrap?.collector_watching ?? false}
           isScanning={scanMutation.isPending}
           livePulseSeq={livePulseSeq}
-          hasBackdrop={false}
           floatingEnabled={activePreferences?.floating_window_enabled ?? false}
           onScanNow={() => scanMutation.mutate()}
           onPersistCurrency={applyAndPersistCurrency}
@@ -582,13 +587,13 @@ export function App() {
         />
 
         <div className="flex flex-1 min-h-0">
-          <Sidebar traySummary={traySummary} hasBackdrop={false} />
-          <main className="flex-1 h-full overflow-y-auto pl-6 pr-8 py-5 [scrollbar-gutter:stable]">
+          <Sidebar traySummary={traySummary} />
+          <main ref={mainRef} className="content-sheet flex-1 min-w-0 mr-2.5 mb-2.5 overflow-y-auto pl-7 pr-6 pt-6 pb-8 [scrollbar-gutter:stable]">
             <CliAuthAlertBar
               providers={bootstrap?.providers ?? []}
               onRecoverAuth={openAuthModal}
             />
-            <div key={activePage} className="page-transition-enter min-h-full">
+            <div key={activePage} className="page-transition-enter mx-auto max-w-[1480px]">
               <Suspense fallback={null}>{renderPage()}</Suspense>
             </div>
           </main>

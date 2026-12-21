@@ -1,9 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
+import { PageHeader } from '../components/PageLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   Check,
+  ChevronRight,
   Copy,
   FlaskConical,
   FolderPlus,
@@ -134,6 +136,7 @@ export function DataSourcesPage() {
 
   const { currency, usdToCnyRate } = useWorkspaceStore();
 
+  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
   const [reconcileResults, setReconcileResults] = useState<
@@ -437,15 +440,7 @@ export function DataSourcesPage() {
 
   return (
     <div className="space-y-4">
-      {/* Header & Compliance Declaration Strip */}
-      <section className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4" style={{ color: 'var(--accent-emerald)' }} />
-          <h1 className="text-[16px] font-semibold tracking-tight">
-            数据源与合规
-          </h1>
-        </div>
-
+      <PageHeader title="数据源与合规">
         <button
           type="button"
           onClick={() => scanMutation.mutate()}
@@ -461,21 +456,16 @@ export function DataSourcesPage() {
           />
           <span>{scanMutation.isPending ? '扫描中…' : '立即增量扫描'}</span>
         </button>
-      </section>
+      </PageHeader>
 
       <ActionNotice text={notice} kind="success" onClose={clearNotice} />
       <ActionNotice text={errorMsg} kind="error" onClose={clearErrorMsg} />
 
       {/* Section 1: Provider Data Sources */}
       <section className="space-y-3">
-        <h2
-          className="text-[11px] font-semibold uppercase tracking-wider px-0.5"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          采集适配器
-        </h2>
+        <h2 className="section-title px-0.5">采集适配器</h2>
 
-        <div className="space-y-3">
+        <div className="surface-card divide-y divide-[var(--border-hairline)]">
           {providers.map((cfg) => {
             const supportsOrgUsageApi =
               cfg.provider_id === 'claude_code' || cfg.provider_id === 'codex';
@@ -484,40 +474,51 @@ export function DataSourcesPage() {
             const reconcile = reconcileResults[cfg.provider_id];
             const balanceSnap = balanceByProvider.get(cfg.provider_id);
             const balanceOutcome = balanceOutcomes[cfg.provider_id];
+            // Folded by default; opened when the source needs attention.
+            const expanded =
+              expandedProviders[cfg.provider_id] ??
+              Boolean(cfg.cli_auth_paused_reason || cfg.last_error);
 
             return (
               <div
                 key={cfg.provider_id}
-                className="surface-card p-5 space-y-3.5"
+                className="px-5 py-3.5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-label={`${providerDisplayName(cfg.provider_id)} 采集设置`}
+                    onClick={() =>
+                      setExpandedProviders((prev) => ({ ...prev, [cfg.provider_id]: !expanded }))
+                    }
+                    className="flex flex-1 min-w-0 items-center gap-2.5 text-left cursor-pointer"
+                    style={{ opacity: cfg.enabled ? 1 : 0.6 }}
+                  >
+                    <ChevronRight
+                      className="w-4 h-4 shrink-0 transition-transform duration-200"
+                      style={{
+                        color: 'var(--text-muted)',
+                        transform: expanded ? 'rotate(90deg)' : undefined,
+                      }}
+                    />
                     <span
-                      className="inline-block w-2 h-2 rounded-full"
+                      className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: providerAccentColor(cfg.provider_id) }}
                     />
-                    <span className="text-[14px] font-semibold">
+                    <span className="text-[13.5px] font-medium">
                       {providerDisplayName(cfg.provider_id)}
                     </span>
                     <span
-                      className="text-[11px] px-1.5 py-0.5 rounded-md tabular-nums"
-                      style={{
-                        backgroundColor: 'var(--bg-hover)',
-                        border: '1px solid var(--border-hairline)',
-                        color: cfg.enabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {cfg.enabled ? '已启用' : '已暂停'}
-                    </span>
-                    <span
-                      className="text-[11.5px] tabular-nums"
+                      className="text-[11.5px] tabular-nums truncate"
                       style={{ color: 'var(--text-muted)' }}
                     >
+                      {cfg.enabled ? '' : '已暂停 · '}
                       最近同步：{formatRelativeTime(cfg.last_sync_at_ms)}
                     </span>
-                  </div>
+                  </button>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-4">
                     <select
                       aria-label={`${cfg.provider_id} 采集模式`}
                       value={cfg.collection_mode}
@@ -541,9 +542,11 @@ export function DataSourcesPage() {
                       ))}
                     </select>
 
-                    <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
+                    <label className="flex items-center gap-2 text-[12px] cursor-pointer">
+                      <span style={{ color: 'var(--text-secondary)' }}>启用采集</span>
                       <input
                         type="checkbox"
+                        className="switch"
                         checked={cfg.enabled}
                         onChange={(e) =>
                           updateProviderMutation.mutate({
@@ -552,173 +555,65 @@ export function DataSourcesPage() {
                           })
                         }
                       />
-                      <span>启用采集</span>
                     </label>
                   </div>
                 </div>
 
-                {/* Default Path & Custom Log Directories */}
-                <div className="pl-4.5 space-y-2">
-                  <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    默认路径
-                    <code className="ml-1 text-[11px] select-text">
-                      {DEFAULT_PATH_HINTS[cfg.provider_id] ?? '标准用户数据目录'}
-                    </code>
-                  </div>
+                {expanded && (
+                  <div className="popover-enter pt-3.5 pl-[42px] space-y-3.5">
+                  {/* Default Path & Custom Log Directories */}
+                  <div className="space-y-2">
+                    <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      默认路径
+                      <code className="ml-1 text-[11px] select-text">
+                        {DEFAULT_PATH_HINTS[cfg.provider_id] ?? '标准用户数据目录'}
+                      </code>
+                    </div>
 
-                  {cfg.custom_log_paths.length > 0 && (
-                    <div className="space-y-1">
-                      {cfg.custom_log_paths.map((customPath) => (
-                        <div
-                          key={customPath}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-[11.5px]"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            border: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <code className="select-text truncate" title={customPath}>{customPath}</code>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveCustomPath(cfg, customPath)}
-                            className="btn-danger inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[11px] shrink-0 cursor-pointer"
-                            style={{ color: 'var(--accent-rose)' }}
+                    {cfg.custom_log_paths.length > 0 && (
+                      <div className="space-y-1">
+                        {cfg.custom_log_paths.map((customPath) => (
+                          <div
+                            key={customPath}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-[11.5px]"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              border: '1px solid var(--border-subtle)',
+                            }}
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>移除</span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      placeholder="添加日志目录或文件"
-                      value={pathDrafts[cfg.provider_id] ?? ''}
-                      onChange={(e) =>
-                        setPathDrafts((prev) => ({
-                          ...prev,
-                          [cfg.provider_id]: e.target.value,
-                        }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddCustomPath(cfg, pathDrafts[cfg.provider_id] ?? '');
-                        }
-                      }}
-                      className="flex-1 min-w-[260px] px-2.5 py-1 text-[11.5px] rounded-lg outline-none"
-                      style={{
-                        backgroundColor: 'var(--bg-input)',
-                        border: '1px solid var(--border-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleAddCustomPath(cfg, pathDrafts[cfg.provider_id] ?? '')
-                      }
-                      className="btn-interactive bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer"
-                      style={{
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-subtle)',
-                      }}
-                    >
-                      添加路径
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleBrowseFolder(cfg)}
-                      className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer"
-                      style={{
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-subtle)',
-                      }}
-                    >
-                      <FolderPlus className="w-3.5 h-3.5" />
-                      <span>浏览目录</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Official Usage / Balance API Key & Refresh */}
-                {supportsAnyApi && (
-                  <div
-                    className="pl-4.5 pt-2 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
-                    style={{ borderTop: '1px dashed var(--border-subtle)' }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        {supportsOrgUsageApi
-                          ? cfg.provider_id === 'claude_code'
-                            ? 'Anthropic Admin API Key'
-                            : 'OpenAI Admin / Usage API Key'
-                          : balanceApiMeta?.label}
-                      </span>
-                      <span
-                        className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                        style={{
-                          backgroundColor: 'var(--bg-hover)',
-                          border: '1px solid var(--border-hairline)',
-                          color: cfg.has_credential
-                            ? 'var(--accent-emerald)'
-                            : 'var(--text-muted)',
-                        }}
-                      >
-                        {cfg.has_credential
-                          ? '已存入凭据库'
-                          : '可录入密钥'}
-                      </span>
-                      {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
-                        <span
-                          className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                          style={{
-                            backgroundColor: 'var(--bg-hover)',
-                            border: '1px solid var(--accent-rose)',
-                            color: 'var(--accent-rose)',
-                          }}
-                        >
-                          {authPauseBadgeLabel(cfg.provider_id)}
-                        </span>
-                      )}
-                    </div>
+                            <code className="select-text truncate" title={customPath}>{customPath}</code>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCustomPath(cfg, customPath)}
+                              className="btn-danger inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[11px] shrink-0 cursor-pointer"
+                              style={{ color: 'var(--accent-rose)' }}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>移除</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
-                        <button
-                          type="button"
-                          onClick={() => openAuthModal(cfg.provider_id)}
-                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
-                          style={{
-                            border: '1px solid var(--accent-rose)',
-                            color: 'var(--accent-rose)',
-                          }}
-                        >
-                          <KeyRound className="w-3 h-3" />
-                          <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
-                        </button>
-                      )}
                       <input
-                        type="password"
-                        placeholder={
-                          cfg.has_credential
-                            ? '输入新值可替换'
-                            : supportsOrgUsageApi
-                              ? 'Admin API Key'
-                              : balanceApiMeta?.placeholder
-                        }
-                        value={apiKeyDrafts[cfg.provider_id] ?? ''}
+                        type="text"
+                        placeholder="添加日志目录或文件"
+                        value={pathDrafts[cfg.provider_id] ?? ''}
                         onChange={(e) =>
-                          setApiKeyDrafts((prev) => ({
+                          setPathDrafts((prev) => ({
                             ...prev,
                             [cfg.provider_id]: e.target.value,
                           }))
                         }
-                        className="w-56 px-2 py-1 text-[11.5px] rounded-lg outline-none"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomPath(cfg, pathDrafts[cfg.provider_id] ?? '');
+                          }
+                        }}
+                        className="flex-1 min-w-[260px] px-2.5 py-1 text-[11.5px] rounded-lg outline-none"
                         style={{
                           backgroundColor: 'var(--bg-input)',
                           border: '1px solid var(--border-subtle)',
@@ -728,311 +623,423 @@ export function DataSourcesPage() {
                       <button
                         type="button"
                         onClick={() =>
-                          saveApiKeyMutation.mutate({
-                            providerId: cfg.provider_id,
-                            apiKey: apiKeyDrafts[cfg.provider_id] ?? '',
-                          })
+                          handleAddCustomPath(cfg, pathDrafts[cfg.provider_id] ?? '')
                         }
-                        disabled={saveApiKeyMutation.isPending}
-                        className="btn-interactive bg-[var(--bg-elevated)] px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                        className="btn-interactive bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer"
                         style={{
                           color: 'var(--text-primary)',
                           border: '1px solid var(--border-subtle)',
                         }}
                       >
-                        存入凭据库
+                        添加路径
                       </button>
-                      {cfg.has_credential && (
-                        <>
-                          {supportsOrgUsageApi ? (
-                            <button
-                              type="button"
-                              onClick={() => reconcileMutation.mutate(cfg.provider_id)}
-                              disabled={reconcileMutation.isPending}
-                              className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                              style={{
-                                backgroundColor: 'var(--accent-primary)',
-                                color: 'var(--accent-primary-fg)',
-                              }}
-                            >
-                              对账 7d
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
-                              disabled={refreshBalanceMutation.isPending}
-                              className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                              style={{
-                                backgroundColor: 'var(--accent-primary)',
-                                color: 'var(--accent-primary-fg)',
-                              }}
-                            >
-                              刷新余额
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={deleteApiKeyMutation.isPending}
-                            onClick={() => deleteApiKeyMutation.mutate(cfg.provider_id)}
-                            className="btn-danger px-2 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                            style={{ color: 'var(--accent-rose)' }}
-                          >
-                            清除密钥
-                          </button>
-                        </>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleBrowseFolder(cfg)}
+                        className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer"
+                        style={{
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        <span>浏览目录</span>
+                      </button>
                     </div>
-
-                    {reconcile && (
-                      <div
-                        className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
-                        style={{
-                          backgroundColor: 'var(--bg-elevated)',
-                          border: '1px solid var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        <span>端点: {reconcile.endpoint}</span>
-                        <span>时间桶: {reconcile.buckets_received}</span>
-                        <span>输入: {formatTokens(reconcile.total_input_tokens)}</span>
-                        <span>输出: {formatTokens(reconcile.total_output_tokens)}</span>
-                        {reconcile.reported_cost_usd !== null && (
-                          <span>官方账单: {reconcile.reported_cost_usd.toFixed(4)} USD</span>
-                        )}
-                      </div>
-                    )}
-
-                    {balanceSnap && cfg.provider_id !== 'claude_code' && (
-                      <div
-                        className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
-                        style={{
-                          backgroundColor: 'var(--bg-elevated)',
-                          border: '1px solid var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        {balanceSnap.currency === 'QUOTA' ? (
-                          <>
-                            <span>
-                              官方接口:{' '}
-                              <strong style={{ color: 'var(--text-primary)' }}>
-                                Kimi Code 实时配额已同步至「用量」
-                              </strong>
-                            </span>
-                            {balanceSnap.daily_quota_limit_micro !== null && (
-                              <span>
-                                周期剩余:{' '}
-                                {formatExactInt(
-                                  Math.max(
-                                    0,
-                                    balanceSnap.daily_quota_limit_micro -
-                                      (balanceSnap.daily_quota_used_micro ?? 0)
-                                  )
-                                )}{' '}
-                                / {formatExactInt(balanceSnap.daily_quota_limit_micro)}
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <span>
-                              可用余额:{' '}
-                              <strong style={{ color: 'var(--text-primary)' }}>
-                                {formatNativeBalance(
-                                  balanceSnap.total_balance_micro,
-                                  balanceSnap.currency
-                                )}
-                              </strong>
-                            </span>
-                            {balanceSnap.granted_balance_micro !== null && (
-                              <span>
-                                赠金/代金券:{' '}
-                                {formatNativeBalance(
-                                  balanceSnap.granted_balance_micro,
-                                  balanceSnap.currency
-                                )}
-                              </span>
-                            )}
-                            {balanceSnap.topped_up_balance_micro !== null && (
-                              <span>
-                                现金/充值:{' '}
-                                {formatNativeBalance(
-                                  balanceSnap.topped_up_balance_micro,
-                                  balanceSnap.currency
-                                )}
-                              </span>
-                            )}
-                            {balanceSnap.daily_quota_limit_micro !== null && (
-                              <span>
-                                今日剩余:{' '}
-                                {formatNativeBalance(
-                                  Math.max(
-                                    0,
-                                    balanceSnap.daily_quota_limit_micro -
-                                      (balanceSnap.daily_quota_used_micro ?? 0)
-                                  ),
-                                  balanceSnap.currency
-                                )}{' '}
-                                /{' '}
-                                {formatNativeBalance(
-                                  balanceSnap.daily_quota_limit_micro,
-                                  balanceSnap.currency
-                                )}
-                              </span>
-                            )}
-                          </>
-                        )}
-                        <span style={{ color: 'var(--text-muted)' }}>
-                          更新于 {formatRelativeTime(balanceSnap.fetched_at_ms)}
-                        </span>
-                        {balanceOutcome?.from_cache && (
-                          <span style={{ color: 'var(--accent-amber)' }}>
-                            冷却 {balanceOutcome.cooldown_remaining_secs}s
-                          </span>
-                        )}
-                      </div>
-                    )}
                   </div>
-                )}
 
-                {(cfg.provider_id === 'antigravity' ||
-                  cfg.provider_id === 'claude_code' ||
-                  cfg.provider_id === 'codex') && (
-                  <div
-                    className="pl-4.5 pt-2 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
-                    style={{ borderTop: '1px dashed var(--border-subtle)' }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        {cfg.provider_id === 'antigravity'
-                          ? 'Antigravity 官方 CLI 配额'
-                          : cfg.provider_id === 'claude_code'
-                            ? 'Claude Code 官方 CLI 配额'
-                            : 'Codex 官方 CLI 授权'}
-                      </span>
-                      <span
-                        className="px-1.5 py-0.5 rounded-md text-[10.5px]"
-                        style={{
-                          backgroundColor: 'var(--bg-hover)',
-                          border: '1px solid var(--border-hairline)',
-                          color: 'var(--accent-emerald)',
-                        }}
-                      >
-                        {cfg.provider_id === 'antigravity'
-                          ? 'agy CLI 授权'
-                          : cfg.provider_id === 'claude_code'
-                            ? 'claude CLI 授权'
-                            : 'codex CLI 授权'}
-                      </span>
-                      {cfg.provider_id !== 'codex' && (
+                  {/* Official Usage / Balance API Key & Refresh */}
+                  {supportsAnyApi && (
+                    <div
+                      className="pt-3 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
+                      style={{ borderTop: '1px dashed var(--border-subtle)' }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {supportsOrgUsageApi
+                            ? cfg.provider_id === 'claude_code'
+                              ? 'Anthropic Admin API Key'
+                              : 'OpenAI Admin / Usage API Key'
+                            : balanceApiMeta?.label}
+                        </span>
                         <span
                           className="px-1.5 py-0.5 rounded-md text-[10.5px]"
                           style={{
                             backgroundColor: 'var(--bg-hover)',
                             border: '1px solid var(--border-hairline)',
-                            color: (bootstrap?.preferences.background_cli_quota_poll ?? true)
+                            color: cfg.has_credential
                               ? 'var(--accent-emerald)'
                               : 'var(--text-muted)',
                           }}
                         >
-                          {(bootstrap?.preferences.background_cli_quota_poll ?? true)
-                            ? '后台静默轮询'
-                            : '手动按需刷新'}
+                          {cfg.has_credential
+                            ? '已存入凭据库'
+                            : '可录入密钥'}
                         </span>
+                        {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
+                          <span
+                            className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                            style={{
+                              backgroundColor: 'var(--bg-hover)',
+                              border: '1px solid var(--accent-rose)',
+                              color: 'var(--accent-rose)',
+                            }}
+                          >
+                            {authPauseBadgeLabel(cfg.provider_id)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {Boolean(balanceApiMeta) && cfg.cli_auth_paused_reason && (
+                          <button
+                            type="button"
+                            onClick={() => openAuthModal(cfg.provider_id)}
+                            className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
+                            style={{
+                              border: '1px solid var(--accent-rose)',
+                              color: 'var(--accent-rose)',
+                            }}
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
+                          </button>
+                        )}
+                        <input
+                          type="password"
+                          placeholder={
+                            cfg.has_credential
+                              ? '输入新值可替换'
+                              : supportsOrgUsageApi
+                                ? 'Admin API Key'
+                                : balanceApiMeta?.placeholder
+                          }
+                          value={apiKeyDrafts[cfg.provider_id] ?? ''}
+                          onChange={(e) =>
+                            setApiKeyDrafts((prev) => ({
+                              ...prev,
+                              [cfg.provider_id]: e.target.value,
+                            }))
+                          }
+                          className="w-56 px-2 py-1 text-[11.5px] rounded-lg outline-none"
+                          style={{
+                            backgroundColor: 'var(--bg-input)',
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            saveApiKeyMutation.mutate({
+                              providerId: cfg.provider_id,
+                              apiKey: apiKeyDrafts[cfg.provider_id] ?? '',
+                            })
+                          }
+                          disabled={saveApiKeyMutation.isPending}
+                          className="btn-interactive bg-[var(--bg-elevated)] px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                          style={{
+                            color: 'var(--text-primary)',
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          存入凭据库
+                        </button>
+                        {cfg.has_credential && (
+                          <>
+                            {supportsOrgUsageApi ? (
+                              <button
+                                type="button"
+                                onClick={() => reconcileMutation.mutate(cfg.provider_id)}
+                                disabled={reconcileMutation.isPending}
+                                className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                                style={{
+                                  backgroundColor: 'var(--accent-primary)',
+                                  color: 'var(--accent-primary-fg)',
+                                }}
+                              >
+                                对账 7d
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
+                                disabled={refreshBalanceMutation.isPending}
+                                className="btn-primary px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                                style={{
+                                  backgroundColor: 'var(--accent-primary)',
+                                  color: 'var(--accent-primary-fg)',
+                                }}
+                              >
+                                刷新余额
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={deleteApiKeyMutation.isPending}
+                              onClick={() => deleteApiKeyMutation.mutate(cfg.provider_id)}
+                              className="btn-danger px-2 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                              style={{ color: 'var(--accent-rose)' }}
+                            >
+                              清除密钥
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {reconcile && (
+                        <div
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            border: '1px solid var(--border-hairline)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <span>端点: {reconcile.endpoint}</span>
+                          <span>时间桶: {reconcile.buckets_received}</span>
+                          <span>输入: {formatTokens(reconcile.total_input_tokens)}</span>
+                          <span>输出: {formatTokens(reconcile.total_output_tokens)}</span>
+                          {reconcile.reported_cost_usd !== null && (
+                            <span>官方账单: {reconcile.reported_cost_usd.toFixed(4)} USD</span>
+                          )}
+                        </div>
                       )}
-                      {cfg.cli_auth_paused_reason && (
+
+                      {balanceSnap && cfg.provider_id !== 'claude_code' && (
+                        <div
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            border: '1px solid var(--border-hairline)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {balanceSnap.currency === 'QUOTA' ? (
+                            <>
+                              <span>
+                                官方接口:{' '}
+                                <strong style={{ color: 'var(--text-primary)' }}>
+                                  Kimi Code 实时配额已同步至「用量」
+                                </strong>
+                              </span>
+                              {balanceSnap.daily_quota_limit_micro !== null && (
+                                <span>
+                                  周期剩余:{' '}
+                                  {formatExactInt(
+                                    Math.max(
+                                      0,
+                                      balanceSnap.daily_quota_limit_micro -
+                                        (balanceSnap.daily_quota_used_micro ?? 0)
+                                    )
+                                  )}{' '}
+                                  / {formatExactInt(balanceSnap.daily_quota_limit_micro)}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <span>
+                                可用余额:{' '}
+                                <strong style={{ color: 'var(--text-primary)' }}>
+                                  {formatNativeBalance(
+                                    balanceSnap.total_balance_micro,
+                                    balanceSnap.currency
+                                  )}
+                                </strong>
+                              </span>
+                              {balanceSnap.granted_balance_micro !== null && (
+                                <span>
+                                  赠金/代金券:{' '}
+                                  {formatNativeBalance(
+                                    balanceSnap.granted_balance_micro,
+                                    balanceSnap.currency
+                                  )}
+                                </span>
+                              )}
+                              {balanceSnap.topped_up_balance_micro !== null && (
+                                <span>
+                                  现金/充值:{' '}
+                                  {formatNativeBalance(
+                                    balanceSnap.topped_up_balance_micro,
+                                    balanceSnap.currency
+                                  )}
+                                </span>
+                              )}
+                              {balanceSnap.daily_quota_limit_micro !== null && (
+                                <span>
+                                  今日剩余:{' '}
+                                  {formatNativeBalance(
+                                    Math.max(
+                                      0,
+                                      balanceSnap.daily_quota_limit_micro -
+                                        (balanceSnap.daily_quota_used_micro ?? 0)
+                                    ),
+                                    balanceSnap.currency
+                                  )}{' '}
+                                  /{' '}
+                                  {formatNativeBalance(
+                                    balanceSnap.daily_quota_limit_micro,
+                                    balanceSnap.currency
+                                  )}
+                                </span>
+                              )}
+                            </>
+                          )}
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            更新于 {formatRelativeTime(balanceSnap.fetched_at_ms)}
+                          </span>
+                          {balanceOutcome?.from_cache && (
+                            <span style={{ color: 'var(--accent-amber)' }}>
+                              冷却 {balanceOutcome.cooldown_remaining_secs}s
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(cfg.provider_id === 'antigravity' ||
+                    cfg.provider_id === 'claude_code' ||
+                    cfg.provider_id === 'codex') && (
+                    <div
+                      className="pt-3 flex flex-wrap items-center justify-between gap-3 text-[11.5px]"
+                      style={{ borderTop: '1px dashed var(--border-subtle)' }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {cfg.provider_id === 'antigravity'
+                            ? 'Antigravity 官方 CLI 配额'
+                            : cfg.provider_id === 'claude_code'
+                              ? 'Claude Code 官方 CLI 配额'
+                              : 'Codex 官方 CLI 授权'}
+                        </span>
                         <span
                           className="px-1.5 py-0.5 rounded-md text-[10.5px]"
                           style={{
                             backgroundColor: 'var(--bg-hover)',
-                            border: '1px solid var(--accent-rose)',
-                            color: 'var(--accent-rose)',
+                            border: '1px solid var(--border-hairline)',
+                            color: 'var(--accent-emerald)',
                           }}
                         >
-                          {authPauseBadgeLabel(cfg.provider_id)}
+                          {cfg.provider_id === 'antigravity'
+                            ? 'agy CLI 授权'
+                            : cfg.provider_id === 'claude_code'
+                              ? 'claude CLI 授权'
+                              : 'codex CLI 授权'}
                         </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {cfg.cli_auth_paused_reason && (
-                        <button
-                          type="button"
-                          onClick={() => openAuthModal(cfg.provider_id)}
-                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
-                          style={{
-                            border: '1px solid var(--accent-rose)',
-                            color: 'var(--accent-rose)',
-                          }}
-                        >
-                          <LogIn className="w-3 h-3" />
-                          <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
-                        </button>
-                      )}
-                      {cfg.provider_id === 'codex' ? (
-                        <button
-                          type="button"
-                          onClick={() => checkCodexAuthMutation.mutate()}
-                          disabled={checkCodexAuthMutation.isPending}
-                          className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                          style={{
-                            border: '1px solid var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          <ShieldCheck className="w-3 h-3" />
-                          <span>检查登录状态</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
-                          disabled={refreshBalanceMutation.isPending}
-                          className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-                          style={{
-                            backgroundColor: 'var(--accent-primary)',
-                            color: 'var(--accent-primary-fg)',
-                          }}
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>刷新 CLI 配额</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {cfg.provider_id !== 'codex' && balanceSnap && (
-                      <div
-                        className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
-                        style={{
-                          backgroundColor: 'var(--bg-elevated)',
-                          border: '1px solid var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        <span>
-                          官方 CLI:{' '}
-                          <strong style={{ color: 'var(--text-primary)' }}>
-                            {cfg.provider_id === 'antigravity'
-                              ? 'Antigravity 官方 CLI 配额已同步至「用量」'
-                              : 'Claude Code 官方 CLI 配额已同步至「用量」'}
-                          </strong>
-                        </span>
-                        <span style={{ color: 'var(--text-muted)' }}>
-                          更新于 {formatRelativeTime(balanceSnap.fetched_at_ms)}
-                        </span>
-                        {balanceOutcome?.from_cache && (
-                          <span style={{ color: 'var(--accent-amber)' }}>
-                            冷却 {balanceOutcome.cooldown_remaining_secs}s
+                        {cfg.provider_id !== 'codex' && (
+                          <span
+                            className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                            style={{
+                              backgroundColor: 'var(--bg-hover)',
+                              border: '1px solid var(--border-hairline)',
+                              color: (bootstrap?.preferences.background_cli_quota_poll ?? true)
+                                ? 'var(--accent-emerald)'
+                                : 'var(--text-muted)',
+                            }}
+                          >
+                            {(bootstrap?.preferences.background_cli_quota_poll ?? true)
+                              ? '后台静默轮询'
+                              : '手动按需刷新'}
+                          </span>
+                        )}
+                        {cfg.cli_auth_paused_reason && (
+                          <span
+                            className="px-1.5 py-0.5 rounded-md text-[10.5px]"
+                            style={{
+                              backgroundColor: 'var(--bg-hover)',
+                              border: '1px solid var(--accent-rose)',
+                              color: 'var(--accent-rose)',
+                            }}
+                          >
+                            {authPauseBadgeLabel(cfg.provider_id)}
                           </span>
                         )}
                       </div>
-                    )}
+                      <div className="flex items-center gap-2">
+                        {cfg.cli_auth_paused_reason && (
+                          <button
+                            type="button"
+                            onClick={() => openAuthModal(cfg.provider_id)}
+                            className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer"
+                            style={{
+                              border: '1px solid var(--accent-rose)',
+                              color: 'var(--accent-rose)',
+                            }}
+                          >
+                            <LogIn className="w-3 h-3" />
+                            <span>{authRecoveryActionLabel(cfg.provider_id)}</span>
+                          </button>
+                        )}
+                        {cfg.provider_id === 'codex' ? (
+                          <button
+                            type="button"
+                            onClick={() => checkCodexAuthMutation.mutate()}
+                            disabled={checkCodexAuthMutation.isPending}
+                            className="btn-interactive bg-[var(--bg-elevated)] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                            style={{
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>检查登录状态</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => refreshBalanceMutation.mutate(cfg.provider_id)}
+                            disabled={refreshBalanceMutation.isPending}
+                            className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--accent-primary)',
+                              color: 'var(--accent-primary-fg)',
+                            }}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>刷新 CLI 配额</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {cfg.provider_id !== 'codex' && balanceSnap && (
+                        <div
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] tabular-nums flex flex-wrap items-center gap-4"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            border: '1px solid var(--border-hairline)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <span>
+                            官方 CLI:{' '}
+                            <strong style={{ color: 'var(--text-primary)' }}>
+                              {cfg.provider_id === 'antigravity'
+                                ? 'Antigravity 官方 CLI 配额已同步至「用量」'
+                                : 'Claude Code 官方 CLI 配额已同步至「用量」'}
+                            </strong>
+                          </span>
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            更新于 {formatRelativeTime(balanceSnap.fetched_at_ms)}
+                          </span>
+                          {balanceOutcome?.from_cache && (
+                            <span style={{ color: 'var(--accent-amber)' }}>
+                              冷却 {balanceOutcome.cooldown_remaining_secs}s
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   </div>
                 )}
 
                 {cfg.last_error && (
-                  <div className="pl-4.5 text-[11.5px]" style={{ color: 'var(--accent-rose)' }}>
+                  <div className="mt-1.5 pl-[42px] text-[11.5px]" style={{ color: 'var(--accent-rose)' }}>
                     最近采集告警：{cfg.last_error}
                   </div>
                 )}
@@ -1047,7 +1054,7 @@ export function DataSourcesPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
-              <h2 className="text-[14px] font-semibold">
+              <h2 className="section-title">
                 本地 OTLP 接收器
               </h2>
               <span
@@ -1146,12 +1153,7 @@ export function DataSourcesPage() {
       <section className="surface-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2
-              className="text-[12px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              自定义接入规则
-            </h2>
+            <h2 className="section-title px-0.5">自定义接入规则</h2>
           </div>
           <button
             type="button"
@@ -1552,7 +1554,7 @@ export function DataSourcesPage() {
       <section className="surface-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-[13px] font-semibold">读取游标</h2>
+            <h2 className="section-title">读取游标</h2>
           </div>
           <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
             共 {cursors.length} 个已跟踪文件

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import { AnimatedNumber } from '../components/AnimatedNumber';
+import { PageHeader } from '../components/PageLayout';
 import { EChartBox } from '../components/EChartBox';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
@@ -209,6 +210,7 @@ export function OverviewPage() {
     setActivePage,
   } = useWorkspaceStore();
   const chartTheme = useChartTheme();
+  const [showIdleProviders, setShowIdleProviders] = useState(false);
   const [pulseGroupBy, setPulseGroupBy] = useState<PulseGroupBy>(() => loadStoredPulseGroupBy());
 
   const handlePulseGroupByChange = useCallback((next: PulseGroupBy) => {
@@ -390,6 +392,20 @@ export function OverviewPage() {
   const activeCount = liveSessions.filter((s) => s.activity_state === 'active').length;
   const recentCount = liveSessions.length - activeCount;
 
+  // Providers with nothing to report stay folded away, unless that would leave the table empty.
+  const allProviders = data?.providers ?? [];
+  const activeProviders = allProviders.filter(
+    (row) =>
+      row.today_tokens > 0 ||
+      row.month_tokens > 0 ||
+      row.active_window_used_percent !== null ||
+      Boolean(row.last_error)
+  );
+  const idleProviderCount =
+    activeProviders.length > 0 ? allProviders.length - activeProviders.length : 0;
+  const visibleProviders =
+    showIdleProviders || activeProviders.length === 0 ? allProviders : activeProviders;
+
   const todayRequests = data?.today_requests ?? data?.total_requests ?? 0;
   const todayCacheRatio = data?.today_cache_hit_ratio ?? data?.cache_hit_ratio ?? 0;
   const todayCacheSaved = data?.today_cache_saved_micro_usd ?? 0;
@@ -404,43 +420,28 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-4">
-      {/* Compact Header Strip */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-[16px] font-semibold tracking-tight">今日实时概览</h1>
-          <span
-            className="px-2 py-0.5 text-[11px] rounded-md tabular-nums"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--surface-card-border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            今日实时 · {todayDateStr}
-          </span>
-        </div>
+      <PageHeader title="今日实时概览" meta={<span>今日实时 · {todayDateStr}</span>}>
         <button
           type="button"
           onClick={() => setActivePage('trends')}
-          className="btn-interactive px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer whitespace-nowrap"
+          className="btn-interactive px-3 py-1.5 text-[12px] rounded-lg cursor-pointer whitespace-nowrap"
           style={{
-            backgroundColor: 'var(--bg-surface)',
-            border: '1px solid var(--surface-card-border)',
+            border: '1px solid var(--border-subtle)',
             color: 'var(--text-secondary)',
           }}
         >
           查看趋势分析 →
         </button>
-      </div>
+      </PageHeader>
 
-      {/* Top 4 Independent KPI Cards (Today Live Pulse Only) */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            今日 API 等效费用 ({currency})
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5">
-            <span className="text-[23px] font-semibold tracking-tight tabular-nums">
+      {/* Today at a glance: headline cost with supporting numbers, next to the hourly pulse */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-5 xl:col-span-4 surface-card hero-card p-5 flex flex-col justify-between gap-5">
+          <div>
+            <div className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+              今日 API 等效费用 ({currency})
+            </div>
+            <div className="mt-2 hero-value">
               {isLoading && !data ? (
                 '…'
               ) : (
@@ -449,79 +450,139 @@ export function OverviewPage() {
                   formatter={costFormatter}
                 />
               )}
-            </span>
-            <DeltaBadge pct={todayCostDelta} />
+            </div>
+            <div className="mt-1.5">
+              <DeltaBadge pct={todayCostDelta} />
+            </div>
           </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            按本地今日口径折算
-          </div>
-        </div>
 
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            今日 Token 消耗
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5">
-            <span className="text-[23px] font-semibold tracking-tight tabular-nums">
-              {isLoading && !data ? (
-                '…'
-              ) : (
-                <AnimatedNumber value={data?.today_tokens ?? 0} formatter={formatTokens} />
-              )}
-            </span>
-            <DeltaBadge pct={todayTokensDelta} />
-          </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            {formatExactInt(todayRequests)} 次请求
-          </div>
-        </div>
-
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            今日缓存命中率
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5">
-            <span className="text-[23px] font-semibold tracking-tight tabular-nums">
-              {isLoading && !data ? (
-                '…'
-              ) : (
-                <AnimatedNumber value={todayCacheRatio} formatter={percentFormatter} />
-              )}
-            </span>
-          </div>
-          <div className="mt-1 text-[11px] font-medium tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-            今日节省 {formatCost(todayCacheSaved, currency, usdToCnyRate)}
-          </div>
-        </div>
-
-        <div className="surface-card px-5 py-4">
-          <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            实时生成速率
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5">
-            <LiveSpeedBadge
-              activeSessions={data?.active_sessions}
-              liveModelSpeeds={data?.live_model_speeds}
-              align="right"
-              placement="bottom"
-              className="cursor-default"
-            >
-              {(breakdown) => (
-                <span
-                  data-testid="overview-live-tps"
-                  className="text-[23px] font-semibold tracking-tight tabular-nums"
-                  style={{
-                    color: breakdown.primaryTps !== null ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  {breakdown.primaryTps !== null ? formatTps(breakdown.primaryTps) : '空闲'}
+          <dl className="hero-facts">
+            <div>
+              <dt>今日 Token 消耗</dt>
+              <dd>
+                <strong>
+                  {isLoading && !data ? (
+                    '…'
+                  ) : (
+                    <AnimatedNumber value={data?.today_tokens ?? 0} formatter={formatTokens} />
+                  )}
+                </strong>
+                <span>
+                  {formatExactInt(todayRequests)} 次请求 · <DeltaBadge pct={todayTokensDelta} />
                 </span>
-              )}
-            </LiveSpeedBadge>
+              </dd>
+            </div>
+            <div>
+              <dt>今日缓存命中率</dt>
+              <dd>
+                <strong>
+                  {isLoading && !data ? (
+                    '…'
+                  ) : (
+                    <AnimatedNumber value={todayCacheRatio} formatter={percentFormatter} />
+                  )}
+                </strong>
+                <span style={{ color: 'var(--accent-emerald)' }}>
+                  今日节省 {formatCost(todayCacheSaved, currency, usdToCnyRate)}
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt>实时生成速率</dt>
+              <dd>
+                <LiveSpeedBadge
+                  activeSessions={data?.active_sessions}
+                  liveModelSpeeds={data?.live_model_speeds}
+                  align="right"
+                  placement="bottom"
+                  className="cursor-default"
+                >
+                  {(breakdown) => (
+                    <strong
+                      data-testid="overview-live-tps"
+                      style={{
+                        color:
+                          breakdown.primaryTps !== null ? 'var(--text-primary)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {breakdown.primaryTps !== null ? formatTps(breakdown.primaryTps) : '空闲'}
+                    </strong>
+                  )}
+                </LiveSpeedBadge>
+                <span>
+                  均值 {formatTps(data?.avg_output_tps ?? 0)} · 峰值{' '}
+                  {formatTps(data?.peak_output_tps ?? 0)}
+                </span>
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="lg:col-span-7 xl:col-span-8 surface-card p-5 flex flex-col min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div className="flex items-center gap-2">
+              <h2 className="section-title">今日 24h 分时活跃度</h2>
+              <span
+                className="px-1.5 py-0.5 text-[10.5px] rounded-md tabular-nums"
+                style={{
+                  backgroundColor: 'var(--bg-hover)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                按小时
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="seg-group" role="group" aria-label="分时活跃度分类">
+                {PULSE_GROUP_OPTIONS.map((opt) => {
+                  const active = pulseGroupBy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-active={active}
+                      onClick={() => handlePulseGroupByChange(opt.id)}
+                      className="seg-pill px-2.5 py-0.5 text-[11px] cursor-pointer whitespace-nowrap"
+                      style={{
+                        color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
+                        fontWeight: active ? 500 : 400,
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivePage('trends')}
+                className="btn-interactive px-2 py-0.5 rounded-md text-[11px] cursor-pointer whitespace-nowrap"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                跨日趋势对比 →
+              </button>
+            </div>
           </div>
-          <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            均值 {formatTps(data?.avg_output_tps ?? 0)} · 峰值 {formatTps(data?.peak_output_tps ?? 0)}
-          </div>
+
+          {hasPulseData ? (
+            <EChartBox option={pulseChartOption} height={252} />
+          ) : (
+            <div
+              className="flex-1 min-h-[180px] flex flex-col items-center justify-center text-[12px] gap-2"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <span>等待今日分时脉冲</span>
+              <button
+                type="button"
+                onClick={() => setActivePage('sources')}
+                className="btn-interactive px-2.5 py-1 rounded-lg text-[11.5px] underline cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                前往数据源与合规
+              </button>
+            </div>
+          )}
         </div>
       </section>
 
@@ -531,7 +592,7 @@ export function OverviewPage() {
         <div className="lg:col-span-5 surface-card p-5 space-y-4">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[12px]">
-              <span className="font-semibold">今日 Token 占比</span>
+              <span className="section-title">今日 Token 占比</span>
               <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 {(data?.provider_shares ?? []).length} 个活跃源
               </span>
@@ -540,7 +601,7 @@ export function OverviewPage() {
             {(data?.provider_shares ?? []).length > 0 ? (
               <>
                 <div
-                  className="progress-fill h-2 w-full rounded-sm overflow-hidden flex"
+                  className="progress-fill h-2.5 w-full rounded-full overflow-hidden flex"
                   style={{ backgroundColor: 'var(--bg-hover)' }}
                 >
                   {(data?.provider_shares ?? []).map((share) => (
@@ -653,7 +714,7 @@ export function OverviewPage() {
                   aria-hidden="true"
                 />
               )}
-              <span className="text-[12.5px] font-semibold">活跃与近期会话（15m）</span>
+              <span className="section-title">活跃与近期会话（15m）</span>
               <span
                 className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums"
                 style={{
@@ -784,78 +845,21 @@ export function OverviewPage() {
         </div>
       </section>
 
-      {/* Today 24h Intraday Pulse */}
-      <section className="surface-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[13.5px] font-semibold">今日 24h 分时活跃度</h2>
-            <span
-              className="px-1.5 py-0.5 text-[10.5px] rounded-md tabular-nums"
-              style={{
-                backgroundColor: 'var(--bg-hover)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              按小时
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="seg-group" role="group" aria-label="分时活跃度分类">
-              {PULSE_GROUP_OPTIONS.map((opt) => {
-                const active = pulseGroupBy === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    data-active={active}
-                    onClick={() => handlePulseGroupByChange(opt.id)}
-                    className="seg-pill px-2.5 py-0.5 text-[11px] cursor-pointer whitespace-nowrap"
-                    style={{
-                      color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
-                      fontWeight: active ? 500 : 400,
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={() => setActivePage('trends')}
-              className="btn-interactive px-2 py-0.5 rounded-md text-[11px] cursor-pointer whitespace-nowrap"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              跨日趋势对比 →
-            </button>
-          </div>
-        </div>
-
-        {hasPulseData ? (
-          <EChartBox option={pulseChartOption} height={164} />
-        ) : (
-          <div
-            className="h-[140px] flex flex-col items-center justify-center text-[12px] gap-2"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <span>等待今日分时脉冲</span>
-            <button
-              type="button"
-              onClick={() => setActivePage('sources')}
-              className="btn-interactive px-2.5 py-1 rounded-lg text-[11.5px] underline cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              前往数据源与合规
-            </button>
-          </div>
-        )}
-      </section>
-
       {/* Bottom Flat Provider Summary Table */}
       <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[13.5px] font-semibold">模型提供商运行与消耗</h2>
+          <h2 className="section-title">模型提供商运行与消耗</h2>
+          {idleProviderCount > 0 && (
+            <button
+              type="button"
+              aria-expanded={showIdleProviders}
+              onClick={() => setShowIdleProviders((v) => !v)}
+              className="btn-interactive px-2.5 py-1 text-[11.5px] rounded-lg cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {showIdleProviders ? '收起本月无用量的提供商' : `显示 ${idleProviderCount} 个本月无用量的提供商`}
+            </button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -877,7 +881,7 @@ export function OverviewPage() {
               </tr>
             </thead>
             <tbody>
-              {(data?.providers ?? []).map((row) => (
+              {visibleProviders.map((row) => (
                 <tr
                   key={row.provider_id}
                   className="row-interactive"

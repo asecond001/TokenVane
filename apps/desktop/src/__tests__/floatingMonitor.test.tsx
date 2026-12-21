@@ -191,12 +191,12 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
     expect(screen.getByText('更新 v0.2.3')).toBeInTheDocument();
 
     // Categorized sections in PreferencesPage
-    expect(screen.getByText('外观')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '外观' })).toBeInTheDocument();
     expect(screen.getByText('深色/浅色模式')).toBeInTheDocument();
     expect(screen.getByText('主题色')).toBeInTheDocument();
-    expect(screen.getByText('桌面与悬浮窗')).toBeInTheDocument();
-    expect(screen.getByText('货币与定价')).toBeInTheDocument();
-    expect(screen.getByText('系统与更新')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '桌面与悬浮窗' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '货币与定价' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '系统与更新' })).toBeInTheDocument();
 
     // Check-for-update button is replaced by 立即更新 v0.2.3 when update is available
     expect(screen.getByRole('button', { name: '立即更新 v0.2.3' })).toBeInTheDocument();
