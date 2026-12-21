@@ -683,6 +683,7 @@ public struct LiveModelSpeedDTO: Codable, Equatable, Identifiable, Sendable {
 public struct ActiveSessionSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let sessionKey: String
     public let sessionTitle: String?
+    public let deviceName: String?
     public let providerId: String
     public let modelId: String
     public let projectLabel: String
@@ -702,6 +703,7 @@ public struct ActiveSessionSummaryDTO: Codable, Equatable, Identifiable, Sendabl
     enum CodingKeys: String, CodingKey {
         case sessionKey = "session_key"
         case sessionTitle = "session_title"
+        case deviceName = "device_name"
         case providerId = "provider_id"
         case modelId = "model_id"
         case projectLabel = "project_label"
@@ -729,6 +731,8 @@ public struct OverviewReportDTO: Codable, Equatable, Sendable {
     public let todayTokensDeltaPct: Double?
     public let todayCostDeltaPct: Double?
     public let todayHourlyPulse: [TimeBucketPointDTO]
+    public let todayHourlyProviderSeries: [TrendSeriesDTO]
+    public let todayHourlyModelSeries: [TrendSeriesDTO]
     public let cacheHitRatio: Double
     public let avgOutputTps: Double
     public let peakOutputTps: Double
@@ -759,6 +763,8 @@ public struct OverviewReportDTO: Codable, Equatable, Sendable {
         case todayTokensDeltaPct = "today_tokens_delta_pct"
         case todayCostDeltaPct = "today_cost_delta_pct"
         case todayHourlyPulse = "today_hourly_pulse"
+        case todayHourlyProviderSeries = "today_hourly_provider_series"
+        case todayHourlyModelSeries = "today_hourly_model_series"
         case cacheHitRatio = "cache_hit_ratio"
         case avgOutputTps = "avg_output_tps"
         case peakOutputTps = "peak_output_tps"
@@ -807,6 +813,8 @@ public struct OverviewReportDTO: Codable, Equatable, Sendable {
         self.seriesGranularity = try container.decode(String.self, forKey: .seriesGranularity)
         self.series = try container.decode([TimeBucketPointDTO].self, forKey: .series)
         self.providerSeries = try container.decode([TrendSeriesDTO].self, forKey: .providerSeries)
+        self.todayHourlyProviderSeries = try container.decodeIfPresent([TrendSeriesDTO].self, forKey: .todayHourlyProviderSeries) ?? providerSeries
+        self.todayHourlyModelSeries = try container.decodeIfPresent([TrendSeriesDTO].self, forKey: .todayHourlyModelSeries) ?? []
         self.providers = try container.decode([ProviderSummaryRowDTO].self, forKey: .providers)
         self.providerShares = try container.decode([UsageShareItemDTO].self, forKey: .providerShares)
         self.topModelShares = try container.decode([UsageShareItemDTO].self, forKey: .topModelShares)

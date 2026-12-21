@@ -2,6 +2,192 @@
   "sourceLanguage": "zh-Hans",
   "version": "1.0",
   "strings": {
+    "appearance.translucent": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Translucent" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "半透明" } }
+      }
+    },
+    "appearance.wallpaper": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Background image" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义背景" } }
+      }
+    },
+    "wallpaper.choose": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose Photo" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择照片" } }
+      }
+    },
+    "wallpaper.edit": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Edit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑" } }
+      }
+    },
+    "wallpaper.remove": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Remove" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除" } }
+      }
+    },
+    "wallpaper.confirm": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Remove the background image?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除自定义背景？" } }
+      }
+    },
+    "wallpaper.error": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t update the background. Try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法更新背景，请重试" } }
+      }
+    },
+    "wallpaper.zoom": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Zoom" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缩放" } }
+      }
+    },
+    "wallpaper.rotate": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rotate" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "旋转" } }
+      }
+    },
+    "wallpaper.flip": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Flip" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "翻转" } }
+      }
+    },
+    "wallpaper.reset": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还原" } }
+      }
+    },
+    "wallpaper.crop": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Crop Background" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "裁剪背景" } }
+      }
+    },
+    "wallpaper.cancel": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cancel" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消" } }
+      }
+    },
+    "wallpaper.apply": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Apply" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用" } }
+      }
+    },
+    "wallpaper.left": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move photo left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "向左移动照片" } }
+      }
+    },
+    "wallpaper.right": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move photo right" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "向右移动照片" } }
+      }
+    },
+    "wallpaper.up": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move photo up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "向上移动照片" } }
+      }
+    },
+    "wallpaper.down": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move photo down" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "向下移动照片" } }
+      }
+    },
+    "wallpaper.preview": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Drag or zoom the photo to crop it" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动和缩放照片以裁剪" } }
+      }
+    },
+    "settings.jump": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Jump to section" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "跳到设置分区" } }
+      }
+    },
+    "activity.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recent Activity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近活动" } }
+      }
+    },
+    "activity.window": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last 15 min" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近 15 分钟" } }
+      }
+    },
+    "overview.collapse": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show less" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "收起" } }
+      }
+    },
+    "activity.more": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show %lld more" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "再显示 %lld 项活动" } }
+      }
+    },
+    "activity.active": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Active" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "活跃中" } }
+      }
+    },
+    "activity.recent": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recent" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期" } }
+      }
+    },
+    "activity.today": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Today %@ tok" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 %@ tok" } }
+      }
+    },
+    "activity.mean": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hourly average %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该小时均速 %@" } }
+      }
+    },
+    "overview.pulse.group": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Group by" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分组" } }
+      }
+    },
+    "overview.pulse.other": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Other" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "其他" } }
+      }
+    },
+    "overview.providers.idle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show %lld idle providers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示 %lld 个闲置服务商" } }
+      }
+    },
     "accounts.payg.apikey_switched_placeholder": {
       "localizations": {
         "en": {
@@ -334,10 +520,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "数据库打开异常" } }
       }
     },
-    "overview.hero.today": {
+    "overview.hero.today_tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's Spend" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日花费" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Today's Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 Token 消耗" } }
       }
     },
     "overview.hero.period": {
@@ -1080,8 +1266,8 @@
     },
     "widget.overview.desc": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's spend, provider shares, and quota windows." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看今日花费、服务商分布与订阅配额。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Today's tokens, provider shares, and quota windows." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看今日 Token、服务商分布与订阅配额。" } }
       }
     },
     "widget.lockscreen.title": {
@@ -1092,8 +1278,8 @@
     },
     "widget.lockscreen.desc": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Lock screen spend and quota progress." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "锁屏查看今日花销与订阅配额进度。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Lock screen tokens and quota progress." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "锁屏查看今日 Token 与订阅配额进度。" } }
       }
     },
     "widget.refresh.title": {
@@ -1108,10 +1294,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步并刷新桌面小组件数据。" } }
       }
     },
-    "widget.today_cost": {
+    "widget.today_tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日花费" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Today's Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 Token" } }
       }
     },
     "widget.today_overview": {
@@ -1330,58 +1516,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "较昨日" } }
       }
     },
-    "backdrop.aurora_slate.title": {
+    "overview.metric.today_cost": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Aurora Slate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "极光石板" } }
-      }
-    },
-    "backdrop.aurora_slate.subtitle": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cool Indigo & Emerald" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "靛蓝 / 翠绿冷调微光" } }
-      }
-    },
-    "backdrop.obsidian_mist.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Obsidian Mist" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "黑曜薄雾" } }
-      }
-    },
-    "backdrop.obsidian_mist.subtitle": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Muted Violet & Slate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "灰紫 / 岩灰低饱和雾光" } }
-      }
-    },
-    "backdrop.nordic_frost.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Nordic Frost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "北欧霜蓝" } }
-      }
-    },
-    "backdrop.nordic_frost.subtitle": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ice Cyan & Cobalt" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "冰青 / 钴蓝清冽视域" } }
-      }
-    },
-    "backdrop.amber_dusk.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Amber Dusk" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "琥珀暮光" } }
-      }
-    },
-    "backdrop.amber_dusk.subtitle": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Warm Amber & Crimson" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暖金 / 霞红克制氛围" } }
-      }
-    },
-    "overview.metric.today_tokens": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 Tokens" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Today's Equiv. Cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日等效费用" } }
       }
     },
     "overview.metric.tps_live": {
@@ -1446,8 +1584,8 @@
     },
     "overview.providers.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Provider Spend" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商花费" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Provider Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商用量" } }
       }
     },
     "overview.pulse.title": {
@@ -1840,7 +1978,7 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存命中" } }
       }
     },
-    "models.highlight.top_cost": {
+    "models.highlight.top_model": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Top Model" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "主力模型" } }
@@ -1892,6 +2030,12 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%lld models" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 模型" } }
+      }
+    },
+    "models.providers.usage_a11y": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ tokens, %@ of all tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ Token，占 Token 总量 %@" } }
       }
     },
     "models.table.title": {

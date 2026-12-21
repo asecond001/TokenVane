@@ -29,6 +29,9 @@ public struct OverviewView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var store: AppStore
     @State private var shareMetric: OverviewShareMetric = .tokens
+    @State private var wide = false
+    @State private var showIdle = false
+    @State private var pulseDimension = StackDimensionDTO.provider
     @State private var showingSpeedPopover = false
 
     public init(store: AppStore) {
@@ -43,20 +46,29 @@ public struct OverviewView: View {
                 } else if !store.syncConfigConfigured && (store.bootstrap?.syncedDevices.isEmpty ?? true) {
                     unpairedEmptyBanner
                 } else {
-                    heroMetricsCard
-                    intradayPulseCard
+                    let layout = wide && dynamicTypeSize < .xxLarge
+                        ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+                        : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                    layout {
+                        heroMetricsCard
+                        intradayPulseCard
+                    }
+                    if let sessions = store.overview?.activeSessions, !sessions.isEmpty {
+                        RecentActivityCard(sessions: sessions, currency: store.currency, rate: store.usdToCnyRate)
+                    }
+                    topQuotasCard
                     sharesBreakdownCard
                     syncedDevicesPulseCard
                     if !(store.overview?.providers.isEmpty ?? true) {
                         providerSummaryCard
                     }
-                    topQuotasCard
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+            .padding(.horizontal, 11)
+            .padding(.top, 12)
             .padding(.bottom, 28)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 780 } action: { wide = $0 }
         .refreshable {
             await store.triggerManualSync()
         }
@@ -101,36 +113,37 @@ public struct OverviewView: View {
 
     private var heroMetricsCard: some View {
         let ov = store.overview
-        let rate = store.usdToCnyRate
-        let cur = store.currency
         let speeds = ov?.liveModelSpeeds ?? []
         let hasLiveSpeed = !speeds.isEmpty && (ov?.latestOutputTps ?? 0) > 0
         let liveTps: Double? = hasLiveSpeed ? ov?.latestOutputTps : nil
+        let largeText = dynamicTypeSize >= .xxLarge
+        let heroLayout = largeText
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
 
         return VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 12) {
+            heroLayout {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.tr("overview.hero.today", default: "今日花费"))
+                    Text(L10n.tr("overview.hero.today_tokens", default: "今日 Token 消耗"))
                         .font(.subheadline.weight(.medium))
                         .tracking(VaneTypography.Tracking.label)
                         .foregroundStyle(.secondary)
 
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(TokenVaneFormatters.formatCurrency(ov?.todayCostMicroUsd ?? 0, currency: cur, rateString: rate))
-                            .font(.system(size: 32, weight: .bold))
-                            .tracking(VaneTypography.Tracking.kpi)
-                            .rollingMetrics(ov?.todayCostMicroUsd)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .accessibilityIdentifier("overview.totalCost")
-
-                        DeltaBadge(percent: ov?.todayCostDeltaPct, prefix: "", style: .pill)
+                    // The change moves below the number before the number loses its unit.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            heroTokens(ov)
+                            heroDelta(ov)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            heroTokens(ov)
+                            heroDelta(ov)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 5) {
+                VStack(alignment: largeText ? .leading : .trailing, spacing: 5) {
                     Text(L10n.tr("overview.metric.tps_live", default: "实时速率"))
                         .font(.caption2)
                         .tracking(VaneTypography.Tracking.label)
@@ -151,6 +164,7 @@ public struct OverviewView: View {
                             .tracking(VaneTypography.Tracking.label)
                             .rollingMetrics(liveTps)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             if !speeds.isEmpty {
                                 Image(systemName: "chevron.down")
                                     .font(.caption2)
@@ -176,11 +190,9 @@ public struct OverviewView: View {
                 }
             }
 
+            HairlineDivider()
             LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 16),
-                    GridItem(.flexible(), spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 16)
-                ],
+                columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
                 alignment: .leading,
                 spacing: 16
             ) {
@@ -188,6 +200,20 @@ public struct OverviewView: View {
             }
         }
         .surfaceCard()
+    }
+
+    private func heroTokens(_ ov: OverviewReportDTO?) -> some View {
+        Text(TokenVaneFormatters.formatCompactTokens(ov?.todayTokens ?? 0))
+            .font(.system(size: 32, weight: .bold))
+            .tracking(VaneTypography.Tracking.kpi)
+            .rollingMetrics(ov?.todayTokens)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityIdentifier("overview.totalTokens")
+    }
+
+    private func heroDelta(_ ov: OverviewReportDTO?) -> some View {
+        DeltaBadge(percent: ov?.todayTokensDeltaPct, prefix: "", style: .pill)
     }
 
     @ViewBuilder
@@ -246,17 +272,18 @@ public struct OverviewView: View {
         let cur = store.currency
 
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.tr("overview.metric.today_tokens", default: "今日 Tokens"))
+            Text(L10n.tr("overview.metric.today_cost", default: "今日等效费用"))
                 .font(.caption2)
                 .tracking(VaneTypography.Tracking.label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text(TokenVaneFormatters.formatCompactTokens(ov?.todayTokens ?? 0))
+            Text(TokenVaneFormatters.formatCurrency(ov?.todayCostMicroUsd ?? 0, currency: cur, rateString: rate))
                 .font(.headline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.kpi)
-                .rollingMetrics(ov?.todayTokens)
+                .rollingMetrics(ov?.todayCostMicroUsd)
                 .lineLimit(1)
-            DeltaBadge(percent: ov?.todayTokensDeltaPct)
+                .minimumScaleFactor(0.7)
+            DeltaBadge(percent: ov?.todayCostDeltaPct)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -339,7 +366,17 @@ public struct OverviewView: View {
         let pulsePoints = (store.overview?.todayHourlyPulse.isEmpty == false
             ? store.overview?.todayHourlyPulse
             : store.overview?.series) ?? []
-        let segments = buildPulseSegments(from: pulsePoints)
+        let dayStart = pulsePoints.first.map { Date(timeIntervalSince1970: Double($0.bucketStartMs) / 1000) }
+            ?? Calendar.current.startOfDay(for: Date())
+        let segments = pulseDimension == .tokenType ? buildPulseSegments(from: pulsePoints) : groupedPulse
+        let labels = segments.reduce(into: [String]()) { result, segment in
+            if !result.contains(segment.typeLabel) { result.append(segment.typeLabel) }
+        }
+        let colors = labels.enumerated().map { index, label in
+            let key = segments.first { $0.typeLabel == label }?.typeKey ?? label
+            if key == "__rest" { return Color.gray }
+            return TokenVaneFormatters.seriesColor(dimensionKey: pulseDimension.rawValue, seriesKey: key, index: index)
+        }
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -347,10 +384,14 @@ public struct OverviewView: View {
                     .font(.subheadline.weight(.semibold))
                     .tracking(VaneTypography.Tracking.title)
                 Spacer()
-                Text(L10n.tr("overview.pulse.granularity", default: "按小时"))
-                    .font(.caption2)
-                    .tracking(VaneTypography.Tracking.label)
-                    .foregroundStyle(.secondary)
+                Picker(L10n.tr("overview.pulse.group", default: "分组"), selection: $pulseDimension) {
+                    ForEach(StackDimensionDTO.allCases, id: \.self) { value in
+                        Text(value.label).tag(value)
+                    }
+                }
+                .pickerStyle(.menu)
+                .font(.caption)
+                .accessibilityIdentifier("overview.pulseGroup")
             }
 
             if segments.isEmpty {
@@ -367,12 +408,8 @@ public struct OverviewView: View {
                     .cornerRadius(4)
                     .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "类型"), seg.typeLabel))
                 }
-                .chartForegroundStyleScale([
-                    "Input": TokenVaneFormatters.tokenTypeColor("input"),
-                    "Output": TokenVaneFormatters.tokenTypeColor("output"),
-                    "Cache Read": TokenVaneFormatters.tokenTypeColor("cache_read"),
-                    "Cache Write": TokenVaneFormatters.tokenTypeColor("cache_write")
-                ])
+                .chartXScale(domain: dayStart...dayStart.addingTimeInterval(86_400))
+                .chartForegroundStyleScale(domain: labels, range: colors)
                 .chartLegend(position: .bottom, alignment: .leading)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .hour, count: 4)) { value in
@@ -406,6 +443,32 @@ public struct OverviewView: View {
             }
         }
         .surfaceCard()
+    }
+
+    private var groupedPulse: [IntradayPulseSegment] {
+        let byModel = pulseDimension == .model
+        let series = (byModel ? store.overview?.todayHourlyModelSeries : store.overview?.todayHourlyProviderSeries) ?? []
+        var result = [IntradayPulseSegment]()
+        var other = [Int64: Double]()
+        for (index, item) in series.filter({ $0.totalTokens > 0 }).enumerated() {
+            let label = byModel ? (item.label.isEmpty ? item.key : item.label)
+                                : TokenVaneFormatters.providerDisplayName(item.key)
+            for point in item.points {
+                let ms = point.bucketStartMs
+                if byModel && index >= 6 {
+                    other[ms, default: 0] += Double(point.tokens)
+                } else {
+                    result.append(IntradayPulseSegment(bucketStartMs: ms, date: Date(timeIntervalSince1970: Double(ms) / 1000),
+                                                       typeKey: item.key, typeLabel: label, tokens: Double(point.tokens)))
+                }
+            }
+        }
+        for ms in other.keys.sorted() {
+            result.append(IntradayPulseSegment(bucketStartMs: ms, date: Date(timeIntervalSince1970: Double(ms) / 1000),
+                                               typeKey: "__rest", typeLabel: L10n.tr("overview.pulse.other", default: "其他"),
+                                               tokens: other[ms] ?? 0))
+        }
+        return result
     }
 
     private func buildPulseSegments(from points: [TimeBucketPointDTO]) -> [IntradayPulseSegment] {
@@ -557,18 +620,18 @@ public struct OverviewView: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
-                            Text(TokenVaneFormatters.formatCurrency(dev.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                            Text(TokenVaneFormatters.formatCompactTokens(dev.todayTokens))
                                 .font(.subheadline.weight(.medium))
-                                .rollingMetrics(dev.todayCostMicroUsd)
+                                .rollingMetrics(dev.todayTokens)
                             Text(
                                 L10n.trFormat(
                                     "overview.devices.today_prefix",
                                     default: "今日 %@",
-                                    TokenVaneFormatters.formatCompactTokens(dev.todayTokens)
+                                    TokenVaneFormatters.formatCurrency(dev.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)
                                 )
                             )
                             .font(.caption2)
-                            .rollingMetrics(dev.todayTokens)
+                            .rollingMetrics(dev.todayCostMicroUsd)
                             .foregroundStyle(.secondary)
                         }
                     }
@@ -583,10 +646,11 @@ public struct OverviewView: View {
     }
 
     private var providerSummaryCard: some View {
-        let rows = (store.overview?.providers ?? [])
-            .filter { $0.todayTokens > 0 || $0.monthTokens > 0 }
+        let all = store.overview?.providers ?? []
+        let active = all.filter { $0.todayTokens > 0 || $0.monthTokens > 0 || $0.activeWindowUsedPercent != nil || $0.lastError?.isEmpty == false }
+        let rows = showIdle || active.isEmpty ? all : active
         return VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("overview.providers.title", default: "服务商花费"))
+            Text(L10n.tr("overview.providers.title", default: "服务商用量"))
                 .font(.subheadline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.title)
             if rows.isEmpty {
@@ -618,19 +682,23 @@ public struct OverviewView: View {
                                         .background(severityColor.opacity(0.11), in: Capsule(style: .continuous))
                                 }
                             }
-                            Text("今日 \(TokenVaneFormatters.formatCompactTokens(row.todayTokens)) · 本月 \(TokenVaneFormatters.formatCompactTokens(row.monthTokens))")
+                            if let error = row.lastError, !error.isEmpty {
+                                Text(error).font(.caption2).foregroundStyle(SemanticColors.statusDanger)
+                                    .lineLimit(2)
+                            }
+                            Text("今日 \(TokenVaneFormatters.formatCurrency(row.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · 本月 \(TokenVaneFormatters.formatCurrency(row.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
                                 .font(.caption2)
-                                .rollingMetrics(row.todayTokens)
+                                .rollingMetrics(row.todayCostMicroUsd)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
-                            Text(TokenVaneFormatters.formatCurrency(row.todayCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                            Text(TokenVaneFormatters.formatCompactTokens(row.todayTokens))
                                 .font(.subheadline.weight(.medium))
-                                .rollingMetrics(row.todayCostMicroUsd)
-                            Text("本月 \(TokenVaneFormatters.formatCurrency(row.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
+                                .rollingMetrics(row.todayTokens)
+                            Text("本月 \(TokenVaneFormatters.formatCompactTokens(row.monthTokens))")
                                 .font(.caption2)
-                                .rollingMetrics(row.monthCostMicroUsd)
+                                .rollingMetrics(row.monthTokens)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -640,12 +708,22 @@ public struct OverviewView: View {
                     }
                 }
             }
+            if !active.isEmpty && all.count > active.count {
+                Button(showIdle ? L10n.tr("overview.collapse", default: "收起")
+                       : L10n.trFormat("overview.providers.idle", default: "显示 %lld 个闲置服务商", Int64(all.count - active.count))) {
+                    showIdle.toggle()
+                }
+                .font(.caption.weight(.medium))
+            }
         }
         .surfaceCard()
     }
 
     private var topQuotasCard: some View {
-        let sorted = (store.bootstrap?.mergedSubscriptions ?? [])
+        let subscriptions = store.selectedDeviceId.map { device in
+            (store.bootstrap?.remoteSubscriptions ?? []).filter { $0.deviceId == device }
+        } ?? store.bootstrap?.mergedSubscriptions ?? []
+        let sorted = subscriptions.filter { store.selectedProviderId == nil || $0.providerId == store.selectedProviderId }
             .sorted { $0.usedPercent > $1.usedPercent }
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -658,7 +736,7 @@ public struct OverviewView: View {
                 }
                 .font(.caption.weight(.medium))
                 .tracking(VaneTypography.Tracking.label)
-                .foregroundStyle(store.themeAccentColor)
+                .foregroundStyle(.tint)
             }
 
             if sorted.isEmpty {

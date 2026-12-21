@@ -217,6 +217,7 @@ public final class AppStore {
     private static let themeAccentHexKey = "tokenvane.theme.accent_hex"
     private static let rejectedPaygKeysKey = "tokenvane.payg.rejected_key_account_ids"
 
+    let appearance: WorkspaceAppearance
     public var selectedTab: MainTab = .overview
     public var selectedAnalyticsSubMode: AnalyticsSubMode = .trends
     public var selectedDeviceId: String? = nil
@@ -249,7 +250,11 @@ public final class AppStore {
     public var paygAccounts: [PaygAccountStatusDTO] = []
     public var connectionState: SyncConnectionState = .offline
     public var pinnedWatchKeys: Set<String> = []
-    public var lastErrorMessage: String?
+    public var lastErrorMessage: String? {
+        didSet {
+            if lastErrorMessage != nil { errorRevision &+= 1 }
+        }
+    }
     public var isLoading = false
     public var isSyncingCatalogs = false
     public var isProvisioning = false
@@ -313,6 +318,8 @@ public final class AppStore {
     private var monthlyGeneration = 0
     private var modelsGeneration = 0
     private var overviewGeneration = 0
+    /// Counts reported errors, so that a refresh only clears the ones it started after.
+    private var errorRevision = 0
 
     /// Epoch bumped whenever underlying DB/sync/preferences change; rangeRevision tracks scope/time changes.
     private var dataEpoch = 0
@@ -355,6 +362,7 @@ public final class AppStore {
         self.customStartDate = cal.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
         self.customEndDate = todayStart
         self.userDefaults = userDefaults
+        self.appearance = WorkspaceAppearance(defaults: userDefaults)
         self.isDemoMode = demoMode
         self.stageDemoPairing = stageDemoPairing
         self.manualRateDraft = userDefaults.string(forKey: Self.manualRateDraftKey) ?? "7.25"
@@ -544,6 +552,15 @@ public final class AppStore {
     /// - Parameter includingWidgets: widgets, Live Activities and reset alerts follow with every regular sync;
     ///   refreshing them for each live number would cost battery without a visible gain.
     public func reloadAllData(includingWidgets: Bool = true) async {
+        await reloadAllData(includingWidgets: includingWidgets) { core, filter in
+            try await core.queryOverview(filter: filter)
+        }
+    }
+
+    func reloadAllData(
+        includingWidgets: Bool,
+        queryOverview: @Sendable (CoreClientActor, AnalyticsFilterDTO) async throws -> OverviewReportDTO
+    ) async {
         guard let core else { return }
         // Stays set if a live number supersedes this reload, so the one that finishes takes care of it.
         if includingWidgets { widgetRefreshPending = true }
@@ -555,6 +572,7 @@ public final class AppStore {
         modelsGeneration &+= 1
         overviewGeneration &+= 1
         let generation = reloadGeneration
+        let errorRev = errorRevision
         let tGen = trendsGeneration
         let mGen = monthlyGeneration
         let mdGen = modelsGeneration
@@ -574,6 +592,7 @@ public final class AppStore {
             }
 
             let filter = currentFilter
+            let ovGen = overviewGeneration
             let ovFilter = overviewTodayFilter
             let trendsQuery = TrendsQueryDTO(
                 filter: filter,
@@ -582,7 +601,7 @@ public final class AppStore {
             )
             let monthlyQuery = makeMonthlyQuery(from: filter)
 
-            async let ov = core.queryOverview(filter: ovFilter)
+            async let ov = queryOverview(core, ovFilter)
             async let tr = core.queryTrends(query: trendsQuery)
             async let mo = core.queryMonthly(query: monthlyQuery)
             async let md = core.queryModelsPricing(filter: filter)
@@ -609,7 +628,10 @@ public final class AppStore {
             guard generation == reloadGeneration else { return }
 
             self.bootstrap = boot
-            self.overview = results.0
+            // A scope change refreshes just the overview, without cancelling the rest of this sync.
+            if ovGen == overviewGeneration {
+                self.overview = results.0
+            }
             if tGen == trendsGeneration {
                 self.trends = results.1
                 self.previousPeriodTrends = prevTrends
@@ -634,7 +656,7 @@ public final class AppStore {
             self.subscriptionTemplates = results.6
             self.paygAccounts = results.7
             self.latestPairingURI = buildCurrentPairingURI(from: boot)
-            self.lastErrorMessage = nil
+            clearError(ifUnchangedSince: errorRev)
 
             if widgetRefreshPending && !isDemoMode && !stageDemoPairing {
                 widgetRefreshPending = false
@@ -651,6 +673,11 @@ public final class AppStore {
                 self.lastErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Keeps an error that was reported while the refresh was still running.
+    private func clearError(ifUnchangedSince revision: Int) {
+        if revision == errorRevision { lastErrorMessage = nil }
     }
 
     private func invalidateReportCaches() {
@@ -680,6 +707,7 @@ public final class AppStore {
         guard let core else { return }
         trendsGeneration &+= 1
         let gen = trendsGeneration
+        let errorRev = errorRevision
         let targetRev = rangeRevision
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
@@ -716,7 +744,7 @@ public final class AppStore {
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
-            self.lastErrorMessage = nil
+            clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == trendsGeneration {
                 self.lastErrorMessage = error.localizedDescription
@@ -728,6 +756,7 @@ public final class AppStore {
         guard let core else { return }
         monthlyGeneration &+= 1
         let gen = monthlyGeneration
+        let errorRev = errorRevision
         let targetRev = rangeRevision
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
@@ -754,7 +783,7 @@ public final class AppStore {
             if targetRev == rangeRevision {
                 loadedMonthlyRangeRevision = targetRev
             }
-            self.lastErrorMessage = nil
+            clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == monthlyGeneration {
                 self.lastErrorMessage = error.localizedDescription
@@ -766,6 +795,7 @@ public final class AppStore {
         guard let core else { return }
         modelsGeneration &+= 1
         let gen = modelsGeneration
+        let errorRev = errorRevision
         let targetRev = rangeRevision
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
@@ -795,7 +825,7 @@ public final class AppStore {
             if targetRev == rangeRevision {
                 loadedModelsRangeRevision = targetRev
             }
-            self.lastErrorMessage = nil
+            clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == modelsGeneration {
                 self.lastErrorMessage = error.localizedDescription
@@ -830,15 +860,24 @@ public final class AppStore {
         }
     }
 
-    private func reloadOverviewOnly() async {
+    func reloadOverviewOnly() async {
+        await reloadOverviewOnly { core, filter in
+            try await core.queryOverview(filter: filter)
+        }
+    }
+
+    func reloadOverviewOnly(
+        queryOverview: @Sendable (CoreClientActor, AnalyticsFilterDTO) async throws -> OverviewReportDTO
+    ) async {
         guard let core else { return }
         overviewGeneration &+= 1
         let gen = overviewGeneration
+        let errorRev = errorRevision
         do {
-            let report = try await core.queryOverview(filter: overviewTodayFilter)
+            let report = try await queryOverview(core, overviewTodayFilter)
             guard gen == overviewGeneration else { return }
             self.overview = report
-            self.lastErrorMessage = nil
+            clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == overviewGeneration {
                 self.lastErrorMessage = error.localizedDescription
@@ -1042,17 +1081,17 @@ public final class AppStore {
     public func selectDevice(_ deviceId: String?) async {
         selectedDeviceId = deviceId
         rangeRevision &+= 1
-        async let ov: Void = reloadOverviewOnly()
         async let visible: Void = reloadVisibleRangeData()
-        _ = await (ov, visible)
+        await reloadOverviewOnly()
+        await visible
     }
 
     public func selectProvider(_ providerId: String?) async {
         selectedProviderId = providerId
         rangeRevision &+= 1
-        async let ov: Void = reloadOverviewOnly()
         async let visible: Void = reloadVisibleRangeData()
-        _ = await (ov, visible)
+        await reloadOverviewOnly()
+        await visible
     }
 
     public func selectTimeRange(_ range: TimeRangePreset) async {
@@ -1308,17 +1347,11 @@ public final class AppStore {
 
     public func toggleLiveActivityWatch(for sub: RemoteSubscriptionSnapshotDTO) async {
         liveActivityFeedback = nil
-        let todayCost = TokenVaneFormatters.formatCurrency(
-            overview?.todayCostMicroUsd ?? 0,
-            currency: currency,
-            rateString: usdToCnyRate
-        )
         do {
             _ = try await LiveActivityManager.shared.toggleWatch(
                 subscription: accountRow(for: sub),
                 among: bootstrap?.mergedSubscriptions ?? [],
-                todayCostFormatted: todayCost,
-                latestTps: overview?.latestOutputTps
+                snapshot: { [core] in try? await core?.buildWidgetSnapshot() }
             )
             pinnedWatchKeys = LiveActivityManager.shared.watchedRowIds(in: bootstrap?.mergedSubscriptions ?? [])
         } catch let err as LiveActivityError {
@@ -1359,16 +1392,6 @@ public final class AppStore {
 
     public func setThemeAccentColor(_ color: Color) {
         setThemeAccentHex(ThemeColorCodec.hex(from: color))
-    }
-
-    public func setBackdrop(mode: String, presetId: String, opacity: Double) async {
-        await applyPreferencesPatch(
-            MobilePreferencesPatchDTO(
-                bgMode: mode,
-                bgPresetId: presetId,
-                bgOpacity: opacity
-            )
-        )
     }
 
     @discardableResult

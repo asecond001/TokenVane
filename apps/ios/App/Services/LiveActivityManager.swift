@@ -47,11 +47,43 @@ public final class LiveActivityManager {
         return resetDate > now ? resetDate : now.addingTimeInterval(60)
     }
 
+    /// Without a snapshot the quota still updates; today's usage keeps what was shown earlier the same day, or is
+    /// left blank. It never becomes a zero.
+    static func makeState(
+        for row: RemoteSubscriptionSnapshotDTO,
+        snapshot: WidgetDashboardSnapshot?,
+        previous: CodingSessionAttributes.ContentState?,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> CodingSessionAttributes.ContentState {
+        // The asynchronous snapshot read can finish after midnight.
+        let today = snapshot.flatMap { data -> WidgetDashboardSnapshot? in
+            if let key = data.dayKey, !key.isEmpty {
+                return key == TokenVaneFormatters.formatDayKey(now, timeZone: calendar.timeZone) ? data : nil
+            }
+            let generated = Date(timeIntervalSince1970: Double(data.generatedAtMs) / 1000)
+            return calendar.isDate(generated, inSameDayAs: now) ? data : nil
+        }
+        let earlierToday = previous.flatMap {
+            calendar.isDate(Date(timeIntervalSince1970: $0.updatedAtEpochSeconds), inSameDayAs: now) ? $0 : nil
+        }
+        let cost = today.map {
+            TokenVaneFormatters.formatCurrency($0.todayCostMicroUsd, currency: $0.currency, rateString: $0.usdToCnyRate)
+        }
+        return CodingSessionAttributes.ContentState(
+            usedPercent: row.usedPercent,
+            resetsAtEpochSeconds: row.resetsAtMs.flatMap { $0 > 0 ? TimeInterval($0) / 1000.0 : nil },
+            todayTokens: today?.todayTokens ?? earlierToday?.todayTokens,
+            todayCostFormatted: cost ?? earlierToday?.todayCostFormatted ?? "—",
+            latestTps: today?.latestOutputTps,
+            updatedAtEpochSeconds: now.timeIntervalSince1970
+        )
+    }
+
     public func toggleWatch(
         subscription: RemoteSubscriptionSnapshotDTO,
         among rows: [RemoteSubscriptionSnapshotDTO],
-        todayCostFormatted: String,
-        latestTps: Double?
+        snapshot: () async -> WidgetDashboardSnapshot?
     ) async throws -> Bool {
         // Two devices on one account may each have been pinned before their rows were merged.
         let existing = Activity<CodingSessionAttributes>.activities.filter {
@@ -78,16 +110,14 @@ public final class LiveActivityManager {
             windowId: subscription.windowId,
             windowLabel: TokenVaneFormatters.formatWindowLabel(subscription.windowLabel)
         )
-        let normalizedResetMs = subscription.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
+        let today = await snapshot()
+        // A second tap may have started it while the figures were read.
+        guard !Activity<CodingSessionAttributes>.activities.contains(where: {
+            row(followedBy: $0, in: rows)?.id == subscription.id
+        }) else { return true }
         let now = Date()
-        let state = CodingSessionAttributes.ContentState(
-            usedPercent: subscription.usedPercent,
-            resetsAtEpochSeconds: normalizedResetMs.map { TimeInterval($0) / 1000.0 },
-            todayCostFormatted: todayCostFormatted,
-            latestTps: latestTps,
-            updatedAtEpochSeconds: now.timeIntervalSince1970
-        )
-        let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
+        let state = Self.makeState(for: subscription, snapshot: today, previous: nil, now: now)
+        let staleDate = Self.computeStaleDate(resetsAtMs: subscription.resetsAtMs, now: now)
         let content = ActivityContent(state: state, staleDate: staleDate)
         let activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
         lineages[activity.id] = QuotaLineage(subscription)
@@ -98,32 +128,14 @@ public final class LiveActivityManager {
         subscriptions: [RemoteSubscriptionSnapshotDTO],
         snapshot: WidgetDashboardSnapshot?
     ) async {
-        let costFormatted: String
-        if let snapshot {
-            costFormatted = TokenVaneFormatters.formatCurrency(
-                snapshot.todayCostMicroUsd,
-                currency: snapshot.currency,
-                rateString: snapshot.usdToCnyRate
-            )
-        } else {
-            costFormatted = "$0.00"
-        }
-
-        let now = Date()
         let active = Set(Activity<CodingSessionAttributes>.activities.map(\.id))
         lineages = lineages.filter { active.contains($0.key) }
         for activity in Activity<CodingSessionAttributes>.activities {
             guard let match = row(followedBy: activity, in: subscriptions) else { continue }
             lineages[activity.id] = QuotaLineage(match)
-            let normalizedResetMs = match.resetsAtMs.flatMap { $0 > 0 ? $0 : nil }
-            let updatedState = CodingSessionAttributes.ContentState(
-                usedPercent: match.usedPercent,
-                resetsAtEpochSeconds: normalizedResetMs.map { TimeInterval($0) / 1000.0 },
-                todayCostFormatted: costFormatted,
-                latestTps: snapshot?.latestOutputTps,
-                updatedAtEpochSeconds: now.timeIntervalSince1970
-            )
-            let staleDate = Self.computeStaleDate(resetsAtMs: normalizedResetMs, now: now)
+            let now = Date()
+            let updatedState = Self.makeState(for: match, snapshot: snapshot, previous: activity.content.state, now: now)
+            let staleDate = Self.computeStaleDate(resetsAtMs: match.resetsAtMs, now: now)
             let content = ActivityContent(state: updatedState, staleDate: staleDate)
             await activity.update(content)
         }

@@ -106,7 +106,7 @@ private struct OverviewHomeWidgetEntryView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L10n.tr("widget.today_cost", default: "今日花费"))
+                Text(L10n.tr("widget.today_tokens", default: "今日 Token"))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -118,13 +118,13 @@ private struct OverviewHomeWidgetEntryView: View {
                 .buttonStyle(.plain)
             }
 
-            Text(cost)
+            Text(tokens)
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
-            Text("\(tokens) tokens")
+            Text(cost)
                 .font(.caption2)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -169,7 +169,7 @@ private struct OverviewHomeWidgetEntryView: View {
         let cost = TokenVaneFormatters.formatCurrency(snap.todayCostMicroUsd, currency: snap.currency, rateString: snap.usdToCnyRate)
 
         return HStack(spacing: 12) {
-            // Left column: Cost + Top 3 Providers
+            // Left column: Tokens + Top 3 Providers
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(L10n.tr("widget.today_overview", default: "今日总览"))
@@ -181,12 +181,8 @@ private struct OverviewHomeWidgetEntryView: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
+                widgetTokens(snap.todayTokens, font: .title2.weight(.bold))
                 Text(cost)
-                    .font(.title2.weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Text("\(TokenVaneFormatters.formatCompactTokens(snap.todayTokens)) tok")
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -282,12 +278,8 @@ private struct OverviewHomeWidgetEntryView: View {
                     Text(L10n.tr("widget.today_overview", default: "今日总览"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(todayCost)
-                        .font(.title2.weight(.bold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("\(TokenVaneFormatters.formatCompactTokens(snap.todayTokens)) tok · \(snap.todayRequests) req · \(TokenVaneFormatters.formatTps(snap.latestOutputTps))")
+                    widgetTokens(snap.todayTokens, font: .title2.weight(.bold))
+                    Text("\(todayCost) · \(snap.todayRequests) req · \(TokenVaneFormatters.formatTps(snap.latestOutputTps))")
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -306,11 +298,8 @@ private struct OverviewHomeWidgetEntryView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    widgetTokens(snap.monthTokens, font: .subheadline.weight(.bold))
                     Text(monthCost)
-                        .font(.subheadline.weight(.bold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                    Text("\(TokenVaneFormatters.formatCompactTokens(snap.monthTokens)) tok")
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -462,6 +451,19 @@ private struct OverviewHomeWidgetEntryView: View {
             return TokenVaneFormatters.formatCurrency(manual, currency: snap.currency, rateString: snap.usdToCnyRate)
         }
         return "—"
+    }
+
+    private func widgetTokens(_ tokens: Int64, font: Font) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(TokenVaneFormatters.formatCompactTokens(tokens))
+                .font(font)
+                .monospacedDigit()
+                .minimumScaleFactor(0.75)
+            Text(verbatim: "tok")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
     }
 
     private func widgetProviderBar(shares: [WidgetProviderShare]) -> some View {

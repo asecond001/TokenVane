@@ -5,6 +5,8 @@ public struct CodingSessionAttributes: ActivityAttributes, Sendable {
     public struct ContentState: Codable, Hashable, Sendable {
         public var usedPercent: Double
         public var resetsAtEpochSeconds: TimeInterval?
+        /// Missing in activities started by a version that only showed the cost.
+        public var todayTokens: Int64?
         public var todayCostFormatted: String
         public var latestTps: Double?
         public var updatedAtEpochSeconds: TimeInterval
@@ -14,15 +16,23 @@ public struct CodingSessionAttributes: ActivityAttributes, Sendable {
             return Date(timeIntervalSince1970: resetsAtEpochSeconds)
         }
 
+        /// Tokens first: when space runs out, the cost is what gets cut.
+        public var todayUsageFormatted: String {
+            guard let todayTokens else { return todayCostFormatted }
+            return "\(TokenVaneFormatters.formatCompactTokens(todayTokens)) tok · \(todayCostFormatted)"
+        }
+
         public init(
             usedPercent: Double,
             resetsAtEpochSeconds: TimeInterval?,
+            todayTokens: Int64?,
             todayCostFormatted: String,
             latestTps: Double?,
             updatedAtEpochSeconds: TimeInterval
         ) {
             self.usedPercent = usedPercent
             self.resetsAtEpochSeconds = resetsAtEpochSeconds
+            self.todayTokens = todayTokens
             self.todayCostFormatted = todayCostFormatted
             self.latestTps = latestTps
             self.updatedAtEpochSeconds = updatedAtEpochSeconds

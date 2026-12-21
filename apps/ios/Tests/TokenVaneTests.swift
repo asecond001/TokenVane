@@ -1023,6 +1023,95 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(store.usdToCnyRate, "7.35")
     }
 
+    /// An activity started before an update keeps decoding, and shows the cost until its first refresh.
+    func testLiveActivityStateLeadsWithTokensAndReadsOlderStates() throws {
+        let old = #"{"usedPercent":40,"todayCostFormatted":"$9.60","updatedAtEpochSeconds":0}"#
+        var state = try JSONDecoder().decode(CodingSessionAttributes.ContentState.self, from: Data(old.utf8))
+        XCTAssertNil(state.todayTokens)
+        XCTAssertEqual(state.todayUsageFormatted, "$9.60")
+
+        state.todayTokens = 3_420_000
+        XCTAssertEqual(state.todayUsageFormatted, "3.42M tok · $9.60")
+    }
+
+    /// A failed snapshot keeps today's usage, never turns it into a zero, and never carries it past midnight.
+    @MainActor
+    func testLiveActivityKeepsTodaysUsageWhenTheSnapshotFails() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let evening = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 23))!
+        func state(
+            used: Double,
+            snapshot: WidgetDashboardSnapshot?,
+            previous: CodingSessionAttributes.ContentState?,
+            at date: Date
+        ) -> CodingSessionAttributes.ContentState {
+            LiveActivityManager.makeState(
+                for: makeResetSub(used: used, resetsAt: nil, updatedAt: 0),
+                snapshot: snapshot, previous: previous, now: date, calendar: calendar
+            )
+        }
+
+        let snapshot = WidgetDashboardSnapshot(
+            generatedAtMs: Int64(evening.timeIntervalSince1970 * 1000), dayKey: "2026-12-21",
+            currency: "CNY", usdToCnyRate: "7.25",
+            todayTokens: 3_420_000, todayCostMicroUsd: 2_000_000, todayRequests: 1,
+            monthTokens: 3_420_000, monthCostMicroUsd: 2_000_000, activeDeviceCount: 1,
+            latestOutputTps: 80, lastSyncAtMs: nil, topProviders: [], primaryQuotas: []
+        )
+        let first = state(used: 40, snapshot: snapshot, previous: nil, at: evening)
+        XCTAssertEqual(first.todayUsageFormatted, "3.42M tok · ¥14.50")
+
+        let sameDay = state(used: 55, snapshot: nil, previous: first, at: evening.addingTimeInterval(1800))
+        XCTAssertEqual(sameDay.usedPercent, 55)
+        XCTAssertEqual(sameDay.todayUsageFormatted, "3.42M tok · ¥14.50")
+
+        let nextDay = state(used: 55, snapshot: nil, previous: sameDay, at: evening.addingTimeInterval(7200))
+        XCTAssertEqual(nextDay.todayUsageFormatted, "—")
+        let late = state(used: 60, snapshot: snapshot, previous: first, at: evening.addingTimeInterval(7200))
+        XCTAssertEqual(late.todayUsageFormatted, "—")
+        XCTAssertNil(late.latestTps)
+        XCTAssertEqual(state(used: 55, snapshot: nil, previous: nil, at: evening).todayUsageFormatted, "—")
+    }
+
+    /// Usage leads: a cheap model that did most of the work ranks above an expensive one.
+    func testModelComparisonRanksAndSharesByTokens() {
+        func model(_ provider: String, tokens: Int64, cost: Int64) -> ModelStatRowDTO {
+            ModelStatRowDTO(
+                modelId: "\(provider)-model",
+                providerId: provider,
+                requests: 1,
+                observableSteps: 1,
+                inputTokens: tokens,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                totalTokens: tokens,
+                cacheSavedMicroUsd: 0,
+                estimatedCostMicroUsd: cost,
+                costShareRatio: 0,
+                avgOutputTps: 0,
+                effectivePricing: nil
+            )
+        }
+        let report = ModelStatsReportDTO(
+            rows: [
+                model("claude_code", tokens: 250_000, cost: 9_000_000),
+                model("kimi_code", tokens: 750_000, cost: 1_000_000)
+            ],
+            totalCostMicroUsd: 10_000_000,
+            totalCacheSavedMicroUsd: 0,
+            catalog: []
+        )
+        let models = ModelComparisonBuilder.buildModelComparison(models: report, speed: nil)
+        XCTAssertEqual(models.map(\.providerId), ["kimi_code", "claude_code"])
+
+        let providers = ModelComparisonBuilder.buildProviderComparison(rows: models, speed: nil, models: report)
+        XCTAssertEqual(providers.map(\.providerId), ["kimi_code", "claude_code"])
+        XCTAssertEqual(providers.map(\.tokenShare), [0.75, 0.25])
+    }
+
     func testModelComparisonBuilderAndReceiptModelBuilderAndHeatmap() {
         let pricing = ModelPricingEntryDTO(
             modelPattern: "claude-sonnet-4-5",
@@ -1120,7 +1209,7 @@ final class TokenVaneTests: XCTestCase {
         let providers = ModelComparisonBuilder.buildProviderComparison(rows: builtModels, speed: speedReport, models: modelStats)
         XCTAssertEqual(providers.count, 2)
         XCTAssertEqual(providers.first?.providerId, "claude_code")
-        XCTAssertEqual(providers.first?.costShare ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(providers.first?.tokenShare ?? 0, 1.0, accuracy: 0.001)
 
         let shares: [UsageShareItemDTO] = (1...10).map { idx in
             UsageShareItemDTO(

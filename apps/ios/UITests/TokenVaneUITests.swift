@@ -32,8 +32,8 @@ final class TokenVaneUITests: XCTestCase {
         let app = makeApp(extraArguments: ["--uitest-seed-demo"])
         app.launch()
 
-        let totalCost = app.staticTexts["overview.totalCost"]
-        XCTAssertTrue(totalCost.waitForExistence(timeout: 6))
+        let totalTokens = app.staticTexts["overview.totalTokens"]
+        XCTAssertTrue(totalTokens.waitForExistence(timeout: 6))
 
         let filterPill = app.buttons["global.filterPill"]
         XCTAssertTrue(filterPill.waitForExistence(timeout: 3))
@@ -61,7 +61,29 @@ final class TokenVaneUITests: XCTestCase {
                 }
             }
         }
-        XCTAssertTrue(totalCost.waitForExistence(timeout: 4))
+        XCTAssertTrue(totalTokens.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testOverviewGroupingAndAppearanceShortcut() {
+        let app = makeApp(extraArguments: ["--uitest-seed-demo"])
+        app.launch()
+        let group = app.buttons["overview.pulseGroup"]
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        group.tap()
+        app.buttons["类型"].firstMatch.tap()
+        XCTAssertTrue(group.waitForExistence(timeout: 3))
+        if app.tabBars.buttons["设置"].exists {
+            app.tabBars.buttons["设置"].tap()
+        } else {
+            app.buttons["同步与设置"].firstMatch.tap()
+        }
+        app.buttons["settings.jump"].tap()
+        app.buttons["外观与通知"].firstMatch.tap()
+        let picker = app.buttons["settings.chooseWallpaper"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 4))
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(app.switches["settings.translucent"].exists)
     }
 
     @MainActor

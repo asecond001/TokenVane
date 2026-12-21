@@ -42,16 +42,23 @@ private struct QuotaLockScreenEntryView: View {
 
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.trFormat("widget.lock.today_prefix", default: "今日 %@ · %@", cost, tokens))
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    Text(L10n.trFormat("widget.lock.today_prefix", default: "今日 %@ · %@", tokens, cost))
+                    Text(L10n.trFormat("live.today_prefix", default: "今日 %@", tokens))
+                }
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
                 if let primary {
                     let remainingPct = TokenVaneFormatters.remainingPercent(fromUsed: primary.usedPercent)
                     ProgressView(value: min(1.0, max(0.0, remainingPct / 100.0)))
                         .progressViewStyle(.linear)
+                    let quota = "\(TokenVaneFormatters.formatWindowLabel(primary.windowLabel)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0)) ·"
                     HStack(spacing: 4) {
-                        Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatWindowLabel(primary.windowLabel)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0)) ·")
+                        ViewThatFits(in: .horizontal) {
+                            Text("\(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(quota)")
+                            Text("\(TokenVaneFormatters.providerShortCode(primary.providerId)) \(quota)")
+                        }
                         QuotaCountdownText(resetsAtMs: primary.resetsAtMs, referenceDate: entry.date)
                     }
                     .font(.caption2)
@@ -66,11 +73,18 @@ private struct QuotaLockScreenEntryView: View {
 
         default: // .accessoryInline
             if let primary {
-                Text("TV \(cost) · \(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0))")
-                    .monospacedDigit()
+                let remaining = TokenVaneFormatters.formatRemainingPercent(fromUsed: primary.usedPercent, decimals: 0)
+                ViewThatFits(in: .horizontal) {
+                    Text("TV \(tokens) tok · \(TokenVaneFormatters.providerDisplayName(primary.providerId)) \(remaining)")
+                    Text("\(tokens) · \(TokenVaneFormatters.providerShortCode(primary.providerId)) \(remaining)")
+                }
+                .monospacedDigit()
             } else {
-                Text("TV \(cost) · \(tokens)")
-                    .monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    Text("TV \(tokens) tok · \(cost)")
+                    Text("TV \(tokens) tok")
+                }
+                .monospacedDigit()
             }
         }
     }

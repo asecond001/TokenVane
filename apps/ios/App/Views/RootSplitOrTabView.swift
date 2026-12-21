@@ -4,6 +4,10 @@ public struct RootSplitOrTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: AppStore
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var settingsDestination: SettingsDestination?
     @State private var showingFilterSheet = false
 
     public init(store: AppStore) {
@@ -11,8 +15,7 @@ public struct RootSplitOrTabView: View {
     }
 
     private var backdropLayer: some View {
-        SemanticColors.surfaceCanvas
-            .ignoresSafeArea()
+        WorkspaceBackdrop(appearance: store.appearance, tab: store.selectedTab, accent: store.themeAccentColor)
     }
 
     public var body: some View {
@@ -24,8 +27,10 @@ public struct RootSplitOrTabView: View {
             }
         }
         .tracking(VaneTypography.Tracking.body)
-        .background(backdropLayer)
-        .tint(store.themeAccentColor)
+        .environment(\.workspaceOpacity, reduceTransparency || contrast == .increased || !store.appearance.translucent
+                     ? 1 : store.appearance.wallpaper == nil ? 0.85 : 0.76)
+        .task { await store.appearance.load() }
+        .tint(ThemeColorCodec.controlTint(forHex: store.themeAccentHex))
         .environment(\.vaneAccentColor, store.themeAccentColor)
         .environment(\.vaneAccentForeground, store.themeAccentForeground)
         .overlay(alignment: .top) {
@@ -117,7 +122,7 @@ public struct RootSplitOrTabView: View {
 
             Tab(MainTab.settings.title, systemImage: MainTab.settings.systemImage, value: MainTab.settings) {
                 iPhoneTabStack(tab: .settings) {
-                    SettingsView(store: store)
+                    SettingsView(store: store, destination: $settingsDestination)
                 }
             }
         }
@@ -129,7 +134,7 @@ public struct RootSplitOrTabView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 pageHeader(for: tab)
-                content()
+                content().modifier(WorkspaceSheet())
             }
             .background(backdropLayer)
             .toolbar(.hidden, for: .navigationBar)
@@ -160,10 +165,11 @@ public struct RootSplitOrTabView: View {
                     case .quotas:
                         QuotasAndModelsView(store: store)
                     case .settings:
-                        SettingsView(store: store)
+                        SettingsView(store: store, destination: $settingsDestination)
                     }
                 }
-                .animation(.snappy(duration: 0.22), value: store.selectedTab)
+                .modifier(WorkspaceSheet())
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: store.selectedTab)
             }
             .background(backdropLayer)
             .toolbar(.hidden, for: .navigationBar)
@@ -207,7 +213,7 @@ public struct RootSplitOrTabView: View {
     private func pageHeader(for tab: MainTab) -> some View {
         HStack(alignment: .center, spacing: 10) {
             Text(tab.navTitle)
-                .font(.system(size: 26, weight: .bold))
+                .font(.title2.weight(.bold))
                 .tracking(VaneTypography.Tracking.title)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -251,6 +257,17 @@ public struct RootSplitOrTabView: View {
                 .accessibilityIdentifier("global.filterPill")
 
             case .settings:
+                Menu {
+                    ForEach(SettingsDestination.allCases, id: \.self) { target in
+                        Button(target.title, systemImage: target.icon) { settingsDestination = target }
+                    }
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .frame(width: 36, height: 36)
+                        .liquidGlassControl()
+                }
+                .accessibilityLabel(L10n.tr("settings.jump", default: "跳到设置分区"))
+                .accessibilityIdentifier("settings.jump")
                 Button {
                     Task { await store.triggerManualSync() }
                 } label: {

@@ -422,16 +422,21 @@ public actor CoreClientActor {
     /// once per refresh cycle so the system widget reload budget is not exhausted.
     @discardableResult
     public func refreshWidgetSnapshot(reloadTimelines: Bool = true) throws -> WidgetDashboardSnapshot {
-        let raw = try engine.buildWidgetSnapshotJson(
-            nowMs: Self.nowMs(),
-            tzOffsetMinutes: Self.currentTzOffsetMinutes
-        )
-        let snapshot: WidgetDashboardSnapshot = try decodeJSON(raw)
+        let snapshot = try buildWidgetSnapshot()
         try AppGroupPaths.writeWidgetSnapshot(snapshot, to: snapshotURL)
         if reloadTimelines {
             WidgetCenter.shared.reloadAllTimelines()
         }
         return snapshot
+    }
+
+    /// Today's figures across all devices and providers, whatever the pages are filtered to.
+    public func buildWidgetSnapshot() throws -> WidgetDashboardSnapshot {
+        let raw = try engine.buildWidgetSnapshotJson(
+            nowMs: Self.nowMs(),
+            tzOffsetMinutes: Self.currentTzOffsetMinutes
+        )
+        return try decodeJSON(raw)
     }
 
     public func checkpointForSuspend() {

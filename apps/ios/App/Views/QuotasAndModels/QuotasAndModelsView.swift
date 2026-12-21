@@ -70,7 +70,7 @@ public struct QuotasAndModelsView: View {
                         .font(.caption.weight(.semibold))
                         .tracking(VaneTypography.Tracking.label)
                 }
-                .listRowBackground(SemanticColors.surfaceCard)
+                .listRowBackground(WorkspaceRowBackground())
             } else {
                 ForEach(planGroups) { group in
                     Section {
@@ -99,7 +99,7 @@ public struct QuotasAndModelsView: View {
                     } header: {
                         planGroupHeader(group)
                     }
-                    .listRowBackground(SemanticColors.surfaceCard)
+                    .listRowBackground(WorkspaceRowBackground())
                 }
             }
 
@@ -267,7 +267,7 @@ public struct QuotasAndModelsView: View {
             }
             .padding(.vertical, 4)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     // MARK: - Synced Remote Subscriptions Grouped by Plan
@@ -501,7 +501,7 @@ public struct QuotasAndModelsView: View {
                         }
                     }
 
-                    Text("本月 \(TokenVaneFormatters.formatCurrency(status.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(TokenVaneFormatters.formatCompactTokens(status.monthTokens))")
+                    Text("本月 \(TokenVaneFormatters.formatCompactTokens(status.monthTokens)) · \(TokenVaneFormatters.formatCurrency(status.monthCostMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))")
                         .font(.caption2)
                         .tabularMetrics()
                         .foregroundStyle(.secondary)
@@ -566,7 +566,7 @@ public struct QuotasAndModelsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     // MARK: - Pay-as-you-go (Remote + Local)
@@ -601,7 +601,7 @@ public struct QuotasAndModelsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     private func localPaygRow(_ status: PaygAccountStatusDTO) -> some View {
@@ -910,7 +910,7 @@ private struct QuotaWindowDetailSheet: View {
                     }
                     .padding(.vertical, 6)
                 }
-                .listRowBackground(SemanticColors.surfaceCard)
+                .listRowBackground(WorkspaceRowBackground())
 
                 Section(L10n.tr("quota.detail.info", default: "窗口详情")) {
                     detailRow(
@@ -940,7 +940,7 @@ private struct QuotaWindowDetailSheet: View {
                         .tabularMetrics()
                     }
                 }
-                .listRowBackground(SemanticColors.surfaceCard)
+                .listRowBackground(WorkspaceRowBackground())
 
                 Section {
                     Button {

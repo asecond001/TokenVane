@@ -87,6 +87,21 @@ public enum ThemeColorCodec {
         return defaultHex
     }
 
+    /// Preserve the chosen color on the canvas and filled buttons. Keep small controls visible
+    /// when the user picks a color close to the current background.
+    public static func controlTint(forHex hex: String) -> Color {
+        let rgb = parseRGB(hex: hex)
+        let luma = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
+        return Color(uiColor: UIColor { traits in
+            let dark = traits.userInterfaceStyle == .dark
+            let factor = dark ? max(0, (0.46 - luma) / max(0.001, 1 - luma))
+                              : max(0, (luma - 0.5) / max(0.001, luma))
+            let base = dark ? factor : 0
+            return UIColor(red: base + rgb.r * (1 - factor), green: base + rgb.g * (1 - factor),
+                           blue: base + rgb.b * (1 - factor), alpha: 1)
+        })
+    }
+
     public static func contrastingForeground(forHex hex: String) -> Color {
         let rgb = parseRGB(hex: hex)
         let luminance = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
@@ -118,10 +133,10 @@ public extension EnvironmentValues {
 
 public enum VaneTypography {
     public enum Tracking {
-        public static let body: CGFloat = 0.6
-        public static let title: CGFloat = 1.0
-        public static let label: CGFloat = 0.75
-        public static let kpi: CGFloat = 0.45
+        public static let body: CGFloat = 0.15
+        public static let title: CGFloat = -0.2
+        public static let label: CGFloat = 0.25
+        public static let kpi: CGFloat = -0.3
         public static let compact: CGFloat = 0.3
     }
 }
@@ -311,7 +326,13 @@ public extension View {
     }
 }
 
+struct WorkspaceRowBackground: View {
+    @Environment(\.workspaceOpacity) private var opacity
+    var body: some View { SemanticColors.surfaceCard.opacity(opacity) }
+}
+
 public struct SurfaceCardModifier: ViewModifier {
+    @Environment(\.workspaceOpacity) private var opacity
     public let padding: CGFloat
     public let cornerRadius: CGFloat
 
@@ -325,10 +346,15 @@ public struct SurfaceCardModifier: ViewModifier {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                SemanticColors.surfaceCard,
+                SemanticColors.surfaceCard.opacity(opacity),
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
-            .shadow(color: SemanticColors.cardShadow, radius: 10, x: 0, y: 2)
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(SemanticColors.hairline, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: SemanticColors.cardShadow.opacity(0.65), radius: 7, x: 0, y: 2)
     }
 }
 
@@ -339,6 +365,7 @@ public extension View {
 }
 
 public struct LiquidPressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let pressedScale: CGFloat
 
     public init(pressedScale: CGFloat = 0.96) {
@@ -347,7 +374,7 @@ public struct LiquidPressButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1.0)
             .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
     }
@@ -575,6 +602,7 @@ public struct InlineShareBar: View {
 }
 
 public struct LinearProgressStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let progressPercent: Double
     public let tint: Color
 
@@ -593,6 +621,7 @@ public struct LinearProgressStrip: View {
                 Capsule(style: .continuous)
                     .fill(tint)
                     .frame(width: max(fraction > 0 ? 6 : 0, proxy.size.width * fraction), height: 6)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: fraction)
             }
         }
         .frame(height: 6)
@@ -656,130 +685,5 @@ public struct DeltaBadge: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-    }
-}
-
-public struct BackdropPresetOption: Equatable, Identifiable, Sendable {
-    public let id: String
-    public let title: String
-    public let subtitle: String
-    public let darkStops: [Color]
-    public let lightStops: [Color]
-
-    public static let allPresets: [BackdropPresetOption] = [
-        BackdropPresetOption(
-            id: "aurora_slate",
-            title: L10n.tr("backdrop.aurora_slate.title", default: "极光石板"),
-            subtitle: L10n.tr("backdrop.aurora_slate.subtitle", default: "石板蓝 / 鼠尾草柔和微光"),
-            darkStops: [
-                Color(red: 0.392, green: 0.455, blue: 0.545, opacity: 0.72),
-                Color(red: 0.420, green: 0.557, blue: 0.471, opacity: 0.54),
-                Color(red: 0.369, green: 0.541, blue: 0.604, opacity: 0.40)
-            ],
-            lightStops: [
-                Color(red: 0.392, green: 0.455, blue: 0.545, opacity: 0.24),
-                Color(red: 0.420, green: 0.557, blue: 0.471, opacity: 0.20),
-                Color(red: 0.549, green: 0.616, blue: 0.710, opacity: 0.18)
-            ]
-        ),
-        BackdropPresetOption(
-            id: "obsidian_mist",
-            title: L10n.tr("backdrop.obsidian_mist.title", default: "黑曜薄雾"),
-            subtitle: L10n.tr("backdrop.obsidian_mist.subtitle", default: "灰紫 / 岩灰低饱和雾光"),
-            darkStops: [
-                Color(red: 0.494, green: 0.467, blue: 0.604, opacity: 0.62),
-                Color(red: 0.392, green: 0.455, blue: 0.545, opacity: 0.72),
-                Color(red: 0.278, green: 0.333, blue: 0.412, opacity: 0.56)
-            ],
-            lightStops: [
-                Color(red: 0.494, green: 0.467, blue: 0.604, opacity: 0.22),
-                Color(red: 0.392, green: 0.455, blue: 0.545, opacity: 0.26),
-                Color(red: 0.580, green: 0.639, blue: 0.722, opacity: 0.28)
-            ]
-        ),
-        BackdropPresetOption(
-            id: "nordic_frost",
-            title: L10n.tr("backdrop.nordic_frost.title", default: "北欧霜蓝"),
-            subtitle: L10n.tr("backdrop.nordic_frost.subtitle", default: "雾青 / 石板浅冽视域"),
-            darkStops: [
-                Color(red: 0.369, green: 0.541, blue: 0.604, opacity: 0.68),
-                Color(red: 0.420, green: 0.482, blue: 0.639, opacity: 0.58),
-                Color(red: 0.580, green: 0.639, blue: 0.722, opacity: 0.36)
-            ],
-            lightStops: [
-                Color(red: 0.369, green: 0.541, blue: 0.604, opacity: 0.22),
-                Color(red: 0.420, green: 0.482, blue: 0.639, opacity: 0.20),
-                Color(red: 0.549, green: 0.616, blue: 0.710, opacity: 0.16)
-            ]
-        ),
-        BackdropPresetOption(
-            id: "amber_dusk",
-            title: L10n.tr("backdrop.amber_dusk.title", default: "琥珀暮光"),
-            subtitle: L10n.tr("backdrop.amber_dusk.subtitle", default: "陶土 / 暖沙低饱和氛围"),
-            darkStops: [
-                Color(red: 0.690, green: 0.490, blue: 0.384, opacity: 0.64),
-                Color(red: 0.631, green: 0.455, blue: 0.525, opacity: 0.46),
-                Color(red: 0.392, green: 0.455, blue: 0.545, opacity: 0.38)
-            ],
-            lightStops: [
-                Color(red: 0.690, green: 0.490, blue: 0.384, opacity: 0.22),
-                Color(red: 0.631, green: 0.455, blue: 0.525, opacity: 0.18),
-                Color(red: 0.549, green: 0.616, blue: 0.710, opacity: 0.16)
-            ]
-        )
-    ]
-
-    public static func resolve(_ id: String?) -> BackdropPresetOption {
-        allPresets.first(where: { $0.id == id }) ?? allPresets[0]
-    }
-}
-
-public struct WorkspaceBackdropView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    public let mode: String
-    public let presetId: String
-    public let opacity: Double
-
-    public init(mode: String, presetId: String, opacity: Double) {
-        self.mode = mode
-        self.presetId = presetId
-        self.opacity = opacity
-    }
-
-    public var body: some View {
-        let clampedOpacity = min(0.55, max(0.0, opacity.isFinite ? opacity : 0.14))
-        let preset = BackdropPresetOption.resolve(presetId)
-        let stops = colorScheme == .dark ? preset.darkStops : preset.lightStops
-
-        ZStack {
-            SemanticColors.surfaceCanvas
-            if mode == "gradient" && clampedOpacity > 0.005 {
-                GeometryReader { geo in
-                    ZStack {
-                        RadialGradient(
-                            colors: [stops[0], stops[0].opacity(0)],
-                            center: UnitPoint(x: 0.14, y: 0.08),
-                            startRadius: 0,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.65
-                        )
-                        RadialGradient(
-                            colors: [stops[1], stops[1].opacity(0)],
-                            center: UnitPoint(x: 0.86, y: 0.14),
-                            startRadius: 0,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.58
-                        )
-                        RadialGradient(
-                            colors: [stops[2], stops[2].opacity(0)],
-                            center: UnitPoint(x: 0.52, y: 0.94),
-                            startRadius: 0,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.68
-                        )
-                    }
-                    .opacity(clampedOpacity)
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 }

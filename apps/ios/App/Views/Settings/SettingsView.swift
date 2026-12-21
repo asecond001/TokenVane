@@ -17,7 +17,33 @@ private enum SyncSetupMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum SettingsDestination: CaseIterable, Hashable {
+    case pair, sync, diagnostics, currency, appearance
+
+    var title: String {
+        switch self {
+        case .pair: L10n.tr("settings.pair.title", default: "快捷配对")
+        case .sync: L10n.tr("settings.sync.section_title", default: "云同步配置")
+        case .diagnostics: L10n.tr("settings.diag.title", default: "同步状态")
+        case .currency: L10n.tr("settings.prefs.title", default: "货币与目录")
+        case .appearance: L10n.tr("settings.appearance.title", default: "外观与通知")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .pair: "qrcode.viewfinder"
+        case .sync: "icloud"
+        case .diagnostics: "waveform.path.ecg"
+        case .currency: "dollarsign.circle"
+        case .appearance: "paintpalette"
+        }
+    }
+}
+
 public struct SettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding private var destination: SettingsDestination?
     @Environment(\.openURL) private var openURL
     @Bindable var store: AppStore
 
@@ -55,21 +81,31 @@ public struct SettingsView: View {
     @State private var hydratedSyncRevision: Int?
     @State private var scannedPairingRaw: String?
 
-    public init(store: AppStore) {
+    init(store: AppStore, destination: Binding<SettingsDestination?> = .constant(nil)) {
+        self._destination = destination
         self.store = store
     }
 
     public var body: some View {
-        List {
-            pairingActionsSection
-            syncConfigurationSection
-            diagnosticsSection
-            currencyAndCatalogsSection
-            appearanceAndBackdropSection
+        ScrollViewReader { proxy in
+            List {
+                pairingActionsSection.id(SettingsDestination.pair)
+                syncConfigurationSection.id(SettingsDestination.sync)
+                diagnosticsSection.id(SettingsDestination.diagnostics)
+                currencyAndCatalogsSection.id(SettingsDestination.currency)
+                appearanceAndBackdropSection.id(SettingsDestination.appearance)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .listRowSeparatorTint(SemanticColors.hairline)
+            .onChange(of: destination) { _, target in
+                guard let target else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+                destination = nil
+            }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .listRowSeparatorTint(SemanticColors.hairline)
         .background(Color.clear)
         .onAppear {
             hydrateFromStore()
@@ -198,14 +234,14 @@ public struct SettingsView: View {
             if let statusBanner {
                 Text(statusBanner)
                     .font(.caption)
-                    .foregroundStyle(store.themeAccentColor)
+                    .foregroundStyle(.tint)
             }
         } header: {
             Text(L10n.tr("settings.pair.title", default: "快捷配对"))
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     private var syncConfigurationSection: some View {
@@ -228,7 +264,7 @@ public struct SettingsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     @ViewBuilder
@@ -512,7 +548,7 @@ public struct SettingsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     private var currencyAndCatalogsSection: some View {
@@ -564,7 +600,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(store.themeAccentColor)
+                    .foregroundStyle(.tint)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -589,7 +625,7 @@ public struct SettingsView: View {
                         }
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(store.themeAccentColor)
+                    .foregroundStyle(.tint)
                     Spacer()
                 }
             }
@@ -636,7 +672,7 @@ public struct SettingsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     private var appearanceAndBackdropSection: some View {
@@ -658,6 +694,8 @@ public struct SettingsView: View {
                 }
             }
 
+            WallpaperSettings(appearance: store.appearance)
+
             ColorPicker(
                 L10n.tr("settings.theme_color.title", default: "主题色"),
                 selection: Binding(
@@ -669,7 +707,7 @@ public struct SettingsView: View {
             .font(.subheadline)
             .accessibilityIdentifier("settings.themeColorPicker")
 
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 32), spacing: 6)], spacing: 8) {
                 ForEach(ThemeColorCodec.presets) { preset in
                     let isSelected = store.themeAccentHex == preset.hex
                     let swatchColor = ThemeColorCodec.color(fromHex: preset.hex)
@@ -720,7 +758,7 @@ public struct SettingsView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(VaneTypography.Tracking.label)
         }
-        .listRowBackground(SemanticColors.surfaceCard)
+        .listRowBackground(WorkspaceRowBackground())
     }
 
     @ViewBuilder
@@ -738,7 +776,7 @@ public struct SettingsView: View {
                         openURL(settingsURL)
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(store.themeAccentColor)
+                    .foregroundStyle(.tint)
                 }
             case .notDetermined:
                 Text(L10n.tr("settings.notifications.permission_pending", default: "待授权系统通知"))
@@ -749,7 +787,7 @@ public struct SettingsView: View {
                     Task { _ = await store.requestNotificationPermissionAndReconcile() }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(store.themeAccentColor)
+                .foregroundStyle(.tint)
             case .authorized:
                 Group {
                     if let nextMs = status.nextFireAtMs {
@@ -791,7 +829,7 @@ public struct SettingsView: View {
                     }
                 }
                 .font(.caption.weight(.medium))
-                .foregroundStyle(store.themeAccentColor)
+                .foregroundStyle(.tint)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("settings.testNotificationButton")
             }
@@ -820,7 +858,7 @@ public struct SettingsView: View {
                         openURL(settingsURL)
                     }
                     .fontWeight(.semibold)
-                    .foregroundStyle(store.themeAccentColor)
+                    .foregroundStyle(.tint)
                 }
             }
         }

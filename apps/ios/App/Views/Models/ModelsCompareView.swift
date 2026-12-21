@@ -31,8 +31,9 @@ private struct SpeedBarPoint: Identifiable {
 
 public struct ModelsCompareView: View {
     @Bindable var store: AppStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var subTab: ModelsSubTab = .compare
-    @State private var sortKey: ComparisonSortKey = .costMicroUsd
+    @State private var sortKey: ComparisonSortKey = .totalTokens
     @State private var sortDescending = true
     @State private var priceBasis: PriceBasis = .actual
     @State private var catalogQuery = ""
@@ -70,8 +71,8 @@ public struct ModelsCompareView: View {
                 }
                 .animation(.snappy(duration: 0.24), value: subTab)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+            .padding(.horizontal, 11)
+            .padding(.top, 12)
             .padding(.bottom, 28)
         }
         .refreshable {
@@ -123,21 +124,22 @@ public struct ModelsCompareView: View {
 
     @ViewBuilder
     private func highlightsGrid(from rows: [ModelComparisonRow]) -> some View {
-        let topCost = rows.max { $0.costMicroUsd < $1.costMicroUsd }
+        let top = rows.filter { $0.totalTokens > 0 }.max { $0.totalTokens < $1.totalTokens }
         let fastest = rows.filter { $0.meanTps != nil }.max { ($0.meanTps ?? 0) < ($1.meanTps ?? 0) }
         let snappiest = rows.filter { $0.avgTtftMs != nil }.min { ($0.avgTtftMs ?? .infinity) < ($1.avgTtftMs ?? .infinity) }
         let cheapest = rows.filter { ($0.costPerMMicroUsd ?? 0) > 0 }.min { ($0.costPerMMicroUsd ?? .infinity) < ($1.costPerMMicroUsd ?? .infinity) }
 
         LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+            columns: Array(
+                repeating: GridItem(.flexible(), spacing: 12),
+                count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+            ),
             spacing: 12
         ) {
             highlightCard(
-                title: L10n.tr("models.highlight.top_cost", default: "主力模型"),
-                model: topCost?.modelId ?? "—",
-                metric: topCost.map {
-                    TokenVaneFormatters.formatCurrency($0.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)
-                } ?? "—"
+                title: L10n.tr("models.highlight.top_model", default: "主力模型"),
+                model: top?.modelId ?? "—",
+                metric: top.map { "\(TokenVaneFormatters.formatCompactTokens($0.totalTokens)) tok" } ?? "—"
             )
             highlightCard(
                 title: L10n.tr("models.highlight.cheapest", default: "单价最低"),
@@ -170,6 +172,7 @@ public struct ModelsCompareView: View {
                 .tracking(VaneTypography.Tracking.kpi)
                 .tabularMetrics()
                 .lineLimit(1)
+                .minimumScaleFactor(0.6)
             Text(model)
                 .font(.caption2)
                 .tracking(VaneTypography.Tracking.compact)
@@ -186,33 +189,53 @@ public struct ModelsCompareView: View {
             Text(L10n.tr("models.providers.title", default: "服务商综合表现"))
                 .font(.subheadline.weight(.semibold))
                 .tracking(VaneTypography.Tracking.title)
+            let line = dynamicTypeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
             ForEach(providerRows) { p in
+                let tokens = TokenVaneFormatters.formatCompactTokens(p.totalTokens)
+                let share = TokenVaneFormatters.formatPercent(p.tokenShare * 100.0)
                 HStack(spacing: 10) {
                     Circle()
                         .fill(TokenVaneFormatters.providerColor(p.providerId))
                         .frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(TokenVaneFormatters.providerDisplayName(p.providerId))
+                        line {
+                            let name = Text(TokenVaneFormatters.providerDisplayName(p.providerId))
                                 .font(.caption.weight(.medium))
-                            Text(L10n.trFormat("models.providers.count", default: "%lld 模型", Int64(p.modelCount)))
+                            let count = Text(L10n.trFormat("models.providers.count", default: "%lld 模型", Int64(p.modelCount)))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) {
+                                    name
+                                    count
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    name
+                                    count
+                                }
+                            }
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("\(tokens) tok · \(share)")
+                                .font(.caption.weight(.semibold))
+                                .tabularMetrics()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .layoutPriority(1)
+                                .accessibilityLabel(L10n.trFormat("models.providers.usage_a11y", default: "%@ Token，占 Token 总量 %@", tokens, share))
                         }
-                        Text("\(TokenVaneFormatters.formatTps(p.meanTps)) · 缓存 \(p.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100.0, decimals: 0) } ?? "—") · TTFT \(p.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—")")
-                            .font(.caption2)
-                            .tabularMetrics()
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text(TokenVaneFormatters.formatCurrency(p.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
-                            .font(.caption.weight(.semibold))
-                            .tabularMetrics()
-                        Text(TokenVaneFormatters.formatPercent(p.costShare * 100.0))
-                            .font(.caption2)
-                            .tabularMetrics()
-                            .foregroundStyle(.secondary)
+                        line {
+                            Text("\(TokenVaneFormatters.formatTps(p.meanTps)) · 缓存 \(p.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100.0, decimals: 0) } ?? "—") · TTFT \(p.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—")")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(TokenVaneFormatters.formatCurrency(p.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                        .font(.caption2)
+                        .tabularMetrics()
+                        .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 5)
@@ -282,12 +305,12 @@ public struct ModelsCompareView: View {
                                 .foregroundStyle(TokenVaneFormatters.providerColor(row.providerId))
                         }
                         Spacer()
-                        Text(TokenVaneFormatters.formatCurrency(row.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                        Text("\(TokenVaneFormatters.formatCompactTokens(row.totalTokens)) tok")
                             .font(.subheadline.weight(.semibold))
                             .tabularMetrics()
                     }
                     HStack(spacing: 8) {
-                        Text("Token \(TokenVaneFormatters.formatCompactTokens(row.totalTokens))")
+                        Text(TokenVaneFormatters.formatCurrency(row.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
                         if let perM = row.costPerMMicroUsd {
                             Text("\(TokenVaneFormatters.formatCurrency(Int64(perM.rounded()), currency: store.currency, rateString: store.usdToCnyRate))/M")
                                 .foregroundStyle(row.priceFallback ? HierarchicalShapeStyle.tertiary : HierarchicalShapeStyle.secondary)

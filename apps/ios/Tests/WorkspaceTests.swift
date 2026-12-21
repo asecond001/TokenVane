@@ -1,0 +1,140 @@
+import UIKit
+import XCTest
+@testable import TokenVane
+
+final class WorkspaceTests: XCTestCase {
+    func testCropCoversFrameAndLimitsPanAtEveryRotation() {
+        let input = CGSize(width: 640, height: 480)
+        for frame in [CGSize(width: 390, height: 844), CGSize(width: 1024, height: 768)] {
+            for turn in 0..<4 {
+                let crop = WallpaperCrop(turns: turn, flipped: turn > 1, zoom: 1.25,
+                                         pan: CGSize(width: 2, height: -2))
+                let result = crop.placement(image: input, frame: frame)
+                let rotated = !turn.isMultiple(of: 2)
+                let width = rotated ? result.size.height : result.size.width
+                let height = rotated ? result.size.width : result.size.height
+                XCTAssertGreaterThanOrEqual(width, frame.width)
+                XCTAssertGreaterThanOrEqual(height, frame.height)
+                XCTAssertEqual(result.offset.width, (width - frame.width) / 2, accuracy: 0.01)
+                XCTAssertEqual(result.offset.height, -(height - frame.height) / 2, accuracy: 0.01)
+            }
+        }
+    }
+
+    @MainActor
+    func testWallpaperPersistenceAndRemoval() async throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appending(path: id)
+        let url = folder.appending(path: "workspace.jpg")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 50)).pngData { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 50))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 50, y: 0, width: 50, height: 50))
+        }
+        let source = try Wallpaper(data: data)
+        let appearance = WorkspaceAppearance(defaults: defaults, file: url)
+        appearance.translucent = false
+        // Right half of a landscape image fills the portrait crop.
+        let crop = WallpaperCrop(pan: CGSize(width: -1, height: 0))
+        try await appearance.save(source, crop: crop, aspect: 0.5)
+        let restored = WorkspaceAppearance(defaults: defaults, file: url)
+        await restored.load()
+        XCTAssertFalse(restored.translucent)
+        let saved = try XCTUnwrap(restored.wallpaper)
+        XCTAssertEqual(saved.image.size, CGSize(width: 1200, height: 2400))
+        XCTAssertGreaterThan(saved.brightness, 0.95)
+        XCTAssertThrowsError(try Wallpaper(data: Data([0, 1, 2])))
+        try await restored.save(source, crop: WallpaperCrop(flipped: true, pan: crop.pan), aspect: 0.5)
+        XCTAssertLessThan(try XCTUnwrap(restored.wallpaper).brightness, 0.05)
+        try restored.remove()
+        XCTAssertNil(restored.wallpaper)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testActivityTitlesAndFreshness() throws {
+        let json = #"{"session_key":"abc","session_title":" Test ","provider_id":"codex","model_id":"gpt","project_label":"workspace","activity_state":"active","started_at_ms":0,"last_active_at_ms":1000,"request_count":1,"total_tokens":42,"input_tokens":40,"output_tokens":2,"cache_read_tokens":0,"estimated_cost_micro_usd":1}"#
+        let decoder = JSONDecoder()
+        let local = try decoder.decode(ActiveSessionSummaryDTO.self, from: Data(json.utf8))
+        XCTAssertEqual(local.displayName, "Test")
+        XCTAssertEqual(local.status(at: Date(timeIntervalSince1970: 121)), "active")
+        XCTAssertEqual(local.status(at: Date(timeIntervalSince1970: 122)), "recent")
+        XCTAssertNil(local.status(at: Date(timeIntervalSince1970: 902)))
+        let remote = json.dropLast() + #","device_name":"Studio"}"#
+        let synced = try decoder.decode(ActiveSessionSummaryDTO.self, from: Data(remote.utf8))
+        XCTAssertEqual(synced.displayName, "Studio")
+    }
+
+    @MainActor
+    func testSyncedActivityAndHourlyBreakdownsFollowDeviceFilter() async throws {
+        let store = AppStore(demoMode: true)
+        await store.bootstrapAndSeedIfNeeded()
+        let overview = try XCTUnwrap(store.overview)
+        XCTAssertTrue(overview.activeSessions.contains { $0.deviceName == "Windows-Workstation" })
+        for series in [overview.todayHourlyModelSeries, overview.todayHourlyProviderSeries] {
+            XCTAssertFalse(series.isEmpty)
+            XCTAssertEqual(series.reduce(0) { $0 + $1.totalTokens }, overview.todayTokens)
+        }
+        store.selectedDeviceId = "demo-win-ws"
+        await store.reloadAllData()
+        let filtered = try XCTUnwrap(store.overview)
+        XCTAssertFalse(filtered.activeSessions.isEmpty)
+        XCTAssertTrue(filtered.activeSessions.allSatisfy { $0.deviceName == "Windows-Workstation" })
+        XCTAssertLessThan(filtered.todayTokens, overview.todayTokens)
+    }
+
+    @MainActor
+    func testDelayedFullReloadCannotReplaceNewerScope() async throws {
+        let store = AppStore(demoMode: true)
+        await store.bootstrapAndSeedIfNeeded()
+        let all = try XCTUnwrap(store.overview)
+        // Finish the filter requests before returning the older, unfiltered report.
+        await store.reloadAllData(includingWidgets: false) { core, filter in
+            let delayed = try await core.queryOverview(filter: filter)
+            await store.selectDevice("demo-win-ws")
+            await store.selectProvider("codex")
+            return delayed
+        }
+        let filtered = try XCTUnwrap(store.overview)
+        XCTAssertLessThan(filtered.todayTokens, all.todayTokens)
+        XCTAssertEqual(filtered.todayHourlyProviderSeries.map(\.key), ["codex"])
+        XCTAssertFalse(filtered.activeSessions.isEmpty)
+        XCTAssertTrue(filtered.activeSessions.allSatisfy {
+            $0.deviceName == "Windows-Workstation" && $0.providerId == "codex"
+        })
+        XCTAssertFalse(store.isLoading)
+    }
+
+    @MainActor
+    func testOlderReloadKeepsNewerError() async throws {
+        struct Failure: LocalizedError { var errorDescription: String? { "newer failure" } }
+        let store = AppStore(demoMode: true)
+        await store.bootstrapAndSeedIfNeeded()
+        XCTAssertNil(store.lastErrorMessage)
+
+        // The overview of a new scope fails while an older sync is still running and then succeeds.
+        await store.reloadAllData(includingWidgets: false) { core, filter in
+            let delayed = try await core.queryOverview(filter: filter)
+            await store.reloadOverviewOnly { _, _ in throw Failure() }
+            return delayed
+        }
+        XCTAssertEqual(store.lastErrorMessage, "newer failure")
+        // A refresh that starts after the failure clears it.
+        await store.reloadOverviewOnly()
+        XCTAssertNil(store.lastErrorMessage)
+
+        // The same holds when a single report succeeds after something else failed.
+        await store.reloadOverviewOnly { core, filter in
+            await MainActor.run { store.lastErrorMessage = "newer failure" }
+            return try await core.queryOverview(filter: filter)
+        }
+        XCTAssertEqual(store.lastErrorMessage, "newer failure")
+        await store.reloadAllData(includingWidgets: false)
+        XCTAssertNil(store.lastErrorMessage)
+    }
+}

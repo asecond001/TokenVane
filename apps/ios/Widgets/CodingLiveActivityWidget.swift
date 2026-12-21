@@ -68,12 +68,15 @@ public struct CodingLiveActivityWidget: Widget {
                             .tint(severityColor)
                             .opacity(isStale ? 0.45 : 1.0)
                         HStack {
-                            Text(L10n.trFormat("live.today_prefix", default: "今日 %@", context.state.todayCostFormatted))
+                            Text(L10n.trFormat("live.today_prefix", default: "今日 %@", context.state.todayUsageFormatted))
                                 .font(.caption2.weight(.medium))
+                                .lineLimit(1)
                                 .monospacedDigit()
                             Spacer()
                             Text(TokenVaneFormatters.formatTps(context.state.latestTps))
                                 .font(.caption2)
+                                .lineLimit(1)
+                                .layoutPriority(1)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
@@ -174,13 +177,16 @@ public struct CodingLiveActivityWidget: Widget {
                 .opacity(isStale ? 0.45 : 1.0)
 
             HStack {
-                Text(L10n.trFormat("live.today_total_prefix", default: "今日累计 %@", context.state.todayCostFormatted))
+                Text(L10n.trFormat("live.today_total_prefix", default: "今日累计 %@", context.state.todayUsageFormatted))
                     .font(.caption2)
+                    .lineLimit(1)
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.85))
                 Spacer()
                 Text(L10n.trFormat("live.speed_prefix", default: "速率 %@", TokenVaneFormatters.formatTps(context.state.latestTps)))
                     .font(.caption2)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.75))
             }

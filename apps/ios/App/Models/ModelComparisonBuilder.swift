@@ -75,7 +75,7 @@ public struct ProviderComparisonRow: Equatable, Identifiable, Sendable {
     public let requests: Int64
     public let totalTokens: Int64
     public let costMicroUsd: Int64
-    public let costShare: Double
+    public let tokenShare: Double
     public let cacheSavedMicroUsd: Int64
     public let costPerMMicroUsd: Double?
     public let cacheHitRatio: Double?
@@ -114,8 +114,8 @@ public struct BasisPrice: Equatable, Sendable {
 }
 
 public enum ComparisonSortKey: String, CaseIterable, Identifiable, Sendable {
-    case costMicroUsd = "cost_micro_usd"
     case totalTokens = "total_tokens"
+    case costMicroUsd = "cost_micro_usd"
     case costPerMMicroUsd = "cost_per_m_micro_usd"
     case meanTps = "mean_tps"
     case avgTtftMs = "avg_ttft_ms"
@@ -302,10 +302,10 @@ public enum ModelComparisonBuilder {
         }
 
         return rowsByKey.values.sorted { lhs, rhs in
-            if lhs.costMicroUsd != rhs.costMicroUsd {
-                return lhs.costMicroUsd > rhs.costMicroUsd
+            if lhs.totalTokens != rhs.totalTokens {
+                return lhs.totalTokens > rhs.totalTokens
             }
-            return lhs.totalTokens > rhs.totalTokens
+            return lhs.costMicroUsd > rhs.costMicroUsd
         }
     }
 
@@ -319,7 +319,7 @@ public enum ModelComparisonBuilder {
             speedByProvider[item.providerId] = item
         }
 
-        let totalCost = rows.reduce(Int64(0)) { $0 + $1.costMicroUsd }
+        let totalTokens = rows.reduce(Int64(0)) { $0 + $1.totalTokens }
         var cacheByProvider: [String: (input: Int64, cacheRead: Int64, cacheWrite: Int64)] = [:]
         for m in models?.rows ?? [] {
             var current = cacheByProvider[m.providerId] ?? (0, 0, 0)
@@ -360,7 +360,7 @@ public enum ModelComparisonBuilder {
                 requests: acc.requests,
                 totalTokens: acc.totalTokens,
                 costMicroUsd: acc.costMicroUsd,
-                costShare: totalCost > 0 ? Double(acc.costMicroUsd) / Double(totalCost) : 0,
+                tokenShare: totalTokens > 0 ? Double(acc.totalTokens) / Double(totalTokens) : 0,
                 cacheSavedMicroUsd: acc.cacheSavedMicroUsd,
                 costPerMMicroUsd: costPerMillion(costMicro: acc.costMicroUsd, tokens: acc.totalTokens),
                 cacheHitRatio: cacheRatio,
@@ -371,10 +371,10 @@ public enum ModelComparisonBuilder {
             )
         }
         .sorted { lhs, rhs in
-            if lhs.costMicroUsd != rhs.costMicroUsd {
-                return lhs.costMicroUsd > rhs.costMicroUsd
+            if lhs.totalTokens != rhs.totalTokens {
+                return lhs.totalTokens > rhs.totalTokens
             }
-            return lhs.totalTokens > rhs.totalTokens
+            return lhs.costMicroUsd > rhs.costMicroUsd
         }
     }
 

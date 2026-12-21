@@ -4,8 +4,8 @@ import UIKit
 
 private enum LedgerSortMode: String, CaseIterable, Identifiable {
     case date
-    case cost
     case tokens
+    case cost
 
     var id: String { rawValue }
 
@@ -174,8 +174,8 @@ public struct AnalyticsView: View {
                 }
                 .animation(.snappy(duration: 0.22), value: store.selectedAnalyticsSubMode)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+            .padding(.horizontal, 11)
+            .padding(.top, 12)
             .padding(.bottom, 28)
         }
         .refreshable {
@@ -823,12 +823,12 @@ public struct AnalyticsView: View {
                     spacing: 14
                 ) {
                     monthlySummaryCell(
-                        title: L10n.tr("analytics.monthly.cost", default: "等效花费"),
-                        value: TokenVaneFormatters.formatCurrency(apiMicro, currency: store.currency, rateString: store.usdToCnyRate)
-                    )
-                    monthlySummaryCell(
                         title: L10n.tr("analytics.monthly.tokens", default: "Token 合计"),
                         value: TokenVaneFormatters.formatCompactTokens(mo?.monthTotalTokens ?? 0)
+                    )
+                    monthlySummaryCell(
+                        title: L10n.tr("analytics.monthly.cost", default: "等效花费"),
+                        value: TokenVaneFormatters.formatCurrency(apiMicro, currency: store.currency, rateString: store.usdToCnyRate)
                     )
                     monthlySummaryCell(
                         title: L10n.tr("analytics.monthly.requests", default: "请求次数"),
@@ -1003,10 +1003,10 @@ public struct AnalyticsView: View {
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 3) {
-                                    Text(TokenVaneFormatters.formatCurrency(day.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate))
+                                    Text(TokenVaneFormatters.formatCompactTokens(day.totalTokens))
                                         .font(.caption.weight(.semibold))
                                         .tabularMetrics()
-                                    Text("\(TokenVaneFormatters.formatCompactTokens(day.totalTokens)) · \(day.requests) req")
+                                    Text("\(TokenVaneFormatters.formatCurrency(day.costMicroUsd, currency: store.currency, rateString: store.usdToCnyRate)) · \(day.requests) req")
                                         .font(.caption2)
                                         .tabularMetrics()
                                         .foregroundStyle(.secondary)
