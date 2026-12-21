@@ -223,6 +223,37 @@ pub(crate) fn logged_session_name(entry: &Value) -> Option<(&str, &'static str)>
     }
 }
 
+/// Top-level keys that tell which session a line belongs to.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct LoggedSessionIds {
+    session_id: Value,
+    #[serde(rename = "sessionId")]
+    camel_case: Value,
+    conversation_id: Value,
+    chat_id: Value,
+}
+
+impl LoggedSessionIds {
+    pub(crate) fn read(line: &[u8]) -> Self {
+        serde_json::from_slice(line).unwrap_or_default()
+    }
+
+    pub(crate) fn claude(&self) -> Option<String> {
+        Self::first(&[&self.camel_case])
+    }
+
+    /// Same order as in `parse_compatible_jsonl_line`.
+    pub(crate) fn compatible(&self) -> Option<String> {
+        Self::first(&[&self.session_id, &self.camel_case, &self.conversation_id, &self.chat_id])
+    }
+
+    fn first(values: &[&Value]) -> Option<String> {
+        let mut ids = values.iter().filter_map(|v| v.as_str()).map(str::trim);
+        ids.find(|id| !id.is_empty()).map(ToString::to_string)
+    }
+}
+
 /// Cheap test for lines that may hold a session name: `…title"` ends the key or type of all of them.
 pub(crate) fn may_hold_session_name(line: &[u8]) -> bool {
     line.windows(5).any(|w| w == b"itle\"")
@@ -293,6 +324,11 @@ pub trait ProviderLogParser: Send + Sync {
     }
     fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext;
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult>;
+    /// Session that `parse_line` would take from this line, for reading a log without parsing every
+    /// line in full. Only for parsers that call [`FileParseContext::enter_session`].
+    fn logged_session_id(&self, _line: &[u8]) -> Option<String> {
+        None
+    }
     /// Whether `init_context` reads the session name from a file next to the log. Such a name may
     /// change without a new line in the log.
     fn keeps_name_beside_log(&self) -> bool {

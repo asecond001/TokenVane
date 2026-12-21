@@ -339,6 +339,10 @@ impl ProviderLogParser for KimiCodeParser {
         ctx
     }
 
+    fn logged_session_id(&self, line: &[u8]) -> Option<String> {
+        crate::providers::LoggedSessionIds::read(line).compatible()
+    }
+
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
         if let Some(parsed) = parse_compatible_jsonl_line(line, ctx, KIMI_PROFILE) {
             // `usage.record` carries tokens but no timing; keep it until the matching `step.end`.

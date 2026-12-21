@@ -27,7 +27,7 @@ use crate::providers::minimax_code::MiniMaxCodeParser;
 use crate::providers::qcode::QCodeParser;
 use crate::providers::workbuddy::WorkbuddyParser;
 use crate::providers::ProviderLogParser;
-use crate::watcher::tailer::{read_session_name, tail_file_incremental_cached, CursorLookup, TailCache};
+use crate::watcher::tailer::{read_session_names, tail_file_incremental_cached, CursorLookup, TailCache};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanReport {
@@ -480,7 +480,7 @@ impl CollectorCoordinator {
             .filter(|(parser, path)| {
                 (first_read || parser.keeps_name_beside_log()) && changed_recently(path)
             })
-            .filter_map(|(parser, path)| read_session_name(parser.as_ref(), path, device_id))
+            .flat_map(|(parser, path)| read_session_names(parser.as_ref(), path, device_id))
             .collect();
         let disabled: Vec<String> = configs
             .iter()

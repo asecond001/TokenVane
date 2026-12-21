@@ -489,26 +489,53 @@ pub fn tail_file_incremental_cached(
     })
 }
 
-/// Name of the session in a log that was read before, without touching its usage or cursor.
-pub(crate) fn read_session_name(
+/// Names of the sessions in a log that was read before, without touching its usage or cursor.
+pub(crate) fn read_session_names(
     parser: &dyn ProviderLogParser,
     path: &Path,
     device_id: &str,
-) -> Option<SessionTitleRecord> {
+) -> Vec<SessionTitleRecord> {
     let mut ctx = parser.init_context(path, device_id);
-    if !parser.keeps_name_beside_log() {
-        ctx.lock_non_explicit_title = true;
-        let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, open_shared_readonly(path).ok()?);
-        let mut line = Vec::new();
-        while reader.read_until(b'\n', &mut line).ok()? > 0 && line.ends_with(b"\n") {
-            if may_hold_session_name(&line) {
-                let _ = parser.parse_line(&String::from_utf8_lossy(&line), &mut ctx);
-            }
-            line.clear();
-        }
+    let beside_log = parser.keeps_name_beside_log();
+    let has_name = |ctx: &FileParseContext| {
+        ctx.session_title.as_ref().is_some_and(|(_, source, _)| is_session_name(source))
+    };
+    if beside_log && !has_name(&ctx) {
+        return Vec::new();
     }
-    ctx.take_session_title_record(parser.provider_id())
-        .filter(|record| is_session_name(&record.source))
+    ctx.lock_non_explicit_title = true;
+    let mut names = Vec::new();
+    let Ok(file) = open_shared_readonly(path) else {
+        return names;
+    };
+    let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, file);
+    let mut line = Vec::new();
+    let (mut lines, mut bytes) = (0usize, 0u64);
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
+        if let Some(id) = parser.logged_session_id(&line) {
+            if ctx.session_id_logged && id != ctx.session_id {
+                names.extend(ctx.take_session_title_record(parser.provider_id()));
+            }
+            ctx.enter_session(&id);
+            ctx.lock_non_explicit_title = true;
+            if beside_log {
+                // The name is known already; only the id used for the usage was missing.
+                break;
+            }
+        }
+        if !beside_log && may_hold_session_name(&line) {
+            let _ = parser.parse_line(&String::from_utf8_lossy(&line), &mut ctx);
+        }
+        lines += 1;
+        bytes += line.len() as u64;
+        if beside_log && (lines >= HEADER_SCAN_MAX_LINES || bytes >= HEADER_SCAN_MAX_BYTES) {
+            break;
+        }
+        line.clear();
+    }
+    names.extend(ctx.take_session_title_record(parser.provider_id()));
+    names.retain(|record| is_session_name(&record.source));
+    names
 }
 
 fn reconstruct_context_to_offset(
@@ -578,9 +605,13 @@ fn reconstruct_context_to_offset(
             if may_carry_model || may_hold_session_name(raw_buf) {
                 let line_str = String::from_utf8_lossy(raw_buf);
                 let _ = parser.parse_line(&line_str, ctx);
+            } else if let Some(id) = parser.logged_session_id(raw_buf) {
+                // Later lines without an id belong to this session, as in a full read.
+                ctx.enter_session(&id);
             }
         }
     }
+    ctx.lock_non_explicit_title = true;
 
     // Clear transient timing/delta state before the trailing warmup slice right ahead of start_offset.
     ctx.last_prompt_ts_ms = None;
@@ -841,5 +872,83 @@ mod tests {
                 ("claude_code:b".to_string(), "prompt of b".to_string()),
             ]
         );
+    }
+
+    /// Reads a log, then reads its last line again as if it was written twice around a restart.
+    fn assert_repeated_usage_is_dropped(parser: &dyn ProviderLogParser, name: &str, lines: &[String]) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join(name);
+        let storage = Storage::open_in_memory().expect("db");
+        let dev = storage.local_device().expect("device").device_id;
+        std::fs::write(&log_path, lines.join("\n") + "\n").expect("write");
+        let first = tail_file_incremental(&storage, parser, &log_path, &dev).expect("read");
+        assert_eq!(first.events_inserted, 1);
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| writeln!(f, "{}", lines.last().expect("line")))
+            .expect("append");
+        let resumed = tail_file_incremental(&storage, parser, &log_path, &dev).expect("resume");
+        assert_eq!((resumed.lines_processed, resumed.events_inserted), (1, 0));
+    }
+
+    #[test]
+    fn resuming_finds_the_session_id_in_a_long_line() {
+        let long = "x".repeat(68_000);
+        assert_repeated_usage_is_dropped(
+            &crate::providers::workbuddy::WorkbuddyParser::new(),
+            "file-name.jsonl",
+            &[
+                r#"{"type":"ai-title","aiTitle":"Name"}"#.to_string(),
+                format!(r#"{{"role":"user","session_id":"real","content":"{long}"}}"#),
+                r#"{"role":"assistant","id":"m1","timestamp":"2026-12-20T10:00:00Z","model":"m","usage":{"input_tokens":100,"output_tokens":20}}"#.to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn resuming_returns_to_the_session_after_a_name_of_another() {
+        let long = "x".repeat(68_000);
+        let mut lines = vec![r#"{"type":"user","sessionId":"a","message":{"role":"user","content":"hi"}}"#.to_string()];
+        lines.extend(vec![r#"{"type":"progress"}"#.to_string(); 270]);
+        lines.extend([
+            r#"{"type":"ai-title","aiTitle":"Name of b","sessionId":"b"}"#.to_string(),
+            r#"{"type":"user","sessionId":"a","message":{"role":"user","content":"again"}}"#.to_string(),
+            format!(r#"{{"type":"progress","data":"{long}"}}"#),
+            r#"{"type":"assistant","timestamp":"2026-12-20T10:00:00Z","message":{"id":"m1","model":"m","usage":{"input_tokens":100,"output_tokens":20}}}"#.to_string(),
+        ]);
+        assert_repeated_usage_is_dropped(&ClaudeCodeParser::new(), "a.jsonl", &lines);
+    }
+
+    #[test]
+    fn names_of_a_read_log_go_to_the_sessions_they_belong_to() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let names = |parser: &dyn ProviderLogParser, path: &Path| -> Vec<(String, String)> {
+            let names = read_session_names(parser, path, "dev");
+            names.into_iter().map(|t| (t.session_key, t.title)).collect()
+        };
+        let pair = |key: &str, title: &str| (key.to_string(), title.to_string());
+
+        let claude = dir.path().join("a.jsonl");
+        let lines = [
+            r#"{"type":"ai-title","aiTitle":"Name of a","sessionId":"a"}"#,
+            r#"{"type":"user","sessionId":"b","message":{"role":"user","content":"prompt of b"}}"#,
+            r#"{"type":"ai-title","aiTitle":"Name of b"}"#,
+        ];
+        std::fs::write(&claude, lines.join("\n") + "\n").expect("write");
+        assert_eq!(
+            names(&ClaudeCodeParser::new(), &claude),
+            [pair("claude_code:a", "Name of a"), pair("claude_code:b", "Name of b")]
+        );
+
+        // The folder suggests `k1/main`, but the usage is logged for `k1`.
+        let session = dir.path().join("sessions").join("ws").join("k1");
+        let kimi = session.join("agents").join("main").join("wire.jsonl");
+        std::fs::create_dir_all(kimi.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&kimi, "{\"role\":\"user\",\"content\":\"hi\"}\n{\"session_id\":\"k1\"}\n").expect("write");
+        let parser = crate::providers::kimi_code::KimiCodeParser::new();
+        assert!(names(&parser, &kimi).is_empty());
+        std::fs::write(session.join("state.json"), r#"{"title":"Name in Kimi"}"#).expect("write");
+        assert_eq!(names(&parser, &kimi), [pair("kimi_code:k1", "Name in Kimi")]);
     }
 }

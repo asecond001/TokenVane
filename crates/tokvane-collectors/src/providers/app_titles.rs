@@ -165,11 +165,12 @@ fn cindy_databases(data_dir: &Path) -> Vec<PathBuf> {
     databases
 }
 
-/// Runs `query` without writing to the database or adding files to the folder of the app.
+/// Runs `query` without writing to the database or leaving files in the folder of the app.
 ///
 /// SQLite creates the `-wal` and `-shm` files of a WAL database even for a read-only connection. While
 /// the app is running both exist and `readonly_shm` keeps SQLite from creating the latter. Once the app
-/// has closed the database they are gone, and it is read as a file that nobody writes to.
+/// has closed the database they are gone, and it is read as a file that nobody writes to. If the app quits at the very moment of a
+/// read, an empty `-wal` may stay behind, which SQLite clears the next time the app opens the database.
 fn read_only<T>(
     path: &Path,
     query: fn(&Connection) -> rusqlite::Result<T>,
