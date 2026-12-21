@@ -430,7 +430,7 @@ export function MonthlyPage() {
       colHelper.accessor('total_tokens', {
         header: '总 Token',
         cell: (info) => (
-          <span className="font-medium tabular-nums">{formatTokens(info.getValue())}</span>
+          <span className="font-semibold tabular-nums">{formatTokens(info.getValue())}</span>
         ),
       }),
       colHelper.accessor('top_model', {
@@ -452,7 +452,7 @@ export function MonthlyPage() {
       colHelper.accessor('cost_micro_usd', {
         header: `折算费用 (${currency})`,
         cell: (info) => (
-          <span className="font-semibold tabular-nums">
+          <span className="tabular-nums">
             {formatCost(info.getValue(), currency, usdToCnyRate)}
           </span>
         ),
@@ -567,6 +567,17 @@ export function MonthlyPage() {
 
       <StatStrip>
         <Stat
+          label="总 Token"
+          value={
+            isLoading && !data ? (
+              '…'
+            ) : (
+              <AnimatedNumber value={data?.month_total_tokens ?? 0} formatter={formatTokens} />
+            )
+          }
+          hint={<>日均 {formatTokens(dailyAvgTokens)}</>}
+        />
+        <Stat
           label={`API 等效价值 (${currency})`}
           value={isLoading && !data ? '…' : <AnimatedNumber value={apiVal} formatter={costFormatter} />}
           hint={
@@ -584,17 +595,6 @@ export function MonthlyPage() {
               )}
             </>
           }
-        />
-        <Stat
-          label="总 Token"
-          value={
-            isLoading && !data ? (
-              '…'
-            ) : (
-              <AnimatedNumber value={data?.month_total_tokens ?? 0} formatter={formatTokens} />
-            )
-          }
-          hint={<>日均 {formatTokens(dailyAvgTokens)}</>}
         />
         <Stat
           label={`缓存节省金额 (${currency})`}

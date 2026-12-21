@@ -431,31 +431,29 @@ export function OverviewPage() {
         </button>
       </PageHeader>
 
-      {/* Today at a glance: headline cost with supporting numbers, next to the hourly pulse */}
+      {/* Today at a glance: headline tokens with supporting numbers, next to the hourly pulse */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 xl:col-span-4 surface-card hero-card p-5 flex flex-col justify-between gap-5">
           <div>
             <div className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
-              今日 API 等效费用 ({currency})
+              今日 Token 消耗
             </div>
             <div className="mt-2 hero-value">
-              <TodayCost value={data?.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
+              <TodayTokens value={data?.today_tokens} />
             </div>
-            <div className="mt-1.5">
-              <DeltaBadge pct={todayCostDelta} />
+            <div className="mt-1.5 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              {formatExactInt(todayRequests)} 次请求 · <DeltaBadge pct={todayTokensDelta} />
             </div>
           </div>
 
           <dl className="hero-facts">
             <div>
-              <dt>今日 Token 消耗</dt>
+              <dt>今日 API 等效费用 ({currency})</dt>
               <dd>
                 <strong>
-                  <TodayTokens value={data?.today_tokens} />
+                  <TodayCost value={data?.today_cost_micro_usd} currency={currency} rate={usdToCnyRate} />
                 </strong>
-                <span>
-                  {formatExactInt(todayRequests)} 次请求 · <DeltaBadge pct={todayTokensDelta} />
-                </span>
+                <DeltaBadge pct={todayCostDelta} />
               </dd>
             </div>
             <div>

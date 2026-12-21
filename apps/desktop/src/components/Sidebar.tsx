@@ -7,7 +7,7 @@ import {
   LayoutDashboard,
   Settings,
 } from 'lucide-react';
-import { TodayCost } from './TodayMetric';
+import { TodayCost, TodayTokens } from './TodayMetric';
 import { APP_VERSION } from '../lib/appVersion';
 import { useUpdaterStore } from '../lib/updater';
 import { useWorkspaceStore, type NavPage } from '../stores/workspaceStore';
@@ -107,21 +107,26 @@ export function Sidebar({ traySummary }: SidebarProps) {
         </div>
       </div>
 
-      {/* Bottom Pinned 1-Line Live Summary */}
+      {/* Bottom Pinned Live Summary */}
       <div
-        className="mx-3 mb-3 px-3 py-2.5 rounded-xl flex items-center justify-between text-[11.5px] tabular-nums"
+        className="mx-3 mb-3 px-3 py-2.5 rounded-xl flex items-end justify-between gap-2 text-[11.5px] tabular-nums"
         style={{ backgroundColor: 'var(--surface-tonal-2)' }}
       >
-        <span style={{ color: 'var(--text-secondary)' }}>
-          今日{' '}
-          <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+        <div>
+          <div style={{ color: 'var(--text-secondary)' }}>
+            今日{' '}
+            <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+              <TodayTokens value={traySummary?.today_tokens} />
+            </strong>
+          </div>
+          <div style={{ color: 'var(--text-muted)' }}>
             <TodayCost
               value={traySummary?.today_cost_micro_usd}
               currency={currency}
               rate={usdToCnyRate}
             />
-          </strong>
-        </span>
+          </div>
+        </div>
         <span style={{ color: 'var(--text-muted)' }}>
           {(traySummary?.total_ingested_events ?? 0).toLocaleString('en-US')} 条
         </span>

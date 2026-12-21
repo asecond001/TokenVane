@@ -44,8 +44,8 @@ const VIEWS: Array<{ id: CompareView; label: string }> = [
 ];
 
 const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string }> = [
-  { id: 'cost_micro_usd', label: '等效费用' },
   { id: 'total_tokens', label: 'Token' },
+  { id: 'cost_micro_usd', label: '等效费用' },
   { id: 'cost_per_m_micro_usd', label: '每百万 Token' },
   { id: 'cache_hit_ratio', label: '缓存命中' },
   { id: 'mean_tps', label: '平均速率' },
@@ -111,7 +111,7 @@ function ComparisonView() {
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
-  const [sortKey, setSortKey] = useState<ComparisonSortKey>('cost_micro_usd');
+  const [sortKey, setSortKey] = useState<ComparisonSortKey>('total_tokens');
   const [sortDesc, setSortDesc] = useState(true);
   const [priceBasis, setPriceBasis] = useState<PriceBasis>('actual');
 
@@ -231,7 +231,7 @@ function ComparisonView() {
       <StatStrip>
         {(
           [
-            { label: '主力模型', row: bestValue.top, value: bestValue.top ? formatCost(bestValue.top.cost_micro_usd, currency, usdToCnyRate) : '—' },
+            { label: '主力模型', row: bestValue.top, value: bestValue.top ? formatTokens(bestValue.top.total_tokens) : '—' },
             { label: '单价最低', row: bestValue.cheapest, value: bestValue.cheapest ? `${fmtPerM(bestValue.cheapest.cost_per_m_micro_usd)} / M` : '—' },
             { label: '速率最快', row: bestValue.fastest, value: formatTps(bestValue.fastest?.mean_tps) },
             { label: '首字最快', row: bestValue.snappiest, value: formatDurationMs(bestValue.snappiest?.avg_ttft_ms) },
@@ -258,8 +258,8 @@ function ComparisonView() {
                 style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-hairline)' }}
               >
                 <th className="py-2 pr-4">提供商</th>
-                <th className="py-2 px-3 w-[22%]">费用占比</th>
-                <th className="py-2 px-3 text-right">Token</th>
+                <th className="py-2 px-3 w-[22%]">Token 占比</th>
+                <th className="py-2 px-3 text-right">等效费用</th>
                 <th className="py-2 px-3 text-right">每百万 Token</th>
                 <th className="py-2 px-3 text-right">缓存命中</th>
                 <th className="py-2 px-3 text-right">平均速率</th>
@@ -285,12 +285,12 @@ function ComparisonView() {
                   <td className="py-2.5 px-3">
                     <div className="flex items-center gap-2 tabular-nums text-[12px]">
                       <div className="flex-1 min-w-[60px]">
-                        <InlineProgressBar percent={p.cost_share * 100} accentColor={providerAccentColor(p.provider_id)} heightPx={4} />
+                        <InlineProgressBar percent={p.token_share * 100} accentColor={providerAccentColor(p.provider_id)} heightPx={4} />
                       </div>
-                      <span className="w-[86px] text-right">{formatCost(p.cost_micro_usd, currency, usdToCnyRate)}</span>
+                      <span className="w-[86px] text-right">{formatTokens(p.total_tokens)}</span>
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatTokens(p.total_tokens)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{formatCost(p.cost_micro_usd, currency, usdToCnyRate)}</td>
                   <td className="py-2.5 px-3 text-right tabular-nums">
                     {isCheapestProvider ? (
                       <span
@@ -398,8 +398,8 @@ function ComparisonView() {
                       </span>
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums font-medium">{formatCost(r.cost_micro_usd, currency, usdToCnyRate)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatTokens(r.total_tokens)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums font-medium">{formatTokens(r.total_tokens)}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{formatCost(r.cost_micro_usd, currency, usdToCnyRate)}</td>
                   <td
                     className="py-2.5 px-3 text-right tabular-nums"
                     style={r.price_fallback ? { color: 'var(--text-muted)' } : undefined}

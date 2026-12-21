@@ -40,7 +40,7 @@ export interface ProviderComparisonRow {
   requests: number;
   total_tokens: number;
   cost_micro_usd: number;
-  cost_share: number;
+  token_share: number;
   cache_saved_micro_usd: number;
   cost_per_m_micro_usd: number | null;
   cache_hit_ratio: number | null;
@@ -132,7 +132,7 @@ export function buildModelComparison(
   }
 
   return [...rows.values()].sort(
-    (a, b) => b.cost_micro_usd - a.cost_micro_usd || b.total_tokens - a.total_tokens
+    (a, b) => b.total_tokens - a.total_tokens || b.cost_micro_usd - a.cost_micro_usd
   );
 }
 
@@ -142,7 +142,7 @@ export function buildProviderComparison(
   models: ModelStatsReport | undefined
 ): ProviderComparisonRow[] {
   const speedByProvider = new Map((speed?.providers ?? []).map((p) => [p.provider_id, p] as const));
-  const totalCost = rows.reduce((acc, r) => acc + r.cost_micro_usd, 0);
+  const totalTokens = rows.reduce((acc, r) => acc + r.total_tokens, 0);
   const cacheByProvider = new Map<
     string,
     { input_tokens: number; cache_read_tokens: number; cache_write_tokens: number }
@@ -167,7 +167,7 @@ export function buildProviderComparison(
       requests: 0,
       total_tokens: 0,
       cost_micro_usd: 0,
-      cost_share: 0,
+      token_share: 0,
       cache_saved_micro_usd: 0,
       cost_per_m_micro_usd: null,
       cache_hit_ratio: null,
@@ -187,7 +187,7 @@ export function buildProviderComparison(
   for (const g of grouped.values()) {
     const s = speedByProvider.get(g.provider_id);
     const c = cacheByProvider.get(g.provider_id);
-    g.cost_share = totalCost > 0 ? g.cost_micro_usd / totalCost : 0;
+    g.token_share = totalTokens > 0 ? g.total_tokens / totalTokens : 0;
     g.cost_per_m_micro_usd = costPerMillion(g.cost_micro_usd, g.total_tokens);
     g.cache_hit_ratio = c ? cacheHitRatio(c) : null;
     g.mean_tps = positiveOrNull(s?.mean_tps);
@@ -197,7 +197,7 @@ export function buildProviderComparison(
   }
 
   return [...grouped.values()].sort(
-    (a, b) => b.cost_micro_usd - a.cost_micro_usd || b.total_tokens - a.total_tokens
+    (a, b) => b.total_tokens - a.total_tokens || b.cost_micro_usd - a.cost_micro_usd
   );
 }
 

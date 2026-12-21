@@ -1189,9 +1189,8 @@ export function SubscriptionsPage() {
                             近 7d {formatCost(status.week_cost_micro_usd, currency, usdToCnyRate)}
                           </span>
                           <span>
-                            本月等效价值{' '}
-                            {formatCost(status.month_cost_micro_usd, currency, usdToCnyRate)}（
-                            {formatTokens(status.month_tokens)} Tokens）
+                            本月 {formatTokens(status.month_tokens)} Tokens（等效{' '}
+                            {formatCost(status.month_cost_micro_usd, currency, usdToCnyRate)}）
                           </span>
                         </div>
                       </div>

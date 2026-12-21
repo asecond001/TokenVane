@@ -195,20 +195,20 @@ describe('v0.4.6 desktop fixes & features', () => {
     ]);
     const speed = makeSpeedLatencyReport();
     const rows = buildModelComparison(models, speed);
-    expect(rows.map((r) => r.model_id)).toEqual(['claude-opus-4-6', 'gpt-5.3-codex']);
-    expect(rows[0].cost_per_m_micro_usd).toBe(12_000_000);
-    expect(rows[0].mean_tps).toBe(64.2);
-    expect(rows[1].cost_per_m_micro_usd).toBe(2_000_000);
-    expect(rows[1].avg_ttft_ms).toBe(420);
+    expect(rows.map((r) => r.model_id)).toEqual(['gpt-5.3-codex', 'claude-opus-4-6']);
+    expect(rows[1].cost_per_m_micro_usd).toBe(12_000_000);
+    expect(rows[1].mean_tps).toBe(64.2);
+    expect(rows[0].cost_per_m_micro_usd).toBe(2_000_000);
+    expect(rows[0].avg_ttft_ms).toBe(420);
 
     const cheapestFirst = sortComparisonRows(rows, 'cost_per_m_micro_usd', false);
     expect(cheapestFirst[0].model_id).toBe('gpt-5.3-codex');
 
     const providers = buildProviderComparison(rows, speed, models);
-    expect(providers.map((p) => p.provider_id)).toEqual(['claude_code', 'codex']);
-    expect(providers[0].cost_share).toBeCloseTo(0.75);
-    expect(providers[1].cache_hit_ratio).toBeCloseTo(0.5);
-    expect(providers[1].mean_tps).toBe(108.4);
+    expect(providers.map((p) => p.provider_id)).toEqual(['codex', 'claude_code']);
+    expect(providers[0].token_share).toBeCloseTo(2 / 3);
+    expect(providers[0].cache_hit_ratio).toBeCloseTo(0.5);
+    expect(providers[0].mean_tps).toBe(108.4);
   });
 
   it('merges models and speed into the 模型对比 page with a comparison view first', async () => {

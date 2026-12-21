@@ -28,7 +28,6 @@ import {
   type FloatingWindowConfig,
 } from '../lib/floatingConfig';
 import {
-  formatCost,
   formatPercent,
   formatSessionDisplayName,
   formatTokens,
@@ -510,7 +509,7 @@ export function FloatingMonitorPage() {
                 <ShareRow
                   key={s.key}
                   label={s.label || s.key}
-                  value={formatCost(s.cost_micro_usd, currency, rate)}
+                  value={formatTokens(s.tokens)}
                   percent={s.token_share_percent}
                   color="var(--accent-sky)"
                   mono
