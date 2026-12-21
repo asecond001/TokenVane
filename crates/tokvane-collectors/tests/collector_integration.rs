@@ -4657,6 +4657,9 @@ async fn a_slow_pull_does_not_undo_live_numbers() {
     let uploading = client_a.clone();
     let upload = tokio::spawn(async move { uploading.trigger_now().await });
     tokio::time::sleep(seconds(1)).await;
+    // Paused time does not move the wall clock: without this the usage can carry the same millisecond
+    // as the upload that is still running, and count as part of it.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     let now_ms = chrono::Utc::now().timestamp_millis();
     seed_device_usage_event(&source, "ev-live", 100, now_ms - 1_000);
     change_quota(&source, 40.0);
