@@ -1699,8 +1699,8 @@ export function PreferencesPage({
                 </div>
 
                 {deployMode === 'cloudflare_api' && (
-                  <div className="grid grid-cols-12 gap-2.5 items-end">
-                    <div className="settings-control space-y-1">
+                  <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2.5 items-end">
+                    <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
                         <span style={{ color: 'var(--text-secondary)' }}>Cloudflare API 令牌</span>
                         <span
@@ -1725,7 +1725,7 @@ export function PreferencesPage({
                         style={SYNC_FIELD_STYLE}
                       />
                     </div>
-                    <div className="settings-label space-y-1">
+                    <div className="space-y-1">
                       <span className="block text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                         Account ID
                       </span>

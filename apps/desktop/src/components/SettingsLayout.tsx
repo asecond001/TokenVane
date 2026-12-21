@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 const sectionDomId = (id: string) => `settings-${id}`;
 
@@ -9,13 +9,20 @@ export interface SettingsNavProps {
 /** Jump list that stays beside the settings and follows the section being read. */
 export function SettingsNav({ sections }: SettingsNavProps) {
   const [current, setCurrent] = useState(sections[0]?.id);
+  // After a jump the chosen section stays marked until the user scrolls again: near the end of
+  // the page it may not reach the top, and would otherwise lose the mark to a neighbour.
+  const pinnedRef = useRef(false);
 
   useEffect(() => {
     const first = document.getElementById(sectionDomId(sections[0]?.id ?? ''));
     const scroller = first?.closest('main');
     if (!scroller) return;
 
+    const unpin = () => {
+      pinnedRef.current = false;
+    };
     const update = () => {
+      if (pinnedRef.current) return;
       const line = scroller.getBoundingClientRect().top + 96;
       const atEnd =
         scroller.scrollTop > 0 &&
@@ -30,11 +37,18 @@ export function SettingsNav({ sections }: SettingsNavProps) {
       setCurrent(next);
     };
 
+    const userInputs = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
+    for (const type of userInputs) scroller.addEventListener(type, unpin, { passive: true });
     scroller.addEventListener('scroll', update, { passive: true });
-    return () => scroller.removeEventListener('scroll', update);
+    return () => {
+      for (const type of userInputs) scroller.removeEventListener(type, unpin);
+      scroller.removeEventListener('scroll', update);
+    };
   }, [sections]);
 
   const jumpTo = (id: string) => {
+    pinnedRef.current = true;
+    setCurrent(id);
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const behavior = reduceMotion ? 'auto' : 'smooth';
     const target = document.getElementById(sectionDomId(id));
@@ -44,6 +58,8 @@ export function SettingsNav({ sections }: SettingsNavProps) {
     } else {
       target?.scrollIntoView({ behavior, block: 'start' });
     }
+    // Tab continues with the controls of the chosen section.
+    target?.querySelector('h2')?.focus({ preventScroll: true });
   };
 
   return (
@@ -79,7 +95,7 @@ export function SettingsSection({ id, title, actions, children }: SettingsSectio
   return (
     <section id={sectionDomId(id)} className="scroll-mt-4">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5 px-0.5">
-        <h2 className="section-title">{title}</h2>
+        <h2 tabIndex={-1} className="section-title">{title}</h2>
         {actions}
       </div>
       <div className="surface-card settings-group">{children}</div>

@@ -35,7 +35,9 @@ export function StatStrip({ children }: { children: ReactNode }) {
 export interface StatProps {
   label: ReactNode;
   value: ReactNode;
+  /** Wraps when space is tight, so amounts are never cut off. */
   hint?: ReactNode;
+  /** Full text of a hint that may be shortened to one line, such as a model id. */
   hintTitle?: string;
   hintStyle?: CSSProperties;
   valueStyle?: CSSProperties;
@@ -47,16 +49,12 @@ export function Stat({ label, value, hint, hintTitle, hintStyle, valueStyle }: S
       <div className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
         {label}
       </div>
-      <div
-        className="mt-1.5 stat-value truncate"
-        style={valueStyle}
-        title={typeof value === 'string' ? value : undefined}
-      >
+      <div className="mt-1.5 stat-value break-words" style={valueStyle}>
         {value}
       </div>
       {hint && (
         <div
-          className="mt-1 text-[11.5px] truncate"
+          className={`mt-1 text-[11.5px] ${hintTitle ? 'truncate' : ''}`}
           style={{ color: 'var(--text-muted)', ...hintStyle }}
           title={hintTitle}
         >

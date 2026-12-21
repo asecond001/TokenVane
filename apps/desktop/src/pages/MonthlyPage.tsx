@@ -571,10 +571,17 @@ export function MonthlyPage() {
           value={isLoading && !data ? '…' : <AnimatedNumber value={apiVal} formatter={costFormatter} />}
           hint={
             <>
-              日均 {formatCost(dailyAvgCostMicro, currency, usdToCnyRate)}
-              {isOngoingCurrentMonth
-                ? ` · 月末预计 ${formatCost(projectedMonthCostMicro, currency, usdToCnyRate)}`
-                : ''}
+              <span className="whitespace-nowrap">
+                日均 {formatCost(dailyAvgCostMicro, currency, usdToCnyRate)}
+              </span>
+              {isOngoingCurrentMonth && (
+                <>
+                  {' · '}
+                  <span className="whitespace-nowrap">
+                    月末预计 {formatCost(projectedMonthCostMicro, currency, usdToCnyRate)}
+                  </span>
+                </>
+              )}
             </>
           }
         />

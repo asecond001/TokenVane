@@ -508,6 +508,7 @@ select optgroup {
   margin: 0;
   border-radius: 999px;
   background-color: var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   cursor: pointer;
   transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -531,10 +532,11 @@ select optgroup {
 
 .switch:checked::before {
   transform: translateX(14px);
+  background-color: var(--accent-primary-fg);
 }
 
 .switch:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--text-primary);
   outline-offset: 2px;
 }
 

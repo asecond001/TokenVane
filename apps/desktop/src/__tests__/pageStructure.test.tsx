@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { SettingsNav, SettingsSection } from '../components/SettingsLayout';
@@ -51,11 +52,16 @@ describe('page structure', () => {
       cli_auth_paused_reason: null,
       updated_at_ms: 0,
     };
-    vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([
+    const getConfigs = vi.spyOn(ipc, 'getProviderConfigs').mockResolvedValue([
       { ...base, provider_id: 'qcode' },
       { ...base, provider_id: 'workbuddy', last_error: '读取失败' },
     ]);
-    renderWithQuery(<DataSourcesPage />);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DataSourcesPage />
+      </QueryClientProvider>
+    );
 
     const healthy = await screen.findByRole('button', { name: 'QCode 采集设置' });
     const failing = screen.getByRole('button', { name: 'Workbuddy 采集设置' });
@@ -65,6 +71,15 @@ describe('page structure', () => {
     fireEvent.click(failing);
     expect(screen.queryByPlaceholderText('添加日志目录或文件')).not.toBeInTheDocument();
     expect(screen.getByText('最近采集告警：读取失败')).toBeInTheDocument();
+
+    // A different problem opens it again.
+    getConfigs.mockResolvedValue([
+      { ...base, provider_id: 'qcode' },
+      { ...base, provider_id: 'workbuddy', last_error: '权限不足' },
+    ]);
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findByText('最近采集告警：权限不足')).toBeInTheDocument();
+    expect(failing).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('starts every page at the top', async () => {
@@ -103,5 +118,17 @@ describe('page structure', () => {
     fireEvent.scroll(screen.getByRole('main'));
     expect(nav.getByRole('button', { name: '乙' })).toHaveAttribute('aria-current', 'true');
     expect(nav.getByRole('button', { name: '甲' })).not.toHaveAttribute('aria-current');
+
+    // Jumping keeps the chosen section marked, and moves focus into it, even when scrolling ends
+    // elsewhere; the next scroll by hand takes over again.
+    const main = screen.getByRole('main');
+    main.scrollTo = vi.fn();
+    fireEvent.click(nav.getByRole('button', { name: '甲' }));
+    fireEvent.scroll(main);
+    expect(nav.getByRole('button', { name: '甲' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('heading', { name: '甲' })).toHaveFocus();
+    fireEvent.wheel(main);
+    fireEvent.scroll(main);
+    expect(nav.getByRole('button', { name: '乙' })).toHaveAttribute('aria-current', 'true');
   });
 });

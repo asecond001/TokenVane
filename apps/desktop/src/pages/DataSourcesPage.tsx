@@ -136,7 +136,10 @@ export function DataSourcesPage() {
 
   const { currency, usdToCnyRate } = useWorkspaceStore();
 
-  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+  // A manual fold only holds for the alert it was made under; a new problem opens the source again.
+  const [expandedProviders, setExpandedProviders] = useState<
+    Record<string, { open: boolean; alert: string }>
+  >({});
   const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
   const [reconcileResults, setReconcileResults] = useState<
@@ -475,9 +478,11 @@ export function DataSourcesPage() {
             const balanceSnap = balanceByProvider.get(cfg.provider_id);
             const balanceOutcome = balanceOutcomes[cfg.provider_id];
             // Folded by default; opened when the source needs attention.
-            const expanded =
-              expandedProviders[cfg.provider_id] ??
-              Boolean(cfg.cli_auth_paused_reason || cfg.last_error);
+            const alert = [cfg.cli_auth_paused_reason, cfg.last_error].filter(Boolean).join('\n');
+            const choice = expandedProviders[cfg.provider_id];
+            const expanded = choice?.alert === alert ? choice.open : alert !== '';
+            const providerName = providerDisplayName(cfg.provider_id);
+            const syncInfoId = `source-sync-${cfg.provider_id}`;
 
             return (
               <div
@@ -488,9 +493,13 @@ export function DataSourcesPage() {
                   <button
                     type="button"
                     aria-expanded={expanded}
-                    aria-label={`${providerDisplayName(cfg.provider_id)} 采集设置`}
+                    aria-label={`${providerName} 采集设置`}
+                    aria-describedby={syncInfoId}
                     onClick={() =>
-                      setExpandedProviders((prev) => ({ ...prev, [cfg.provider_id]: !expanded }))
+                      setExpandedProviders((prev) => ({
+                        ...prev,
+                        [cfg.provider_id]: { open: !expanded, alert },
+                      }))
                     }
                     className="flex flex-1 min-w-0 items-center gap-2.5 text-left cursor-pointer"
                     style={{ opacity: cfg.enabled ? 1 : 0.6 }}
@@ -506,10 +515,9 @@ export function DataSourcesPage() {
                       className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: providerAccentColor(cfg.provider_id) }}
                     />
-                    <span className="text-[13.5px] font-medium">
-                      {providerDisplayName(cfg.provider_id)}
-                    </span>
+                    <span className="text-[13.5px] font-medium">{providerName}</span>
                     <span
+                      id={syncInfoId}
                       className="text-[11.5px] tabular-nums truncate"
                       style={{ color: 'var(--text-muted)' }}
                     >
@@ -547,6 +555,7 @@ export function DataSourcesPage() {
                       <input
                         type="checkbox"
                         className="switch"
+                        aria-label={`${providerName} 启用采集`}
                         checked={cfg.enabled}
                         onChange={(e) =>
                           updateProviderMutation.mutate({
