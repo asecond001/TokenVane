@@ -1,0 +1,48 @@
+name: Warm Release Cache
+
+# Release tags can only restore Cargo caches saved on main. This compiles the release dependencies on
+# main whenever they (or the Rust version) change; otherwise it ends after a quick lookup.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'apps/ios/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-release-cache-${{ github.ref }}
+
+jobs:
+  warm:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            rust-targets: ''
+            build-args: ''
+          - name: macOS universal
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            build-args: --target universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-desktop-build
+        id: setup
+        with:
+          rust-targets: ${{ matrix.rust-targets }}
+          lookup-only: 'true'
+      # Same command as the release, so Cargo sees the same features and environment.
+      - name: Compile release dependencies
+        if: steps.setup.outputs.cache-hit != 'true'
+        shell: bash
+        run: pnpm --filter desktop tauri build --ci --no-bundle ${{ matrix.build-args }} --config src-tauri/tauri.ci.conf.json

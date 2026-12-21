@@ -1,7 +1,9 @@
 # macOS desktop release
 
 macOS ships in the same GitHub release as Windows: pushing a `v*` tag runs
-`.github/workflows/release-desktop.yml` (CI gate → Windows → universal macOS app + `latest.json`).
+`.github/workflows/release-desktop.yml` (CI checks, Windows build and universal macOS build in
+parallel, then one job publishes everything with `latest.json`). `warm-release-cache.yml` keeps the
+compiled dependencies cached on `main`, because release tags cannot read each other's caches.
 `scripts/macos/release.sh` wraps the local side of it.
 
 ## Steps

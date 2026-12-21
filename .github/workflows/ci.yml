@@ -36,6 +36,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Verify release manifests share one version
         run: node scripts/bump-version.mjs --check
+      - run: node --test scripts/release/test/*.test.mjs
       - run: pnpm --filter desktop typecheck
       - run: pnpm --filter desktop test
       - run: pnpm --filter desktop build:vite
@@ -77,18 +78,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Cache Cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: cargo-registry-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-registry-v1-${{ runner.os }}-
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-ci-v2
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -103,5 +96,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-ci-macos-v1
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings

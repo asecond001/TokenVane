@@ -4,110 +4,66 @@ on:
   push:
     tags:
       - 'v*'
-  # Manual release from a branch: tauri-action creates the tag at the run's commit.
+  # Manual release from a branch: publishing creates the tag at the run's commit.
   workflow_dispatch:
     inputs:
       tag:
         description: 'Release tag to create, e.g. v0.4.8 (must match the manifest version)'
         required: true
         type: string
+      dry-run:
+        description: 'Only check and build; publish nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
+# The checks and both builds run at the same time. Nothing is public until `publish`, which needs all
+# of them to succeed.
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
 
-  release-windows:
-    needs: verify
-    permissions:
-      contents: write
+  build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Exclude build directories from Windows Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
-          } catch {
-            Write-Warning "Skipping Defender exclusion: $_"
-          }
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: cargo-registry-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-registry-v1-${{ runner.os }}-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-release-v2
-      - run: pnpm install --frozen-lockfile
       - name: Verify tag matches manifest version
         shell: bash
-        run: |
-          expected="v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
-          if [ "${RELEASE_TAG}" != "$expected" ]; then
-            echo "Tag ${RELEASE_TAG} does not match manifest version $expected" >&2
-            exit 1
-          fi
-      - name: Build and Sign Windows Installers
-        uses: tauri-apps/tauri-action@v1
+        run: node scripts/release/check-tag.mjs "$RELEASE_TAG"
+      - uses: ./.github/actions/setup-desktop-build
+      - name: Build and sign Windows installers
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter desktop tauri build --ci --config src-tauri/tauri.ci.conf.json
+      - name: Collect release files
+        shell: bash
+        run: |
+          mkdir release-assets
+          cp target/release/bundle/msi/*.msi{,.sig} target/release/bundle/nsis/*-setup.exe{,.sig} release-assets/
+      - uses: actions/upload-artifact@v7
         with:
-          projectPath: apps/desktop
-          args: --config src-tauri/tauri.ci.conf.json
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
-          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
-          releaseDraft: false
-          prerelease: false
+          name: release-windows
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-  # Runs after Windows on purpose: both jobs write the same release and latest.json, and
-  # tauri-action merges its platforms into the manifest that is already published.
-  release-macos:
-    needs: release-windows
-    permissions:
-      contents: write
+  build-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-release-macos-v1
-      - run: pnpm install --frozen-lockfile
       - name: Verify tag matches manifest version
-        run: |
-          expected="v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
-          if [ "${RELEASE_TAG}" != "$expected" ]; then
-            echo "Tag ${RELEASE_TAG} does not match manifest version $expected" >&2
-            exit 1
-          fi
+        run: node scripts/release/check-tag.mjs "$RELEASE_TAG"
+      - uses: ./.github/actions/setup-desktop-build
+        with:
+          rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
       # macOS ties access to TokenVane's Keychain items to the app's signature. An ad hoc signature
       # is different in every build, so each update asks for the login password again; a Developer ID
       # signature keeps the same team ID.
@@ -149,16 +105,50 @@ jobs:
             echo "APPLE_API_KEY_PATH=$key_path"
           } >> "$GITHUB_ENV"
       - name: Build universal macOS app and updater bundle
-        uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter desktop tauri build --ci --target universal-apple-darwin --config src-tauri/tauri.ci.conf.json
+      - name: Collect release files
+        run: |
+          bundle=target/universal-apple-darwin/release/bundle
+          archive="release-assets/TokenVane_${RELEASE_TAG#v}_universal.app.tar.gz"
+          mkdir release-assets
+          cp "$bundle"/dmg/*.dmg release-assets/
+          cp "$bundle/macos/TokenVane.app.tar.gz" "$archive"
+          cp "$bundle/macos/TokenVane.app.tar.gz.sig" "$archive.sig"
+      - uses: actions/upload-artifact@v7
         with:
-          projectPath: apps/desktop
-          args: --target universal-apple-darwin --config src-tauri/tauri.ci.conf.json
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseName: 'TokenVane ${{ env.RELEASE_TAG }}'
-          releaseBody: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
-          releaseDraft: false
-          prerelease: false
+          name: release-macos
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [verify, build-windows, build-macos]
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      # Everything goes into a draft first, so the updater never sees an incomplete release.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$NOTES"
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release view "$RELEASE_TAG" --json assets > "$RUNNER_TEMP/assets.json"
+          node scripts/release/updater-manifest.mjs --version "${RELEASE_TAG#v}" --notes "$NOTES" \
+            --files release-assets --assets "$RUNNER_TEMP/assets.json" --out "$RUNNER_TEMP/latest.json"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/latest.json" --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

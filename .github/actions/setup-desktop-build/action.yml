@@ -1,0 +1,53 @@
+name: Set up desktop release build
+description: >
+  Toolchain, dependencies and Cargo cache for an optimized desktop build. Shared by release-desktop.yml
+  and warm-release-cache.yml so that both compute the same cache key.
+
+inputs:
+  rust-targets:
+    description: Extra Rust targets to install, comma separated
+    default: ''
+  lookup-only:
+    description: Only check whether the Cargo cache exists, and skip the remaining setup if it does
+    default: 'false'
+
+outputs:
+  cache-hit:
+    description: Whether the Cargo cache for the current dependencies exists
+    value: ${{ steps.cargo-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Exclude build directories from Windows Defender
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        try {
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+        } catch {
+          Write-Warning "Skipping Defender exclusion: $_"
+        }
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.rust-targets }}
+    # Tags cannot read each other's caches, only those of main. Saving from a tag would just push
+    # useful caches out of the repository's 10 GB quota.
+    - uses: Swatinem/rust-cache@v2
+      id: cargo-cache
+      with:
+        shared-key: desktop-release-v3
+        lookup-only: ${{ inputs.lookup-only }}
+        save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    - uses: pnpm/action-setup@v6
+      if: inputs.lookup-only != 'true' || steps.cargo-cache.outputs.cache-hit != 'true'
+      with:
+        version: 10
+    - uses: actions/setup-node@v7
+      if: inputs.lookup-only != 'true' || steps.cargo-cache.outputs.cache-hit != 'true'
+      with:
+        node-version: 22
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile
+      if: inputs.lookup-only != 'true' || steps.cargo-cache.outputs.cache-hit != 'true'
+      shell: bash

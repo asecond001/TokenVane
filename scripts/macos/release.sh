@@ -146,7 +146,7 @@ cmd_publish() {
   done
   [[ -n "$run_id" ]] || die "no $WORKFLOW run started for $tag: check https://github.com/asecond001/TokenVane/actions"
   echo "Run: https://github.com/asecond001/TokenVane/actions/runs/$run_id"
-  echo "Waiting for CI, Windows and macOS jobs (usually 20-30 minutes)..."
+  echo "Waiting for CI, Windows and macOS builds, then publishing..."
   if ! gh run watch "$run_id" --exit-status --interval 30 >/dev/null; then
     gh run view "$run_id" --log-failed | tail -n 60 || true
     die "release run failed; test builds were kept. Fix, then re-run with a new version or 'gh run rerun $run_id --failed'"
