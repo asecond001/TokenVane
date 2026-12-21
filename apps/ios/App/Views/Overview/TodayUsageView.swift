@@ -138,7 +138,8 @@ private struct ProviderUsageDetail: View {
                tokens: store.today(row.todayTokens, TokenVaneFormatters.formatCompactTokens(row.todayTokens)),
                cost: store.today(row.todayTokens, store.money(row.todayCostMicroUsd)))
         period(L10n.tr("range.month", default: "本月"),
-               tokens: TokenVaneFormatters.formatCompactTokens(row.monthTokens), cost: store.money(row.monthCostMicroUsd))
+               tokens: store.overviewMonth(TokenVaneFormatters.formatCompactTokens(row.monthTokens)),
+               cost: store.overviewMonth(store.money(row.monthCostMicroUsd)))
         if let label = row.activeWindowLabel, let used = row.activeWindowUsedPercent {
             CardList {
                 ValueRow(title: TokenVaneFormatters.windowTitle(label),
@@ -173,8 +174,8 @@ struct DevicesView: View {
                         title: device.deviceName,
                         detail: L10n.trFormat("overview.devices.last_active", default: "活跃 · %@",
                                               TokenVaneFormatters.formatRelativeSync(atMs: device.lastActivityMs)),
-                        value: store.today(device.todayTokens, TokenVaneFormatters.formatCompactTokens(device.todayTokens)),
-                        dot: device.todayTokens > 0 ? SemanticColors.statusLive : Color.secondary.opacity(0.5)
+                        value: store.accountToday(device.todayTokens, TokenVaneFormatters.formatCompactTokens(device.todayTokens)),
+                        dot: device.todayTokens > 0 && store.accountsAreFrom(.day) ? SemanticColors.statusLive : Color.secondary.opacity(0.5)
                     )) { DeviceDetail(store: store, device: device) }
                 }
             }
@@ -192,8 +193,8 @@ private struct DeviceDetail: View {
         let row = store.bootstrap?.syncedDevices.first { $0.id == device.id } ?? device
         PageScroll(store: store) {
             section(L10n.tr("range.today", default: "今日"),
-                    store.today(row.todayTokens, TokenVaneFormatters.formatCompactTokens(row.todayTokens)),
-                    store.today(row.todayTokens, store.money(row.todayCostMicroUsd)))
+                    store.accountToday(row.todayTokens, TokenVaneFormatters.formatCompactTokens(row.todayTokens)),
+                    store.accountToday(row.todayTokens, store.money(row.todayCostMicroUsd)))
             section(L10n.tr("device.total", default: "累计"),
                     TokenVaneFormatters.formatCompactTokens(row.totalTokens), store.money(row.totalCostMicroUsd))
         }

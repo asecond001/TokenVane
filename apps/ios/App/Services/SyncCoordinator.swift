@@ -584,23 +584,27 @@ public final class SyncCoordinator {
         return http.statusCode == 401 || http.statusCode == 403
     }
 
-    public func probeHealth(workerURL: String, bearerToken: String?) async -> Result<String, Error> {
+    /// Checks that a sync service answers at this address. The address may be a typo or someone else's server,
+    /// so the token is never sent along.
+    public func probeHealth(workerURL: String) async -> Result<Void, Error> {
         do {
             guard let base = URL(string: workerURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 throw URLError(.badURL)
             }
             var req = URLRequest(url: base.appendingPathComponent("healthz"))
             req.timeoutInterval = 10
-            if let bearerToken, !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                req.setValue("Bearer \(bearerToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
-            }
             let (data, response) = try await session.data(for: req)
             guard let httpResp = response as? HTTPURLResponse, (200..<300).contains(httpResp.statusCode) else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 return .failure(NSError(domain: "SyncCoordinator", code: code, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"]))
             }
-            let text = String(data: data, encoding: .utf8) ?? "ok"
-            return .success(text)
+            struct Health: Decodable { let service: String }
+            guard let health = try? JSONDecoder().decode(Health.self, from: data), health.service == "tokenvane-sync-worker" else {
+                return .failure(NSError(domain: "SyncCoordinator", code: 0, userInfo: [
+                    NSLocalizedDescriptionKey: L10n.tr("settings.diag.not_a_service", default: "这个地址不是 TokenVane 同步服务")
+                ]))
+            }
+            return .success(())
         } catch {
             return .failure(error)
         }

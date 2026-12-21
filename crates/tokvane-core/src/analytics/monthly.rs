@@ -180,11 +180,14 @@ impl Storage {
 
             let subscription_period_fee_micro_usd = if custom_range.is_some() {
                 let fee_start_ms = if start_ms <= 0 {
-                    first_bucket_ms.unwrap_or(start_ms)
+                    first_bucket_ms
                 } else {
-                    start_ms
+                    Some(start_ms)
                 };
-                prorate_monthly_fee(subscription_monthly_fee_micro_usd, fee_start_ms, end_ms)
+                // All history without any usage has no start, so there is no period to charge for.
+                fee_start_ms.map_or(0, |fee_start_ms| {
+                    prorate_monthly_fee(subscription_monthly_fee_micro_usd, fee_start_ms, end_ms)
+                })
             } else {
                 subscription_monthly_fee_micro_usd
             };

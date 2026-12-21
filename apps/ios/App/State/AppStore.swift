@@ -323,10 +323,14 @@ public final class AppStore {
     private var dataEpoch = 0
     private(set) var rangeRevision = 0
     // What the reports on screen were loaded for. They outlive a change of range until the next ones arrive.
-    private var shownTrends: (revision: Int, dimension: StackDimensionDTO)?
+    private var shownTrends: (revision: Int, dimension: StackDimensionDTO, granularity: TrendGranularityDTO)?
     private var shownMonthlyRevision: Int?
     private var shownModelsRevision: Int?
     private var shownOverviewFilter: AnalyticsFilterDTO?
+    /// When the numbers in `bootstrap` and `paygAccounts` were added up.
+    private var accountsCountedAt: Date?
+    /// The day the reports belong to; see `followCalendarDay`.
+    private var reportDay = Calendar.current.startOfDay(for: Date())
     private var loadedTrendsRangeRevision = -1
     private var loadedMonthlyRangeRevision = -1
     private var loadedModelsRangeRevision = -1
@@ -564,6 +568,7 @@ public final class AppStore {
         includingWidgets: Bool,
         queryOverview: @Sendable (CoreClientActor, AnalyticsFilterDTO) async throws -> OverviewReportDTO
     ) async {
+        followCalendarDay()
         guard let core else { return }
         // Stays set if a live number supersedes this reload, so the one that finishes takes care of it.
         if includingWidgets { widgetRefreshPending = true }
@@ -580,6 +585,7 @@ public final class AppStore {
         let mGen = monthlyGeneration
         let mdGen = modelsGeneration
         let targetRangeRev = rangeRevision
+        let countedAt = Date()
         isLoading = true
         defer {
             if generation == reloadGeneration {
@@ -631,6 +637,7 @@ public final class AppStore {
             guard generation == reloadGeneration else { return }
 
             self.bootstrap = boot
+            accountsCountedAt = countedAt
             // A scope change refreshes just the overview, without cancelling the rest of this sync.
             if ovGen == overviewGeneration {
                 self.overview = results.0
@@ -639,7 +646,7 @@ public final class AppStore {
             if tGen == trendsGeneration {
                 self.trends = results.1
                 self.previousPeriodTrends = prevTrends
-                shownTrends = (targetRangeRev, trendsQuery.dimension)
+                shownTrends = (targetRangeRev, trendsQuery.dimension, trendsQuery.granularity)
                 if targetRangeRev == rangeRevision {
                     loadedTrendsRangeRevision = targetRangeRev
                 }
@@ -723,7 +730,7 @@ public final class AppStore {
         if useCache, let cached = trendsCache[cacheKey] {
             self.trends = cached.current
             self.previousPeriodTrends = cached.previous
-            shownTrends = (targetRev, trendDimension)
+            shownTrends = (targetRev, trendDimension, trendGranularity)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -749,7 +756,7 @@ public final class AppStore {
             trendsCache[cacheKey] = outcome
             self.trends = outcome.current
             self.previousPeriodTrends = outcome.previous
-            shownTrends = (targetRev, query.dimension)
+            shownTrends = (targetRev, query.dimension, query.granularity)
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -849,7 +856,7 @@ public final class AppStore {
     public func ensureAnalyticsSubModeLoaded(_ mode: AnalyticsSubMode) async {
         switch mode {
         case .trends:
-            guard loadedTrendsRangeRevision != rangeRevision else { return }
+            guard loadedTrendsRangeRevision != rangeRevision || !trendsAreCurrent else { return }
             await reloadTrendsOnly(useCache: true)
         case .monthly:
             guard loadedMonthlyRangeRevision != rangeRevision else { return }
@@ -859,6 +866,7 @@ public final class AppStore {
 
     var trendsAreCurrent: Bool {
         shownTrends?.revision == rangeRevision && shownTrends?.dimension == trendDimension
+            && shownTrends?.granularity == trendGranularity
     }
 
     var monthlyIsCurrent: Bool { shownMonthlyRevision == rangeRevision }
@@ -873,7 +881,35 @@ public final class AppStore {
     /// The overview on screen was counted on an earlier day, so its "today" is over.
     var overviewIsFromEarlierDay: Bool {
         guard let shownOverviewFilter else { return false }
-        return shownOverviewFilter.startMs < overviewTodayFilter.startMs
+        return !isCurrent(.day, countedAt: Date(timeIntervalSince1970: Double(shownOverviewFilter.startMs) / 1000))
+    }
+
+    /// Whether a figure added up at `date` still covers this day or month.
+    func isCurrent(_ period: Calendar.Component, countedAt date: Date?) -> Bool {
+        guard let date else { return false }
+        return Calendar.current.isDate(date, equalTo: max(Date(), reportDay), toGranularity: period)
+    }
+
+    /// Today's figure of a device or an account on this phone, or a dash once that day is over.
+    func accountToday(_ amount: Int64, _ text: String) -> String {
+        accountsAreFrom(.day) ? today(amount, text) : "—"
+    }
+
+    func accountsAreFrom(_ period: Calendar.Component) -> Bool { isCurrent(period, countedAt: accountsCountedAt) }
+
+    /// This month's figure of the overview, or a dash once that month is over.
+    func overviewMonth(_ text: String) -> String {
+        let day = shownOverviewFilter.map { Date(timeIntervalSince1970: Double($0.startMs) / 1000) }
+        return isCurrent(.month, countedAt: day) ? text : "—"
+    }
+
+    /// Ranges such as "today" or "7 days" move at midnight. Reports from before it stop being current right away,
+    /// so they do not pass for the new day's when the reload that follows fails.
+    func followCalendarDay(now: Date = Date()) {
+        let day = Calendar.current.startOfDay(for: now)
+        guard day != reportDay else { return }
+        reportDay = day
+        rangeRevision &+= 1
     }
 
     public func ensureModelsLoaded() async {
@@ -1353,11 +1389,11 @@ public final class AppStore {
         (try? secrets.loadSecret(account: account)) ?? ""
     }
 
-    public func testWorkerHealth(url: String, token: String) async -> Result<String, Error> {
+    public func testWorkerHealth(url: String) async -> Result<Void, Error> {
         guard let syncCoordinator else {
             return .failure(NSError(domain: "AppStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "SyncCoordinator unavailable"]))
         }
-        return await syncCoordinator.probeHealth(workerURL: url, bearerToken: token)
+        return await syncCoordinator.probeHealth(workerURL: url)
     }
 
     public func syncExchangeRateNow() async -> Double? {

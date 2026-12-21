@@ -968,6 +968,11 @@ mod tests {
         assert_eq!(bootstrap.synced_devices.len(), 2);
         assert_eq!(bootstrap.remote_subscriptions.len(), 2);
         assert_eq!(bootstrap.remote_payg_accounts.len(), 2);
+        // Dated by when the sender counted the spending, not by when it arrived here.
+        assert!(bootstrap
+            .remote_payg_accounts
+            .iter()
+            .all(|account| account.updated_at_ms <= base_ms + HOUR_MS + 5_000));
 
         let snapshot = storage
             .build_mobile_widget_snapshot(base_ms + HOUR_MS + 20_000, 480)

@@ -54,7 +54,7 @@ struct UsageStatsView: View {
                     }
 
                     // A paid plan nobody used still costs money.
-                    if hasUsage || report.roiText != nil { bill(report, hasUsage: hasUsage) }
+                    if hasUsage || report.roiText != nil || report.feePeriodIsUnknown { bill(report, hasUsage: hasUsage) }
                 }
                 .faded(unless: store.monthlyIsCurrent, store)
             } else if store.lastErrorMessage == nil {
@@ -106,7 +106,7 @@ struct UsageStatsView: View {
             }
             PageLink(ValueRow(
                 title: L10n.tr("analytics.roi.title", default: "订阅回本"),
-                value: report.roiText ?? L10n.tr("analytics.roi.unset", default: "未设置"),
+                value: report.roiText ?? (report.feePeriodIsUnknown ? "—" : L10n.tr("analytics.roi.unset", default: "未设置")),
                 quiet: true
             )) { SubscriptionReturnView(store: store) }
             if hasUsage {
@@ -126,8 +126,13 @@ struct UsageStatsView: View {
     }
 }
 
-private extension MonthlyReportDTO {
+extension MonthlyReportDTO {
     var periodFeeMicroUsd: Int64 { subscriptionPeriodFeeMicroUsd ?? subscriptionMonthlyFeeMicroUsd }
+
+    /// Paid plans, but all history has no usage yet and so no day to count the fee from.
+    var feePeriodIsUnknown: Bool {
+        (rangeStartMs ?? 1) <= 0 && monthTotalRequests == 0 && monthTotalTokens == 0 && subscriptionMonthlyFeeMicroUsd > 0
+    }
 
     var roiText: String? {
         guard let roi = roiMultiplier, roi.isFinite, periodFeeMicroUsd > 0 else { return nil }
@@ -225,6 +230,12 @@ private struct SubscriptionReturnView: View {
                              value: store.money(report.periodFeeMicroUsd))
                     ValueRow(title: L10n.tr("analytics.roi.net_saved", default: "净节省"),
                              value: store.money(max(0, report.apiEquivalentCostMicroUsd - report.periodFeeMicroUsd)))
+                }
+            } else if let report = store.monthly, report.feePeriodIsUnknown {
+                CardList {
+                    ValueRow(title: L10n.tr("analytics.roi.period_fee", default: "周期订阅费"),
+                             detail: L10n.tr("analytics.roi.no_start", default: "还没有用量记录，无法确定从哪天算起"),
+                             value: "—")
                 }
             } else {
                 EmptyPage(

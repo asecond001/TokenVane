@@ -65,7 +65,7 @@ struct ModelDetailView: View {
                         ValueRow(
                             title: L10n.tr("models.sort.cost_per_m", default: "每百万 Token"),
                             detail: basis.label,
-                            value: store.money(Int64(price.perMMicroUsd.rounded()))
+                            value: store.price(price.perMMicroUsd)
                         )
                     }
                 }

@@ -3137,7 +3137,9 @@ final class TokenVaneTests: XCTestCase {
         let points = try JSONDecoder().decode([TrendPointDTO].self, from: Data("""
         [\([5, 7, 0, 0, 3].enumerated().map { "{\"bucket_start_ms\":\($0.offset),\"tokens\":\($0.element),\"cost_micro_usd\":0,\"requests\":1,\"cache_hit_ratio\":0.5}" }.joined(separator: ","))]
         """.utf8))
-        XCTAssertEqual(TrendComparison.hitRateRuns(points).map { $0.map(\.bucketStartMs) }, [[0, 1], [4]])
+        XCTAssertEqual(TrendComparison.hitRateRuns(points, stepMs: 1).map { $0.map(\.bucketStartMs) }, [[0, 1], [4]])
+        // Long ranges have no empty buckets at all, only a jump in time.
+        XCTAssertEqual(TrendComparison.hitRateRuns(points.filter { $0.tokens > 0 }, stepMs: 1).map { $0.map(\.bucketStartMs) }, [[0, 1], [4]])
     }
 
     func testAmountInputRejectsWhatItCannotRead() throws {
@@ -3197,6 +3199,55 @@ final class TokenVaneTests: XCTestCase {
         let allocated = (store.modelsReport?.subscriptionAllocations ?? []).reduce(0) { $0 + $1.periodFeeMicroUsd }
         XCTAssertGreaterThan(allocated, 0)
         XCTAssertEqual(Double(store.monthly?.subscriptionPeriodFeeMicroUsd ?? 0), Double(allocated), accuracy: Double(allocated) * 0.001)
+
+        // Another grouping or bucket size is another report, also when the first attempt to load it failed.
+        await store.ensureAnalyticsSubModeLoaded(.trends)
+        XCTAssertTrue(store.trendsAreCurrent)
+        store.trendGranularity = .weekly
+        XCTAssertFalse(store.trendsAreCurrent)
+        await store.ensureAnalyticsSubModeLoaded(.trends)
+        XCTAssertTrue(store.trendsAreCurrent)
+
+        // At midnight the old numbers stop counting as today's before anything new has loaded.
+        XCTAssertTrue(store.accountsAreFrom(.day) && store.accountsAreFrom(.month))
+        store.followCalendarDay(now: Date().addingTimeInterval(40 * 86_400))
+        XCTAssertFalse(store.trendsAreCurrent || store.monthlyIsCurrent || store.modelsAreCurrent)
+        XCTAssertTrue(store.overviewIsFromEarlierDay)
+        XCTAssertFalse(store.accountsAreFrom(.day) || store.accountsAreFrom(.month))
+        XCTAssertEqual(store.accountToday(5, "5"), "—")
+        XCTAssertEqual(store.overviewMonth("5"), "—")
+        await store.reloadAllData()
+        XCTAssertTrue(store.trendsAreCurrent && store.monthlyIsCurrent && store.modelsAreCurrent && store.accountsAreFrom(.day))
+        XCTAssertFalse(store.overviewIsFromEarlierDay)
+
+        // A price per million can leave the range of an amount.
+        XCTAssertEqual(store.price(2_500_000), store.money(2_500_000))
+        XCTAssertEqual(store.price(1e30), "—")
+        XCTAssertEqual(store.price(.infinity), "—")
+    }
+
+    func testConnectionTestNeverSendsTheToken() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("probe.sqlite").path,
+            localDeviceName: "iPhone-Probe",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        let secrets = InMemorySecretStore()
+        try secrets.saveSecret("saved-token", account: .syncBearerToken)
+        let session = makeMockSession(id: "probe")
+        defer { MockProtocolRegistry.shared.setHandler(id: "probe", handler: nil) }
+        MockProtocolRegistry.shared.setHandler(id: "probe") { request in
+            XCTAssertEqual(request.url?.path, "/healthz")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let service = request.url?.host == "sync.example" ? "tokenvane-sync-worker" : "something-else"
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"ok":true,"service":"\#(service)","protocol_version":1}"#.utf8))
+        }
+        let coordinator = await SyncCoordinator(core: actor, secrets: secrets, session: session)
+        guard case .success = await coordinator.probeHealth(workerURL: "https://sync.example") else { return XCTFail("reachable") }
+        guard case .failure = await coordinator.probeHealth(workerURL: "https://typo.example") else { return XCTFail("other server") }
     }
 
     @MainActor

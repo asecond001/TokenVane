@@ -170,7 +170,7 @@ struct ModelCostView: View {
                     ValueRow(title: L10n.tr("models.cost.saved", default: "缓存节省"), value: store.money(report?.totalCacheSavedMicroUsd ?? 0))
                     if let cheapest, let price = cheapest.costPerMMicroUsd {
                         ValueRow(title: L10n.tr("models.highlight.cheapest", default: "每百万 Token 最便宜"), detail: cheapest.modelId,
-                                 value: store.money(Int64(price.rounded())))
+                                 value: store.price(price))
                     }
                 }
                 if !allocations.isEmpty {

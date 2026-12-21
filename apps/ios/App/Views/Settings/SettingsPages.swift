@@ -173,34 +173,50 @@ struct PairingSettings: View {
     }
 }
 
-/// Checks a sync service without saving anything.
+/// Checks that a sync service answers, without saving anything or sending the token.
 private struct TestConnectionRow: View {
     let store: AppStore
     let url: String
-    @Binding var status: String?
-    let token: () -> String
-    @State private var testing = false
+    @State private var testing: Task<Void, Never>?
+    @State private var result: (text: String, failed: Bool)?
 
     var body: some View {
         Button(action: test) {
-            HStack {
-                TextLinkLabel(title: L10n.tr("settings.diag.test_health", default: "测试连接"))
-                Spacer()
-                if testing { ProgressView() }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    TextLinkLabel(title: L10n.tr("settings.diag.test_health", default: "测试连接"))
+                    Spacer()
+                    if testing != nil { ProgressView() }
+                }
+                if let result {
+                    Text(result.text)
+                        .font(.footnote)
+                        .foregroundStyle(result.failed ? SemanticColors.textDanger : SemanticColors.textSecondary)
+                        .accessibilityIdentifier("settings.testConnection.result")
+                }
             }
         }
-        .disabled(testing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(testing != nil || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityIdentifier("settings.testConnection")
+        .onChange(of: url) {
+            // The answer was about the previous address.
+            testing?.cancel()
+            testing = nil
+            result = nil
+        }
     }
 
     private func test() {
-        testing = true
-        Task {
-            let result = await store.testWorkerHealth(url: url, token: token())
-            testing = false
-            switch result {
-            case .success(let text): status = L10n.trFormat("settings.diag.health_ok", default: "连接正常：%@", text)
-            case .failure(let error): status = L10n.trFormat("settings.diag.health_fail", default: "连接失败：%@", error.localizedDescription)
+        result = nil
+        testing = Task {
+            let outcome = await store.testWorkerHealth(url: url)
+            guard !Task.isCancelled else { return }
+            testing = nil
+            switch outcome {
+            case .success:
+                result = (L10n.tr("settings.diag.health_reachable", default: "能连到同步服务。访问令牌会在同步时验证。"), false)
+            case .failure(let error):
+                result = (L10n.trFormat("settings.diag.health_fail", default: "连接失败：%@", error.localizedDescription), true)
             }
         }
     }
@@ -280,7 +296,7 @@ struct SyncSettings: View {
             LabeledField(title: L10n.tr("settings.sync.token", default: "访问令牌")) {
                 SecureField(L10n.tr("settings.sync.token_placeholder", default: "输入访问令牌"), text: $token)
             }
-            TestConnectionRow(store: store, url: workerURL, status: $status) { token }
+            TestConnectionRow(store: store, url: workerURL)
         }
         Section {
             Toggle(L10n.tr("settings.sync.e2ee_enable", default: "端到端加密（E2EE）"), isOn: $encrypted)
@@ -708,9 +724,7 @@ struct DiagnosticsSettings: View {
             StatusSection(message: status)
 
             Section {
-                TestConnectionRow(store: store, url: config?.workerUrl ?? "", status: $status) {
-                    store.loadSecretMasked(account: .syncBearerToken)
-                }
+                TestConnectionRow(store: store, url: config?.workerUrl ?? "")
                 Button(role: .destructive) { confirmingReset = true } label: {
                     Text(L10n.tr("settings.sync.reset_button", default: "重置同步缓存"))
                         .foregroundStyle(SemanticColors.textDanger)

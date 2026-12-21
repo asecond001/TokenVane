@@ -24,15 +24,16 @@ struct AccountEditorSheet: View {
     // PAYG fields
     @State private var paygAccountId: String
     @State private var paygProviderId: String
-    private let originalPaygProviderId: String
+    // Kept with the draft: the list behind this sheet keeps refreshing, and with it the balance passed in.
+    @State private var originalPaygProviderId: String
     @State private var paygName: String
     @State private var paygApiKey = ""
     @State private var paygManualBalance = ""
     @State private var paygMonthlyBudget = ""
     @State private var paygEnabled: Bool
-    private let originalPayg: PaygAccountDTO?
-    private let originalBalance: String
-    private let originalBudget: String
+    @State private var originalPayg: PaygAccountDTO?
+    @State private var originalBalance: String
+    @State private var originalBudget: String
 
     @State private var problem: String?
     @State private var saving = false
@@ -84,15 +85,17 @@ struct AccountEditorSheet: View {
         _paygAccountId = State(initialValue: editingPayg?.accountId ?? "payg_\(UUID().uuidString.prefix(8).lowercased())")
         let initialPaygProvider = editingPayg?.providerId ?? "deepseek_harness"
         _paygProviderId = State(initialValue: initialPaygProvider)
-        originalPaygProviderId = initialPaygProvider
+        _originalPaygProviderId = State(initialValue: initialPaygProvider)
         _paygName = State(initialValue: editingPayg?.accountName ?? L10n.trFormat("accounts.payg.default_name", default: "%@ 账户", TokenVaneFormatters.providerDisplayName(initialPaygProvider)))
-        originalPayg = editingPayg
+        _originalPayg = State(initialValue: editingPayg)
         // The field asks for the current balance, so start from what is left rather than the amount once typed.
         let remaining = store.paygAccounts.first { $0.account.accountId == editingPayg?.accountId }?.remainingManualBalanceMicroUsd
-        originalBalance = toInputAmount(editingPayg?.manualBalanceMicroUsd == nil ? nil : remaining ?? editingPayg?.manualBalanceMicroUsd)
-        originalBudget = toInputAmount(editingPayg?.monthlyBudgetMicroUsd)
-        _paygManualBalance = State(initialValue: originalBalance)
-        _paygMonthlyBudget = State(initialValue: originalBudget)
+        let balance = toInputAmount(editingPayg?.manualBalanceMicroUsd == nil ? nil : remaining ?? editingPayg?.manualBalanceMicroUsd)
+        let budget = toInputAmount(editingPayg?.monthlyBudgetMicroUsd)
+        _originalBalance = State(initialValue: balance)
+        _originalBudget = State(initialValue: budget)
+        _paygManualBalance = State(initialValue: balance)
+        _paygMonthlyBudget = State(initialValue: budget)
         _paygEnabled = State(initialValue: editingPayg?.enabled ?? true)
 
         _planId = State(initialValue: editingPlan?.planId ?? "sub_\(UUID().uuidString.prefix(8).lowercased())")

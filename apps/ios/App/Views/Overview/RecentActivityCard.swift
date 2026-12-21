@@ -74,7 +74,7 @@ private struct ActivityRow: View {
         PageLink(ValueRow(
             title: session.displayName,
             detail: session.modelId,
-            value: TokenVaneFormatters.formatCompactTokens(session.totalTokens),
+            value: store.activityFigure(session, TokenVaneFormatters.formatCompactTokens(session.totalTokens)),
             valueDetail: live
                 ? L10n.tr("activity.active", default: "活跃中")
                 : TokenVaneFormatters.formatRelativeSync(atMs: session.lastActiveAtMs, now: now),
@@ -98,7 +98,7 @@ private struct ActivityDetail: View {
                      : L10n.tr("activity.session_tokens", default: "本次会话 Token"))
                     .font(.subheadline)
                     .foregroundStyle(SemanticColors.textSecondary)
-                Headline(value: TokenVaneFormatters.formatCompactTokens(row.totalTokens))
+                Headline(value: store.activityFigure(row, TokenVaneFormatters.formatCompactTokens(row.totalTokens)))
             }
             CardList {
                 ValueRow(title: L10n.tr("dim.provider", default: "服务商"),
@@ -106,9 +106,10 @@ private struct ActivityDetail: View {
                 ValueRow(title: L10n.tr("dim.model", default: "模型"), value: row.modelId)
             }
             CardList {
-                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(row.estimatedCostMicroUsd))
+                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"),
+                         value: store.activityFigure(row, store.money(row.estimatedCostMicroUsd)))
                 ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"),
-                         value: TokenVaneFormatters.formatExactInt(row.requestCount))
+                         value: store.activityFigure(row, TokenVaneFormatters.formatExactInt(row.requestCount)))
                 if let speed = row.latestOutputTps, speed > 0 {
                     ValueRow(title: isDevice
                              ? L10n.tr("activity.mean_title", default: "该小时平均速率")
@@ -119,5 +120,13 @@ private struct ActivityDetail: View {
         }
         .navigationTitle(row.displayName)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension AppStore {
+    /// Another device reports its whole day as one activity; that total ends with the day it was last active on.
+    func activityFigure(_ session: ActiveSessionSummaryDTO, _ text: String) -> String {
+        let activeAt = Date(timeIntervalSince1970: Double(session.lastActiveAtMs) / 1000)
+        return session.deviceName == nil || isCurrent(.day, countedAt: activeAt) ? text : "—"
     }
 }

@@ -1102,7 +1102,8 @@ pub(crate) fn merge_remote_envelope_tx(
             payg.today_cost_micro_usd,
             payg.month_cost_micro_usd,
             payg.fetched_at_ms,
-            payg.updated_at_ms.max(envelope.generated_at_ms).max(received_at_ms),
+            // Its "today" and "this month" end when the sender counted them, however late they arrive.
+            payg.updated_at_ms.max(envelope.generated_at_ms).min(received_at_ms),
         ])?;
     }
 

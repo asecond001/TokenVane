@@ -33,6 +33,7 @@ struct OverviewView: View {
                 today.faded(unless: store.overview == nil || store.overviewIsCurrent, store)
                 quotas
                 RecentActivitySection(store: store)
+                    .faded(unless: store.overview == nil || store.overviewIsCurrent, store)
                 distribution.faded(unless: store.overview == nil || store.overviewIsCurrent, store)
             }
         }
@@ -201,6 +202,11 @@ extension AppStore {
     /// A cost in the display currency.
     func money(_ microUsd: Int64) -> String {
         TokenVaneFormatters.formatCurrency(microUsd, currency: currency, rateString: usdToCnyRate)
+    }
+
+    /// A price worked out from a cost and a token count. A large cost over very few tokens may not be a usable amount.
+    func price(_ microUsd: Double) -> String {
+        Int64(exactly: microUsd.rounded()).map(money) ?? "—"
     }
 }
 

@@ -41,7 +41,7 @@ extension AppStore {
             fetchedAtMs: status.officialBalance?.fetchedAtMs,
             manual: status.remainingManualBalanceMicroUsd,
             budget: account.monthlyBudgetMicroUsd,
-            spent: status.monthCostMicroUsd,
+            spent: accountsAreFrom(.month) ? status.monthCostMicroUsd : nil,
             fallback: TokenVaneFormatters.providerDisplayName(account.providerId)
         )
         var text = note
@@ -63,7 +63,7 @@ extension AppStore {
             fetchedAtMs: remote.fetchedAtMs ?? remote.updatedAtMs,
             manual: remote.remainingManualBalanceMicroUsd,
             budget: remote.monthlyBudgetMicroUsd,
-            spent: remote.monthCostMicroUsd,
+            spent: isCurrent(.month, countedAt: remote.countedAt) ? remote.monthCostMicroUsd : nil,
             fallback: TokenVaneFormatters.providerDisplayName(remote.providerId)
         )
         return PaygSummary(title: remote.accountName, providerId: remote.providerId, enabled: remote.enabled, value: value,
@@ -71,20 +71,23 @@ extension AppStore {
     }
 
     private func balanceLine(
-        official: String?, fetchedAtMs: Int64?, manual: Int64?, budget: Int64?, spent: Int64, fallback: String
+        official: String?, fetchedAtMs: Int64?, manual: Int64?, budget: Int64?, spent: Int64?, fallback: String
     ) -> (String, String) {
         if let official {
             return (official, L10n.trFormat("quotas.payg.updated", default: "%@更新", TokenVaneFormatters.formatRelativeSync(atMs: fetchedAtMs)))
         }
         if let manual { return (money(manual), L10n.tr("quotas.payg.manual_remaining", default: "预充剩余")) }
         if let budget, budget > 0 {
-            return (money(max(0, budget - spent)), L10n.tr("quotas.payg.badge.budget", default: "月度预算剩余"))
+            return (spent.map { money(max(0, budget - $0)) } ?? "—", L10n.tr("quotas.payg.badge.budget", default: "月度预算剩余"))
         }
         return ("—", fallback)
     }
 }
 
 private extension RemotePaygSnapshotDTO {
+    /// When the other device added up the spending. Its day and month may be over by now.
+    var countedAt: Date { Date(timeIntervalSince1970: Double(updatedAtMs) / 1000) }
+
     /// The currency of a balance the provider reported, or nil when there is none.
     var officialCurrency: String? {
         guard let currency, currency.uppercased() == "CREDITS_UNLIMITED" || totalBalanceMicro != nil else { return nil }
@@ -95,8 +98,10 @@ private extension RemotePaygSnapshotDTO {
 private struct BudgetCard: View {
     let store: AppStore
     let budget: Int64
-    let spent: Int64
-    let usedPercent: Double
+    /// Nil while this month's spending is unknown.
+    let spent: Int64?
+
+    private var usedPercent: Double { max(0, Double(spent ?? 0) / Double(budget) * 100) }
 
     var body: some View {
         PageSection(L10n.tr("accounts.budget", default: "月度预算")) {
@@ -105,15 +110,17 @@ private struct BudgetCard: View {
                     ValueRow(
                         title: L10n.tr("accounts.budget_left", default: "剩余"),
                         detail: L10n.trFormat("accounts.budget_total", default: "预算 %@", store.money(budget)),
-                        value: store.money(max(0, budget - spent)),
+                        value: spent.map { store.money(max(0, budget - $0)) } ?? "—",
                         valueColor: TokenVaneFormatters.quotaTextColor(usedPercent: usedPercent, normal: .primary)
                     )
-                    LinearProgressStrip(
-                        progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: usedPercent),
-                        tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: usedPercent)
-                    )
-                    .padding(.bottom, 14)
-                    .accessibilityHidden(true)
+                    if spent != nil {
+                        LinearProgressStrip(
+                            progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: usedPercent),
+                            tint: TokenVaneFormatters.quotaSeverityColor(usedPercent: usedPercent)
+                        )
+                        .padding(.bottom, 14)
+                        .accessibilityHidden(true)
+                    }
                 }
             }
         }
@@ -121,15 +128,14 @@ private struct BudgetCard: View {
 }
 
 private struct SpendingCard: View {
-    let store: AppStore
-    let today: Int64
-    let month: Int64
+    let today: String
+    let month: String
 
     var body: some View {
         PageSection(L10n.tr("accounts.spending", default: "等效费用")) {
             CardList {
-                ValueRow(title: L10n.tr("range.today", default: "今日"), value: store.today(today, store.money(today)))
-                ValueRow(title: L10n.tr("range.month", default: "本月"), value: store.money(month))
+                ValueRow(title: L10n.tr("range.today", default: "今日"), value: today)
+                ValueRow(title: L10n.tr("range.month", default: "本月"), value: month)
             }
         }
     }
@@ -216,14 +222,16 @@ struct LocalPaygDetail: View {
             }
             .buttonStyle(RowButtonStyle())
 
-            if let budget = account.monthlyBudgetMicroUsd, budget > 0, let used = current.budgetUsedPercent {
-                BudgetCard(store: store, budget: budget, spent: current.monthCostMicroUsd, usedPercent: used)
+            if let budget = account.monthlyBudgetMicroUsd, budget > 0 {
+                BudgetCard(store: store, budget: budget,
+                           spent: store.accountsAreFrom(.month) ? current.monthCostMicroUsd : nil)
             }
             if let balance = current.officialBalance {
                 BalanceParts(store: store, currency: balance.currency, granted: balance.grantedBalanceMicro,
                              toppedUp: balance.toppedUpBalanceMicro, manual: current.remainingManualBalanceMicroUsd)
             }
-            SpendingCard(store: store, today: current.todayCostMicroUsd, month: current.monthCostMicroUsd)
+            SpendingCard(today: store.accountToday(current.todayCostMicroUsd, store.money(current.todayCostMicroUsd)),
+                         month: store.accountsAreFrom(.month) ? store.money(current.monthCostMicroUsd) : "—")
             DeleteRow(title: L10n.tr("accounts.delete_account", default: "删除账户")) {
                 await store.deletePaygAccount(accountId: account.accountId)
             }
@@ -269,20 +277,29 @@ struct RemotePaygDetail: View {
 
     var body: some View {
         let current = store.bootstrap?.remotePaygAccounts.first { $0.id == account.id } ?? account
+        let countedToday = store.isCurrent(.day, countedAt: current.countedAt)
+        let countedThisMonth = store.isCurrent(.month, countedAt: current.countedAt)
         PageScroll(store: store) {
             AccountHeadline(
                 summary: store.summary(of: current),
                 subtitle: "\(TokenVaneFormatters.providerDisplayName(current.providerId)) · \(current.deviceDisplayName)"
             )
             if let budget = current.monthlyBudgetMicroUsd, budget > 0 {
-                BudgetCard(store: store, budget: budget, spent: current.monthCostMicroUsd,
-                           usedPercent: max(0, Double(current.monthCostMicroUsd) / Double(budget) * 100))
+                BudgetCard(store: store, budget: budget, spent: countedThisMonth ? current.monthCostMicroUsd : nil)
             }
             if let currency = current.officialCurrency {
                 BalanceParts(store: store, currency: currency, granted: current.grantedBalanceMicro,
                              toppedUp: current.toppedUpBalanceMicro, manual: current.remainingManualBalanceMicroUsd)
             }
-            SpendingCard(store: store, today: current.todayCostMicroUsd, month: current.monthCostMicroUsd)
+            SpendingCard(today: countedToday ? store.money(current.todayCostMicroUsd) : "—",
+                         month: countedThisMonth ? store.money(current.monthCostMicroUsd) : "—")
+            if !countedToday {
+                Text(L10n.trFormat("accounts.remote_counted_at", default: "%@ 最近一次统计是 %@，今天的费用要等它同步。",
+                                   current.deviceDisplayName,
+                                   TokenVaneFormatters.formatBucketTimestamp(current.updatedAtMs, isDateOnly: false)))
+                    .font(.footnote)
+                    .foregroundStyle(SemanticColors.textSecondary)
+            }
             Text(L10n.trFormat("accounts.remote_hint", default: "这个账户由 %@ 同步，请在那台电脑上修改。", current.deviceDisplayName))
                 .font(.footnote)
                 .foregroundStyle(SemanticColors.textSecondary)
@@ -343,8 +360,9 @@ struct LocalPlanDetail: View {
 
             PageSection(L10n.tr("range.month", default: "本月")) {
                 CardList {
-                    ValueRow(title: "Token", value: TokenVaneFormatters.formatCompactTokens(current.monthTokens))
-                    ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(current.monthCostMicroUsd))
+                    ValueRow(title: "Token", value: store.accountsAreFrom(.month) ? TokenVaneFormatters.formatCompactTokens(current.monthTokens) : "—")
+                    ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"),
+                             value: store.accountsAreFrom(.month) ? store.money(current.monthCostMicroUsd) : "—")
                 }
             }
 

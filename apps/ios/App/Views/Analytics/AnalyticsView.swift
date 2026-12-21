@@ -506,6 +506,14 @@ public struct AnalyticsView: View {
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
                 .foregroundStyle(Color.secondary.opacity(0.55))
+                if store.trendMetric == .cacheHit {
+                    PointMark(
+                        x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
+                        y: .value(store.trendMetric.label, prevPt.value)
+                    )
+                    .symbolSize(16)
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                }
             }
         }
 
@@ -762,7 +770,7 @@ public struct AnalyticsView: View {
         }
         func runs(_ points: [TrendPointDTO]) -> [Int64: Int] {
             guard key.metric == .cacheHit else { return [:] }
-            return TrendComparison.hitRateRuns(points).enumerated().reduce(into: [:]) { result, run in
+            return TrendComparison.hitRateRuns(points, stepMs: stepMs).enumerated().reduce(into: [:]) { result, run in
                 for point in run.element { result[point.bucketStartMs] = run.offset }
             }
         }

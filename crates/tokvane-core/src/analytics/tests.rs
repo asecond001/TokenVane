@@ -1324,6 +1324,44 @@ fn monthly_custom_range_overrides_calendar_month_and_prorates_fee() {
 }
 
 #[test]
+fn all_history_without_usage_has_no_subscription_fee() {
+    let storage = Storage::open_in_memory().expect("db");
+    storage
+        .upsert_subscription_plan(&SubscriptionPlan {
+            plan_id: "claude-pro".to_string(),
+            provider_id: "claude_code".to_string(),
+            plan_name: "Claude Pro".to_string(),
+            enabled: true,
+            monthly_fee_micro_usd: 20_000_000,
+            windows: Vec::new(),
+            is_user_configured: true,
+            auto_source: None,
+            updated_at_ms: 1,
+        })
+        .expect("plan");
+    let query = |start_ms, end_ms| MonthlyQuery {
+        year: 2026,
+        month: 11,
+        provider_id: None,
+        device_id: None,
+        tz_offset_minutes: 480,
+        start_ms: Some(start_ms),
+        end_ms: Some(end_ms),
+    };
+    let end_ms = 1_794_000_000_000;
+    // Nothing says when it began, so it must not be charged since 1970.
+    let all = storage.query_monthly(&query(0, end_ms)).expect("all history");
+    assert_eq!(all.subscription_monthly_fee_micro_usd, 20_000_000);
+    assert_eq!(all.subscription_period_fee_micro_usd, 0);
+    assert_eq!(all.roi_multiplier, None);
+    // A range with a start still costs money when nobody used the plan.
+    let week = storage
+        .query_monthly(&query(end_ms - 7 * DAY_MS, end_ms))
+        .expect("week");
+    assert!(week.subscription_period_fee_micro_usd > 0);
+}
+
+#[test]
 fn live_model_speeds_only_include_currently_active_sessions() {
     let mk = |state: &str, tps: f64| ActiveSessionSummary {
         session_key: format!("k-{state}"),

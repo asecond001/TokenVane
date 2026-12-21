@@ -914,12 +914,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试连接" } }
       }
     },
-    "settings.diag.health_ok": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Connected: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接正常：%@" } }
-      }
-    },
     "settings.diag.health_fail": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Connection failed: %@" } },
@@ -3624,6 +3618,30 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Only some catalogs were updated. Try again later" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "只更新了部分目录，请稍后再试" } }
+      }
+    },
+    "settings.diag.health_reachable": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The sync service is reachable. Your access token is checked when you sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "能连到同步服务。访问令牌会在同步时验证。" } }
+      }
+    },
+    "settings.diag.not_a_service": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This address is not a TokenVane sync service" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个地址不是 TokenVane 同步服务" } }
+      }
+    },
+    "accounts.remote_counted_at": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ last counted at %@. Today’s cost appears once it syncs." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 最近一次统计是 %@，今天的费用要等它同步。" } }
+      }
+    },
+    "analytics.roi.no_start": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No usage yet, so there is no start date to count from" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有用量记录，无法确定从哪天算起" } }
       }
     }
   }

@@ -29,7 +29,19 @@ enum TrendComparison {
     }
 
     /// Runs of consecutive buckets that have a hit rate. Buckets without tokens have none, so a line must stop there.
-    static func hitRateRuns(_ points: [TrendPointDTO]) -> [[TrendPointDTO]] {
-        points.split { $0.tokens <= 0 }.map(Array.init)
+    /// Long ranges leave empty buckets out altogether; a jump of more than one step is a gap as well.
+    static func hitRateRuns(_ points: [TrendPointDTO], stepMs: Int64) -> [[TrendPointDTO]] {
+        var runs: [[TrendPointDTO]] = []
+        var last: Int64?
+        for point in points where point.tokens > 0 {
+            // Half a step of tolerance: a day lasts 25 hours when the clocks go back.
+            if let last, point.bucketStartMs - last <= stepMs + stepMs / 2 {
+                runs[runs.count - 1].append(point)
+            } else {
+                runs.append([point])
+            }
+            last = point.bucketStartMs
+        }
+        return runs
     }
 }

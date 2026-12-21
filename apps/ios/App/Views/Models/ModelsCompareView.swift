@@ -107,7 +107,7 @@ public struct ModelsCompareView: View {
         switch sortKey {
         case .totalTokens: return TokenVaneFormatters.formatCompactTokens(row.totalTokens)
         case .costMicroUsd: return store.money(row.costMicroUsd)
-        case .costPerMMicroUsd: return row.costPerMMicroUsd.map { store.money(Int64($0.rounded())) } ?? "—"
+        case .costPerMMicroUsd: return row.costPerMMicroUsd.map(store.price) ?? "—"
         case .meanTps: return TokenVaneFormatters.formatTps(row.meanTps)
         case .avgTtftMs: return row.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—"
         case .cacheHitRatio: return row.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100) } ?? "—"
