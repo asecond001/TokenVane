@@ -48,7 +48,9 @@ import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 
 const DEFAULT_PATH_HINTS: Record<string, string> = {
   claude_code: '~/.claude/projects/ 与 ~/.claude/stats-cache.json',
-  codex: '~/.codex/sessions/**/rollout-*.jsonl',
+  codex: isMacOS()
+    ? '~/.codex/ 与 ~/Library/Application Support/Cindy*/codex-home/（含归档会话）'
+    : '~/.codex/ 与 %APPDATA%/Cindy*/codex-home/（含归档会话）',
   antigravity: '~/.gemini/antigravity/brain/ 与 ~/.gemini/antigravity-cli/brain/',
   kimi_code: '~/.kimi/',
   workbuddy: isMacOS()

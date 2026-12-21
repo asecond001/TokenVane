@@ -501,6 +501,11 @@ fn reconstruct_context_to_offset(
     let header_limit = start_offset.min(HEADER_SCAN_MAX_BYTES);
     let mut header_pos = 0u64;
     let mut header_lines = 0usize;
+    let warmup_start = start_offset.saturating_sub(WARMUP_TAIL_BYTES);
+    // First line boundary at or after `warmup_start`, with the number of lines before it. Warmup
+    // replays from there under real line numbers: parsers fall back to the line number for event
+    // ids, and those must match the ids of a full read (or an earlier resume) of the same file.
+    let mut warmup_from = (warmup_start == 0).then_some((0u64, 0u64));
     {
         let mut header_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
         while header_pos < header_limit && header_lines < HEADER_SCAN_MAX_LINES {
@@ -511,6 +516,9 @@ fn reconstruct_context_to_offset(
             }
             header_pos += n as u64;
             header_lines += 1;
+            if warmup_from.is_none() && header_pos >= warmup_start {
+                warmup_from = Some((header_pos, header_lines as u64));
+            }
             let line_str = String::from_utf8_lossy(raw_buf);
             let _ = parser.parse_line(&line_str, ctx);
             if !ctx.session_id.trim().is_empty()
@@ -528,7 +536,7 @@ fn reconstruct_context_to_offset(
 
     // 1b. Fast byte pre-filtered scan across any gap [header_pos, warmup_start) so mid-file
     // model switches or turn_context entries >64 KB before start_offset are never missed.
-    let warmup_start = start_offset.saturating_sub(WARMUP_TAIL_BYTES);
+    let mut scanned = (header_pos, header_lines as u64);
     if warmup_start > header_pos {
         file.seek(SeekFrom::Start(header_pos))?;
         let mut mid_pos = header_pos;
@@ -540,6 +548,7 @@ fn reconstruct_context_to_offset(
                 break;
             }
             mid_pos += n as u64;
+            scanned = (mid_pos, scanned.1 + 1);
             let may_carry_model = raw_buf.windows(12).any(|w| w == b"turn_context")
                 || raw_buf.windows(7).any(|w| w == b"\"model\"")
                 || raw_buf.windows(15).any(|w| w == b"Model Selection");
@@ -560,31 +569,23 @@ fn reconstruct_context_to_offset(
     ctx.last_context_tokens = None;
     ctx.pending_antigravity_event = None;
     ctx.pending_kimi_step_event = None;
-    ctx.line_number = 0;
+    let (mut warmup_pos, lines_before_warmup) = warmup_from.unwrap_or(scanned);
+    ctx.line_number = lines_before_warmup;
 
     // 2. Trailing warmup slice (up to 64 KB immediately before start_offset) to reconstruct
     // ongoing prompt/turn timestamps, streaming chunk baselines, and cumulative delta checkpoints.
-    file.seek(SeekFrom::Start(warmup_start))?;
-    let mut warmup_pos = warmup_start;
-    {
-        let mut warmup_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
-        if warmup_start > 0 {
-            raw_buf.clear();
-            let skipped = warmup_reader.read_until(b'\n', raw_buf)?;
-            warmup_pos += skipped as u64;
+    file.seek(SeekFrom::Start(warmup_pos))?;
+    let mut warmup_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
+    while warmup_pos < start_offset {
+        raw_buf.clear();
+        let n = warmup_reader.read_until(b'\n', raw_buf)?;
+        if n == 0 || warmup_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
+            break;
         }
-        while warmup_pos < start_offset {
-            raw_buf.clear();
-            let n = warmup_reader.read_until(b'\n', raw_buf)?;
-            if n == 0 || warmup_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
-                break;
-            }
-            warmup_pos += n as u64;
-            let line_str = String::from_utf8_lossy(raw_buf);
-            let _ = parser.parse_line(&line_str, ctx);
-        }
+        warmup_pos += n as u64;
+        let line_str = String::from_utf8_lossy(raw_buf);
+        let _ = parser.parse_line(&line_str, ctx);
     }
-    ctx.line_number = 0;
     Ok(())
 }
 

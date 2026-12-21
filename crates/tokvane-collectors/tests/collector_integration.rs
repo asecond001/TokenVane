@@ -284,6 +284,152 @@ async fn loopback_otlp_server_receives_and_persists_metrics_and_logs() {
     handle.stop().await;
 }
 
+/// Codex parser rooted at one Codex home inside a temp dir instead of the developer's real ones.
+struct CodexParserAt(PathBuf);
+
+impl tokvane_collectors::providers::ProviderLogParser for CodexParserAt {
+    fn provider_id(&self) -> &str {
+        provider_ids::CODEX
+    }
+    fn default_roots(&self) -> Vec<PathBuf> {
+        vec![self.0.join("sessions"), self.0.join("archived_sessions")]
+    }
+    fn matches_file(&self, path: &std::path::Path) -> bool {
+        CodexParser::new().matches_file(path)
+    }
+    fn init_context(
+        &self,
+        path: &std::path::Path,
+        device_id: &str,
+    ) -> tokvane_collectors::providers::FileParseContext {
+        CodexParser::new().init_context(path, device_id)
+    }
+    fn parse_line(
+        &self,
+        line: &str,
+        ctx: &mut tokvane_collectors::providers::FileParseContext,
+    ) -> Option<tokvane_collectors::providers::ParsedLineResult> {
+        CodexParser::new().parse_line(line, ctx)
+    }
+}
+
+/// Usage from Cindy's Codex home reaches the model shares, survives a restart plus archiving
+/// without being counted twice, and never touches the quota shown for `~/.codex`.
+#[test]
+fn cindy_codex_usage_is_counted_once_and_leaves_quota_alone() {
+    // Neither event has cumulative totals, so event ids fall back to the line number.
+    let token_count = |second: u32| {
+        format!(
+            r#"{{"timestamp":"2026-12-20T06:37:{second}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":2000,"cached_input_tokens":1500,"output_tokens":300,"reasoning_output_tokens":60}}}},"rate_limits":{{"primary":{{"used_percent":40.0,"window_minutes":300}},"credits":{{"has_credits":true,"balance":"5"}}}}}}}}"#
+        )
+    };
+    let filter = AnalyticsFilter {
+        start_ms: 0,
+        end_ms: i64::MAX / 2,
+        provider_id: None,
+        device_id: None,
+        tz_offset_minutes: 480,
+        all_time: false,
+    };
+
+    // `padding` pushes the resume point past the 64 KB warmup window in the second case.
+    for (home, padding, keeps_quota) in [
+        ("CindyGlobal/codex-home", 0, false),
+        ("CindyGlobal/codex-home", 2_000, false),
+        (".codex", 0, true),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let codex_home = dir.path().join(home);
+        let name = "rollout-2026-12-20T14-37-44-sess-astra.jsonl";
+        let live = codex_home.join("sessions").join("2026").join("12").join("20").join(name);
+        let archived = codex_home.join("archived_sessions").join(name);
+        std::fs::create_dir_all(live.parent().unwrap()).expect("mkdir sessions");
+        std::fs::create_dir_all(archived.parent().unwrap()).expect("mkdir archived");
+
+        let storage = Storage::open_in_memory().expect("in-memory db");
+        // A fresh coordinator has no cached parse state, like the app after a restart.
+        let restarted = || {
+            CollectorCoordinator::with_parsers(
+                storage.clone(),
+                vec![Arc::new(CodexParserAt(codex_home.clone()))],
+            )
+        };
+        let astra_tokens = || {
+            // "Now" is 2026-12-20T07:00Z: the model shares only cover the current day.
+            let ov = storage.query_overview(&filter, 1_797_750_000_000).expect("overview");
+            assert_eq!(ov.top_model_shares.len(), 1);
+            assert_eq!(ov.top_model_shares[0].label, "gpt-6.3-astra");
+            ov.total_tokens
+        };
+
+        let mut content = String::from(concat!(
+            r#"{"timestamp":"2026-12-20T06:37:44Z","type":"session_meta","payload":{"id":"sess-astra","cwd":"/work/demo"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-20T06:37:45Z","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+            "\n",
+        ));
+        for _ in 0..padding {
+            content.push_str(r#"{"timestamp":"2026-12-20T06:37:46Z","type":"event_msg","payload":{"type":"noise"}}"#);
+            content.push('\n');
+        }
+        content.push_str(&format!("{}\n", token_count(50)));
+        std::fs::write(&live, &content).expect("write rollout");
+        assert_eq!(restarted().scan_now().expect("first scan").events_inserted, 1);
+        assert_eq!(astra_tokens(), 2_300);
+
+        content.push_str(&format!("{}\n", token_count(55)));
+        std::fs::write(&live, &content).expect("append rollout");
+        let appended = restarted()
+            .scan_dirty_paths(std::slice::from_ref(&live))
+            .expect("dirty scan");
+        assert_eq!(appended.events_inserted, 1);
+        assert_eq!(astra_tokens(), 4_600);
+
+        std::fs::rename(&live, &archived).expect("archive rollout");
+        assert_eq!(restarted().scan_now().expect("archive scan").events_inserted, 0);
+        assert_eq!(astra_tokens(), 4_600);
+
+        let limits = storage.list_observed_rate_limits().expect("limits");
+        let balances = storage.list_provider_balances().expect("balances");
+        assert_eq!(!limits.is_empty(), keeps_quota, "{home}: {limits:?}");
+        assert_eq!(!balances.is_empty(), keeps_quota, "{home}: {balances:?}");
+    }
+}
+
+/// Kimi's `step.end` re-emits the preceding `usage.record`; without a message id both sides must
+/// agree on the line number even when the app restarts between any two lines.
+#[test]
+fn kimi_step_end_after_restart_updates_usage_instead_of_duplicating_it() {
+    let usage = r#"{"type":"usage.record","timestamp":"2026-12-20T06:37:50Z","model":"k3.1-pro","usage":{"input_tokens":100,"output_tokens":20}}"#;
+    let step_end = r#"{"type":"context.append_loop_event","event":{"type":"step.end","usage":{"input_tokens":100,"output_tokens":20},"llmServerFirstTokenMs":200,"llmServerDecodeMs":1000}}"#;
+    let noise = |len: usize| format!(r#"{{"type":"noise","pad":"{}"}}"#, "x".repeat(len));
+    // Exactly the 64 KB window: the resume point of the last append then falls on a line start.
+    let aligned = noise(64 * 1024 - usage.len() - 1 - noise(0).len() - 1);
+
+    for prefix in [
+        vec![noise(70_000)],
+        vec![noise(10), aligned],
+        vec![noise(100); 2_000],
+        vec![noise(10)],
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("wire.jsonl");
+        let storage = Storage::open_in_memory().expect("in-memory db");
+        let dev_id = storage.local_device().expect("device").device_id;
+        let mut lines = prefix;
+        let mut inserted = Vec::new();
+        for next in [None, Some(usage), Some(step_end)] {
+            lines.extend(next.map(str::to_string));
+            std::fs::write(&path, format!("{}\n", lines.join("\n"))).expect("write wire log");
+            // Tailing without a cache rebuilds the parse state, like the app after a restart.
+            let out = tail_file_incremental(&storage, &KimiCodeParser::new(), &path, &dev_id)
+                .expect("tail kimi");
+            inserted.push(out.events_inserted);
+        }
+        assert_eq!(inserted, [0, 1, 0]);
+    }
+}
+
 /// Claude Code parser restricted to configured custom paths: `default_roots` is
 /// emptied so tests never walk the developer's real `~/.claude/projects`.
 struct FixtureOnlyClaudeParser(ClaudeCodeParser);
