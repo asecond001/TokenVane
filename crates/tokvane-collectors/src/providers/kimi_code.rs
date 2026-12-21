@@ -65,19 +65,6 @@ fn read_session_name(session_dir: &Path) -> Option<String> {
         })
 }
 
-/// Session folder of a `wire.jsonl` / `context.jsonl`: `<session>/` or `<session>/agents/<agent>/`.
-fn session_dir_of(log_path: &Path) -> Option<&Path> {
-    let name = log_path.file_name()?.to_str()?.to_ascii_lowercase();
-    if !matches!(name.as_str(), "wire.jsonl" | "context.jsonl") {
-        return None;
-    }
-    let parent = log_path.parent()?;
-    match parent.parent() {
-        Some(agents) if is_named_dir(agents, "agents") => agents.parent(),
-        _ => Some(parent),
-    }
-}
-
 fn read_session_metadata(meta_path: &Path) -> (Option<String>, Option<String>, Option<String>) {
     let Some(val) = read_small_json(meta_path, 65_536) else {
         return (None, None, None);
@@ -445,10 +432,8 @@ impl ProviderLogParser for KimiCodeParser {
         })
     }
 
-    fn refresh_session_name(&self, path: &Path, ctx: &mut FileParseContext) {
-        if let Some(name) = session_dir_of(path).and_then(read_session_name) {
-            ctx.record_session_title(&name, "explicit", now_ms());
-        }
+    fn keeps_name_beside_log(&self) -> bool {
+        true
     }
 
     fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
@@ -512,25 +497,19 @@ mod tests {
     }
 
     #[test]
-    fn picks_up_the_session_name_kimi_writes_after_the_first_turn() {
+    fn reads_the_session_name_from_both_state_file_formats() {
         let dir = tempfile::tempdir().expect("tempdir");
         let session = dir.path().join("sessions").join("ws").join("sess-1");
         let agent = session.join("agents").join("main");
         std::fs::create_dir_all(&agent).expect("mkdir");
-        let parser = KimiCodeParser::new();
         for (log, state) in [
             (agent.join("wire.jsonl"), r#"{"title":"Auth module"}"#),
             (session.join("context.jsonl"), r#"{"custom_title":"Auth module","title_generated":true}"#),
         ] {
-            let _ = std::fs::remove_file(session.join("state.json"));
             std::fs::write(&log, "{\"role\":\"user\",\"content\":\"please refactor\"}\n").expect("write");
-            let mut ctx = parser.init_context(&log, "dev");
-            assert_eq!(ctx.session_title.as_ref().map(|t| t.0.as_str()), Some("please refactor"));
-
             std::fs::write(session.join("state.json"), state).expect("write");
-            parser.refresh_session_name(&log, &mut ctx);
-            assert_eq!(ctx.session_title.as_ref().map(|t| t.0.as_str()), Some("Auth module"));
-            std::fs::remove_file(&log).expect("remove");
+            let title = KimiCodeParser::new().init_context(&log, "dev").session_title.expect("title");
+            assert_eq!((title.0.as_str(), title.1.as_str()), ("Auth module", "explicit"));
         }
     }
 }

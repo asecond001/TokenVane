@@ -40,6 +40,8 @@ pub struct FileParseContext {
     pub file_path: String,
     pub device_id: String,
     pub session_id: String,
+    /// Whether `session_id` was read from the log rather than guessed from the file name.
+    pub session_id_logged: bool,
     pub project_label: String,
     pub current_model: Option<String>,
     pub last_prompt_ts_ms: Option<i64>,
@@ -112,6 +114,21 @@ impl FileParseContext {
         self.active_message_turns
             .push((message_id.to_string(), turn));
         turn
+    }
+
+    /// Note the session a line belongs to. One file may hold several, and what is known about the
+    /// title of one says nothing about the next.
+    pub fn enter_session(&mut self, session_id: &str) {
+        if self.session_id_logged && session_id != self.session_id {
+            self.session_title = None;
+            self.session_title_dirty = false;
+            self.is_background_session = false;
+            self.lock_non_explicit_title = false;
+        }
+        if session_id != self.session_id {
+            self.session_id = session_id.to_string();
+        }
+        self.session_id_logged = true;
     }
 
     /// Mark the current file's session as an automated background session (e.g. Guardian review).
@@ -206,6 +223,11 @@ pub(crate) fn logged_session_name(entry: &Value) -> Option<(&str, &'static str)>
     }
 }
 
+/// Cheap test for lines that may hold a session name: `…title"` ends the key or type of all of them.
+pub(crate) fn may_hold_session_name(line: &[u8]) -> bool {
+    line.windows(5).any(|w| w == b"itle\"")
+}
+
 /// Extract readable plain text from OpenAI/Anthropic/Kimi `content` or `user_input` fields (string, object, or block array).
 pub(crate) fn extract_text_from_content(content: Option<&Value>) -> Option<String> {
     let val = content?;
@@ -271,9 +293,11 @@ pub trait ProviderLogParser: Send + Sync {
     }
     fn init_context(&self, path: &Path, device_id: &str) -> FileParseContext;
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult>;
-    /// Called after new lines were read, for tools that keep the session name in a file next to the
-    /// log and may write it well after the session started.
-    fn refresh_session_name(&self, _path: &Path, _ctx: &mut FileParseContext) {}
+    /// Whether `init_context` reads the session name from a file next to the log. Such a name may
+    /// change without a new line in the log.
+    fn keeps_name_beside_log(&self) -> bool {
+        false
+    }
     /// Optional post-batch deduplication (e.g. collapsing multiple streaming chunks for the same message ID).
     fn finalize_batch(&self, events: Vec<NormalizedUsageEvent>) -> Vec<NormalizedUsageEvent> {
         events

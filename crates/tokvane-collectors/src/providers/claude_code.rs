@@ -80,7 +80,7 @@ impl ProviderLogParser for ClaudeCodeParser {
 
         if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
             if !sid.trim().is_empty() {
-                ctx.session_id = sid.trim().to_string();
+                ctx.enter_session(sid.trim());
             }
         }
         if let Some(cwd) = val.get("cwd").and_then(|v| v.as_str()) {

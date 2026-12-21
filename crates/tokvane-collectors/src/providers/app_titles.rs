@@ -25,6 +25,7 @@ pub(crate) struct AppTitles {
     cindy_dirs: Vec<PathBuf>,
     stamps: HashMap<PathBuf, [FileStamp; 2]>,
     saved: HashMap<String, String>,
+    disabled: Vec<String>,
     last_read: Option<Instant>,
 }
 
@@ -49,10 +50,26 @@ impl AppTitles {
         self.last_read.is_none_or(|at| at.elapsed() >= MIN_READ_INTERVAL)
     }
 
-    /// Names that are new or changed since they were last [saved](Self::mark_saved).
-    pub(crate) fn changed(&mut self, antigravity_roots: &[PathBuf]) -> Vec<SessionTitleRecord> {
+    /// Whether nothing was read yet since the app started.
+    pub(crate) fn is_first_read(&self) -> bool {
+        self.last_read.is_none()
+    }
+
+    /// Names that are new or changed since they were last [saved](Self::mark_saved), of all but the
+    /// `disabled` providers. `beside_logs` are names the caller found next to or inside logs.
+    pub(crate) fn changed(
+        &mut self,
+        antigravity_roots: &[PathBuf],
+        beside_logs: Vec<SessionTitleRecord>,
+        disabled: Vec<String>,
+    ) -> Vec<SessionTitleRecord> {
         self.last_read = Some(Instant::now());
-        let mut found: HashMap<String, SessionTitleRecord> = HashMap::new();
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            self.stamps.clear();
+        }
+        let mut found: HashMap<String, SessionTitleRecord> =
+            beside_logs.into_iter().map(|r| (r.session_key.clone(), r)).collect();
         let mut read = |path: PathBuf, source: &str, names: fn(&Connection) -> rusqlite::Result<SessionNames>| {
             let stamp = [file_stamp(&path), file_stamp(&side_file(&path, "-wal"))];
             if stamp[0].is_none() || self.stamps.get(&path) == Some(&stamp) {
@@ -87,7 +104,10 @@ impl AppTitles {
         for path in self.cindy_dirs.iter().flat_map(|dir| cindy_databases(dir)) {
             read(path, "host", cindy_names);
         }
-        found.retain(|key, record| self.saved.get(key) != Some(&saved_form(record)));
+        found.retain(|key, record| {
+            !self.disabled.contains(&record.provider_id)
+                && self.saved.get(key) != Some(&saved_form(record))
+        });
         found.into_values().collect()
     }
 
@@ -145,25 +165,34 @@ fn cindy_databases(data_dir: &Path) -> Vec<PathBuf> {
     databases
 }
 
-/// Runs `query` without writing to the database or leaving files next to it.
-fn read_only<T>(path: &Path, query: fn(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let mut target = path.to_path_buf();
-    // SQLite creates the `-wal` and `-shm` files of a WAL database even for a read-only connection.
-    if uses_wal(path) {
-        let has_wal = side_file(path, "-wal").exists();
-        if has_wal && !side_file(path, "-shm").exists() {
-            return Err(rusqlite::Error::InvalidPath(side_file(path, "-shm")));
-        }
-        if !has_wal {
-            // The app has closed the database, so nobody writes to it.
-            flags |= OpenFlags::SQLITE_OPEN_URI;
-            target = PathBuf::from(format!("{}?immutable=1", file_uri(path)));
-        }
+/// Runs `query` without writing to the database or adding files to the folder of the app.
+///
+/// SQLite creates the `-wal` and `-shm` files of a WAL database even for a read-only connection. While
+/// the app is running both exist and `readonly_shm` keeps SQLite from creating the latter. Once the app
+/// has closed the database they are gone, and it is read as a file that nobody writes to.
+fn read_only<T>(
+    path: &Path,
+    query: fn(&Connection) -> rusqlite::Result<T>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let before = file_stamp(path);
+    let has_wal = file_stamp(&side_file(path, "-wal")).is_some_and(|(len, _)| len > 0);
+    let closed = uses_wal(path) && !has_wal && !side_file(path, "-shm").exists();
+    let options = if closed { "immutable=1" } else { "readonly_shm=1" };
+    if uses_wal(path) && !closed && !side_file(path, "-shm").exists() {
+        return Err("the app closed the database without tidying up".into());
     }
-    let conn = Connection::open_with_flags(target, flags)?;
+    let conn = Connection::open_with_flags(
+        format!("{}?{options}", file_uri(path)),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+    )?;
     conn.busy_timeout(Duration::from_millis(250))?;
-    query(&conn)
+    let result = query(&conn)?;
+    if closed && file_stamp(path) != before {
+        return Err("the app opened the database meanwhile".into());
+    }
+    Ok(result)
 }
 
 /// The file format version for reading, byte 19 of the header, is 2 in WAL mode.
@@ -266,7 +295,7 @@ mod tests {
         .expect("seed");
 
         let mut titles = AppTitles::with_cindy_dir(dir.path());
-        let first = titles.changed(&[]);
+        let first = titles.changed(&[], Vec::new(), Vec::new());
         assert_eq!(
             titles_of(&first),
             [
@@ -276,20 +305,26 @@ mod tests {
             ]
         );
         titles.mark_saved(first);
-        assert!(titles.changed(&[]).is_empty());
+        assert!(titles.changed(&[], Vec::new(), Vec::new()).is_empty());
 
         db.execute("UPDATE sessions SET title = '缩短构建时间' WHERE id = '1'", [])
             .expect("rename");
         assert_eq!(
-            titles_of(&titles.changed(&[])),
+            titles_of(&titles.changed(&[], Vec::new(), Vec::new())),
             [("claude_code:claude-1", "host", "缩短构建时间")]
         );
+
+        // Names skipped while a tool is switched off are read once it is on again.
+        let without_codex = titles.changed(&[], Vec::new(), vec!["codex".to_string()]);
+        assert!(without_codex.iter().all(|t| t.provider_id != "codex"));
+        titles.saved.clear();
+        assert_eq!(titles.changed(&[], Vec::new(), Vec::new()).len(), 3);
     }
 
     #[test]
     fn reads_databases_whose_app_is_closed_or_older() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let app = dir.path().join("50% #1?").join("antigravity");
+        let app = dir.path().join("50% #1").join("antigravity");
         std::fs::create_dir_all(app.join("brain")).expect("mkdir");
         let summaries = Connection::open(app.join("conversation_summaries.db")).expect("open");
         summaries
@@ -310,7 +345,7 @@ mod tests {
         assert!(!side_file(&app.join("conversation_summaries.db"), "-wal").exists());
         std::fs::write(dir.path().join("cindy-broken.db"), "not a database").expect("write");
 
-        let names = AppTitles::with_cindy_dir(dir.path()).changed(&[app.join("brain")]);
+        let names = AppTitles::with_cindy_dir(dir.path()).changed(&[app.join("brain")], Vec::new(), Vec::new());
         assert_eq!(
             titles_of(&names),
             [
@@ -320,6 +355,15 @@ mod tests {
         );
         let files = std::fs::read_dir(&app).expect("list").count();
         assert_eq!(files, 2, "reading must not leave files behind");
+    }
+
+    #[test]
+    fn file_uris_escape_what_would_end_the_path() {
+        if cfg!(windows) {
+            assert_eq!(file_uri(Path::new(r"C:\a b\50%#?.db")), "file:///C:/a b/50%25%23%3f.db");
+        } else {
+            assert_eq!(file_uri(Path::new("/a b/50%#?.db")), "file:///a b/50%25%23%3f.db");
+        }
     }
 
     #[test]

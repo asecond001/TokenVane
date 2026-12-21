@@ -27,7 +27,7 @@ use crate::providers::minimax_code::MiniMaxCodeParser;
 use crate::providers::qcode::QCodeParser;
 use crate::providers::workbuddy::WorkbuddyParser;
 use crate::providers::ProviderLogParser;
-use crate::watcher::tailer::{tail_file_incremental_cached, CursorLookup, TailCache};
+use crate::watcher::tailer::{read_session_name, tail_file_incremental_cached, CursorLookup, TailCache};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanReport {
@@ -140,7 +140,8 @@ impl CollectorCoordinator {
             ..Default::default()
         };
 
-        for parser in &self.parsers {
+        let mut logs: Vec<(usize, PathBuf)> = Vec::new();
+        for (parser_index, parser) in self.parsers.iter().enumerate() {
             let cfg = configs
                 .iter()
                 .find(|c| c.provider_id == parser.provider_id());
@@ -185,6 +186,7 @@ impl CollectorCoordinator {
                         report.errors.push(msg);
                     }
                 }
+                logs.push((parser_index, file_path));
             }
 
             if provider_inserted > 0 {
@@ -230,7 +232,7 @@ impl CollectorCoordinator {
             }
         }
 
-        self.save_app_titles(&configs, true);
+        self.save_app_titles(&configs, &device_id, &logs, true);
 
         if let Ok(custom_rules) = self.storage.list_custom_provider_rules() {
             for rule in custom_rules.into_iter().filter(|r| r.enabled) {
@@ -307,6 +309,7 @@ impl CollectorCoordinator {
         };
         let mut active_set: BTreeSet<String> = BTreeSet::new();
         let mut codex_index_dirty = false;
+        let mut logs: Vec<(usize, PathBuf)> = Vec::new();
         let mut seen_files: HashSet<PathBuf> = HashSet::new();
 
         for path in dirty_paths {
@@ -326,7 +329,7 @@ impl CollectorCoordinator {
             }
 
             let mut matched_builtin = false;
-            for parser in &self.parsers {
+            for (parser_index, parser) in self.parsers.iter().enumerate() {
                 let cfg = configs
                     .iter()
                     .find(|c| c.provider_id == parser.provider_id());
@@ -340,6 +343,7 @@ impl CollectorCoordinator {
                     continue;
                 }
                 matched_builtin = true;
+                logs.push((parser_index, path.clone()));
                 match tail_file_incremental_cached(
                     &self.storage,
                     parser.as_ref(),
@@ -441,7 +445,7 @@ impl CollectorCoordinator {
             }
         }
 
-        self.save_app_titles(&configs, false);
+        self.save_app_titles(&configs, &device_id, &logs, false);
 
         report.active_providers = active_set.into_iter().collect();
         if report.events_inserted > 0 || report.rate_limits_updated > 0 || !report.errors.is_empty()
@@ -453,32 +457,47 @@ impl CollectorCoordinator {
         Ok(report)
     }
 
-    /// Save the session names that apps keep outside the logs. Unless `now` is set, a read shortly
-    /// after the previous one is left to a later scan.
-    fn save_app_titles(&self, configs: &[ProviderConfig], now: bool) {
+    /// Save session names that do not arrive with new log lines: those apps keep in a database or a
+    /// file of their own, and, after a start, those in logs an earlier version has already read.
+    /// Unless `now` is set, a read shortly after the previous one is left to a later scan.
+    fn save_app_titles(
+        &self,
+        configs: &[ProviderConfig],
+        device_id: &str,
+        logs: &[(usize, PathBuf)],
+        now: bool,
+    ) {
         let Ok(mut app_titles) = self.app_titles.lock() else {
             return;
         };
         if !now && !app_titles.is_due() {
             return;
         }
-        let enabled = |provider_id: &str| {
-            configs
-                .iter()
-                .find(|c| c.provider_id == provider_id)
-                .is_none_or(|c| c.enabled)
-        };
+        let first_read = app_titles.is_first_read();
+        let beside_logs = logs
+            .iter()
+            .map(|(parser, path)| (&self.parsers[*parser], path))
+            .filter(|(parser, path)| {
+                (first_read || parser.keeps_name_beside_log()) && changed_recently(path)
+            })
+            .filter_map(|(parser, path)| read_session_name(parser.as_ref(), path, device_id))
+            .collect();
+        let disabled: Vec<String> = configs
+            .iter()
+            .filter(|c| !c.enabled)
+            .map(|c| c.provider_id.clone())
+            .collect();
         let antigravity_roots = self
             .parsers
             .iter()
-            .find(|p| p.provider_id() == provider_ids::ANTIGRAVITY && enabled(p.provider_id()))
+            .find(|p| p.provider_id() == provider_ids::ANTIGRAVITY)
+            .filter(|p| !disabled.iter().any(|d| d == p.provider_id()))
             .map(|p| {
                 let cfg = configs.iter().find(|c| c.provider_id == p.provider_id());
                 parser_roots(p.as_ref(), cfg)
             })
             .unwrap_or_default();
-        let mut titles = app_titles.changed(&antigravity_roots);
-        titles.retain(|t| enabled(&t.provider_id));
+        let titles = app_titles.changed(&antigravity_roots, beside_logs, disabled);
         match self.storage.upsert_session_titles(&titles) {
             Ok(_) => app_titles.mark_saved(titles),
             Err(_) => app_titles.forget(),
@@ -719,6 +738,13 @@ impl CollectorCoordinator {
     }
 }
 
+/// Whether a log was written to recently enough for its session to be listed as recent work.
+fn changed_recently(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(1_800)))
+}
+
 fn is_relevant_watcher_path(path: &Path, parsers: &[Arc<dyn ProviderLogParser>]) -> bool {
     if parsers.iter().any(|p| p.matches_file(path)) {
         return true;
@@ -853,5 +879,96 @@ mod tests {
         let report = coord.scan_dirty_paths(std::slice::from_ref(&f1)).expect("scan dirty");
         assert_eq!(report.files_scanned, 1);
         assert_eq!(report.events_inserted, 1);
+    }
+
+    /// A real parser that only looks below a test folder.
+    struct RootedAt<P>(P, PathBuf);
+
+    impl<P: ProviderLogParser> ProviderLogParser for RootedAt<P> {
+        fn provider_id(&self) -> &str {
+            self.0.provider_id()
+        }
+
+        fn default_roots(&self) -> Vec<PathBuf> {
+            vec![self.1.clone()]
+        }
+
+        fn matches_file(&self, path: &Path) -> bool {
+            self.0.matches_file(path)
+        }
+
+        fn keeps_name_beside_log(&self) -> bool {
+            self.0.keeps_name_beside_log()
+        }
+
+        fn init_context(&self, path: &Path, device_id: &str) -> crate::providers::FileParseContext {
+            self.0.init_context(path, device_id)
+        }
+
+        fn parse_line(
+            &self,
+            line: &str,
+            ctx: &mut crate::providers::FileParseContext,
+        ) -> Option<crate::providers::ParsedLineResult> {
+            self.0.parse_line(line, ctx)
+        }
+    }
+
+    #[test]
+    fn finds_names_of_logs_that_have_no_new_lines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let claude = dir.path().join("claude");
+        let kimi = dir.path().join("kimi").join("sessions").join("ws").join("k1");
+        std::fs::create_dir_all(&claude).expect("mkdir");
+        std::fs::create_dir_all(&kimi).expect("mkdir");
+        std::fs::write(
+            claude.join("c1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"c1","timestamp":"2026-12-20T10:00:00Z","message":{"role":"user","content":"first message"}}"#,
+                "\n",
+                r#"{"type":"ai-title","aiTitle":"Name in the log","sessionId":"c1"}"#,
+                "\n",
+            ),
+        )
+        .expect("write");
+        std::fs::write(kimi.join("wire.jsonl"), "{\"role\":\"user\",\"content\":\"first message\"}\n")
+            .expect("write");
+
+        let db = dir.path().join("test.db");
+        let storage = Storage::open_file(&db).expect("db");
+        let started = || {
+            CollectorCoordinator::with_parsers(
+                storage.clone(),
+                vec![
+                    Arc::new(RootedAt(ClaudeCodeParser::new(), claude.clone())),
+                    Arc::new(RootedAt(KimiCodeParser::new(), dir.path().join("kimi"))),
+                ],
+            )
+        };
+        let titles = || -> Vec<String> {
+            let conn = rusqlite::Connection::open(&db).expect("open");
+            let mut stmt = conn
+                .prepare("SELECT title FROM session_titles ORDER BY session_key")
+                .expect("query");
+            let rows = stmt.query_map([], |r| r.get(0)).expect("rows");
+            rows.collect::<rusqlite::Result<_>>().expect("titles")
+        };
+        let running = started();
+        running.scan_now().expect("scan");
+        assert_eq!(titles(), ["Name in the log", "first message"]);
+
+        // Kimi names the session after its last line was read.
+        std::fs::write(kimi.join("state.json"), r#"{"title":"Name in Kimi"}"#).expect("write");
+        running.scan_now().expect("scan");
+        assert_eq!(titles(), ["Name in the log", "Name in Kimi"]);
+
+        // An earlier version read the log to its end but did not know about names.
+        rusqlite::Connection::open(&db)
+            .and_then(|conn| {
+                conn.execute("UPDATE session_titles SET title = 'first message', source = 'derived'", [])
+            })
+            .expect("downgrade");
+        started().scan_now().expect("scan");
+        assert_eq!(titles(), ["Name in the log", "Name in Kimi"]);
     }
 }

@@ -7,13 +7,13 @@ use std::time::UNIX_EPOCH;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use tokvane_core::domain::{
-    IngestionCursor, NormalizedUsageEvent, ObservedRateLimitWindow, ProviderBalanceSnapshot,
+    is_session_name, IngestionCursor, NormalizedUsageEvent, ObservedRateLimitWindow, ProviderBalanceSnapshot,
     SessionTitleRecord,
 };
 use tokvane_core::Storage;
 
 use crate::error::CollectorResult;
-use crate::providers::{FileParseContext, ProviderLogParser};
+use crate::providers::{may_hold_session_name, FileParseContext, ProviderLogParser};
 
 const FLUSH_BATCH_EVENTS: usize = 2_000;
 const READ_BUF_CAPACITY: usize = 64 * 1024;
@@ -429,9 +429,6 @@ pub fn tail_file_incremental_cached(
         }
     }
 
-    if lines_processed > 0 {
-        parser.refresh_session_name(path, &mut ctx);
-    }
     if let Some(title_rec) = ctx.take_session_title_record(parser.provider_id()) {
         pending_titles.push(title_rec);
     }
@@ -492,6 +489,28 @@ pub fn tail_file_incremental_cached(
     })
 }
 
+/// Name of the session in a log that was read before, without touching its usage or cursor.
+pub(crate) fn read_session_name(
+    parser: &dyn ProviderLogParser,
+    path: &Path,
+    device_id: &str,
+) -> Option<SessionTitleRecord> {
+    let mut ctx = parser.init_context(path, device_id);
+    if !parser.keeps_name_beside_log() {
+        ctx.lock_non_explicit_title = true;
+        let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, open_shared_readonly(path).ok()?);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).ok()? > 0 && line.ends_with(b"\n") {
+            if may_hold_session_name(&line) {
+                let _ = parser.parse_line(&String::from_utf8_lossy(&line), &mut ctx);
+            }
+            line.clear();
+        }
+    }
+    ctx.take_session_title_record(parser.provider_id())
+        .filter(|record| is_session_name(&record.source))
+}
+
 fn reconstruct_context_to_offset(
     file: &mut File,
     parser: &dyn ProviderLogParser,
@@ -538,7 +557,8 @@ fn reconstruct_context_to_offset(
     ctx.lock_non_explicit_title = true;
 
     // 1b. Fast byte pre-filtered scan across any gap [header_pos, warmup_start) so mid-file
-    // model switches or turn_context entries >64 KB before start_offset are never missed.
+    // model switches or turn_context entries >64 KB before start_offset are never missed. Names are
+    // read too: the last one counts, and most tools log them without a time.
     let mut scanned = (header_pos, header_lines as u64);
     if warmup_start > header_pos {
         file.seek(SeekFrom::Start(header_pos))?;
@@ -555,7 +575,7 @@ fn reconstruct_context_to_offset(
             let may_carry_model = raw_buf.windows(12).any(|w| w == b"turn_context")
                 || raw_buf.windows(7).any(|w| w == b"\"model\"")
                 || raw_buf.windows(15).any(|w| w == b"Model Selection");
-            if may_carry_model {
+            if may_carry_model || may_hold_session_name(raw_buf) {
                 let line_str = String::from_utf8_lossy(raw_buf);
                 let _ = parser.parse_line(&line_str, ctx);
             }
@@ -764,5 +784,62 @@ mod tests {
         )
         .expect("tail reset");
         assert_eq!(out_reset.lines_processed, 4);
+    }
+
+    fn stored_titles(db: &Path) -> Vec<(String, String)> {
+        let conn = rusqlite::Connection::open(db).expect("open");
+        let mut stmt = conn
+            .prepare("SELECT session_key, title FROM session_titles ORDER BY session_key")
+            .expect("query");
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows");
+        rows.collect::<rusqlite::Result<_>>().expect("titles")
+    }
+
+    #[test]
+    fn resuming_after_a_restart_keeps_the_latest_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("s1.jsonl");
+        let db = dir.path().join("test.db");
+        let storage = Storage::open_file(&db).expect("db");
+        let parser = ClaudeCodeParser::new();
+        let name = |name: &str| format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{name}\",\"sessionId\":\"s1\"}}\n");
+        let filler = "{\"type\":\"progress\",\"sessionId\":\"s1\",\"payload\":\"padding padding padding padding padding\"}\n";
+        let content = [name("First name"), filler.repeat(400), name("Second name"), filler.repeat(1_200)];
+        std::fs::write(&log_path, content.concat()).expect("write");
+        let expected = [("claude_code:s1".to_string(), "Second name".to_string())];
+
+        tail_file_incremental(&storage, &parser, &log_path, "dev").expect("first read");
+        assert_eq!(stored_titles(&db), expected);
+        // Without a cache the context is rebuilt from the file, as after a restart.
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| f.write_all(filler.as_bytes()))
+            .expect("append");
+        let resumed = tail_file_incremental(&storage, &parser, &log_path, "dev").expect("resume");
+        assert_eq!(resumed.lines_processed, 1);
+        assert_eq!(stored_titles(&db), expected);
+    }
+
+    #[test]
+    fn a_name_stays_with_its_session_when_a_file_holds_several() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("a.jsonl");
+        let db = dir.path().join("test.db");
+        let storage = Storage::open_file(&db).expect("db");
+        let lines = [
+            r#"{"type":"user","sessionId":"a","timestamp":"2026-12-20T10:00:00Z","message":{"role":"user","content":"prompt of a"}}"#,
+            r#"{"type":"ai-title","aiTitle":"Name of a","sessionId":"a"}"#,
+            r#"{"type":"user","sessionId":"b","timestamp":"2026-12-20T11:00:00Z","message":{"role":"user","content":"prompt of b"}}"#,
+        ];
+        std::fs::write(&log_path, lines.join("\n") + "\n").expect("write");
+        tail_file_incremental(&storage, &ClaudeCodeParser::new(), &log_path, "dev").expect("read");
+        assert_eq!(
+            stored_titles(&db),
+            [
+                ("claude_code:a".to_string(), "Name of a".to_string()),
+                ("claude_code:b".to_string(), "prompt of b".to_string()),
+            ]
+        );
     }
 }

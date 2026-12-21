@@ -329,7 +329,7 @@ pub fn parse_compatible_jsonl_line(
 
     if let Some(sid) = first_str(&val, &["session_id", "sessionId", "conversation_id", "chat_id"])
     {
-        ctx.session_id = sid.to_string();
+        ctx.enter_session(sid);
     }
     let envelope = val
         .get("message")
@@ -405,9 +405,7 @@ pub fn parse_compatible_jsonl_line(
 
     if let Some((name, source)) = logged_session_name(&val) {
         ctx.record_session_title(name, source, ts_ms);
-        return None;
-    }
-    if let Some(explicit_title) = first_str(&val, &["title", "session_title"])
+    } else if let Some(explicit_title) = first_str(&val, &["title", "session_title"])
         .or_else(|| envelope.and_then(|e| first_str(e, &["title", "session_title"])))
         .or_else(|| nested_payload.and_then(|p| first_str(p, &["title", "session_title"])))
     {
@@ -601,5 +599,11 @@ mod tests {
             let (title, title_source, _) = ctx.session_title.expect(line);
             assert_eq!((title.as_str(), title_source.as_str()), (name, source));
         }
+
+        let mut ctx = init_generic_context(Path::new("/logs/s1.jsonl"), "dev", "s", "m");
+        let with_usage = r#"{"type":"ai-title","aiTitle":"Report","usage":{"input_tokens":100,"output_tokens":20}}"#;
+        let parsed = parse_compatible_jsonl_line(with_usage, &mut ctx, profile).expect("usage");
+        assert_eq!(parsed.event.expect("event").output_tokens, 20);
+        assert!(ctx.session_title.is_some());
     }
 }
