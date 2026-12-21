@@ -50,13 +50,11 @@ struct WallpaperSettings: View {
     @State private var confirmRemoval = false
 
     var body: some View {
-        Toggle(L10n.tr("appearance.translucent", default: "半透明"), isOn: $appearance.translucent)
-            .font(.subheadline)
+        Toggle(L10n.tr("appearance.translucent", default: "半透明卡片"), isOn: $appearance.translucent)
             .accessibilityIdentifier("settings.translucent")
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(L10n.tr("appearance.wallpaper", default: "自定义背景"), systemImage: "photo")
-                    .foregroundStyle(.primary)
+                Text(L10n.tr("appearance.wallpaper", default: "背景图片"))
                 Spacer()
                 if selection != nil { ProgressView() }
                 PhotosPicker(selection: $selection, matching: .images, preferredItemEncoding: .current) {
@@ -80,7 +78,7 @@ struct WallpaperSettings: View {
                 }
             }
         }
-        .font(.subheadline)
+        .padding(.vertical, 6)
         .buttonStyle(.borderless)
         .disabled(selection != nil || appearance.saving)
         .task(id: selection) {

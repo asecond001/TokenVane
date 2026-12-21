@@ -15,6 +15,23 @@ final class TokenVaneUITests: XCTestCase {
         return app
     }
 
+    /// iPhone has a tab bar; iPad lists the same tabs in the sidebar.
+    @MainActor
+    private func openTab(_ label: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[label]
+        if tab.exists {
+            tab.tap()
+            return
+        }
+        let row = app.collectionViews.cells.containing(.staticText, identifier: label).firstMatch
+        if !row.waitForExistence(timeout: 2) || !row.isHittable {
+            // The sidebar starts collapsed in portrait.
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "No tab named \(label)")
+        row.tap()
+    }
+
     @MainActor
     func testUnpairedOnboardingStateAllowsNavigatingToSettings() {
         let app = makeApp()
@@ -51,15 +68,7 @@ final class TokenVaneUITests: XCTestCase {
 
         // Switch across main sections (works on iPhone TabBar or iPad Sidebar)
         for label in ["趋势", "模型", "订阅", "设置", "概览"] {
-            let tabButton = app.tabBars.buttons[label]
-            if tabButton.exists {
-                tabButton.tap()
-            } else {
-                let sidebarMatch = app.buttons[label]
-                if sidebarMatch.exists {
-                    sidebarMatch.tap()
-                }
-            }
+            openTab(label, in: app)
         }
         XCTAssertTrue(totalTokens.waitForExistence(timeout: 4))
     }
@@ -68,22 +77,43 @@ final class TokenVaneUITests: XCTestCase {
     func testOverviewGroupingAndAppearanceShortcut() {
         let app = makeApp(extraArguments: ["--uitest-seed-demo"])
         app.launch()
+        let today = app.buttons["overview.todayDetail"]
+        XCTAssertTrue(today.waitForExistence(timeout: 8))
+        today.tap()
         let group = app.buttons["overview.pulseGroup"]
-        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertTrue(group.waitForExistence(timeout: 4))
         group.tap()
         app.buttons["类型"].firstMatch.tap()
         XCTAssertTrue(group.waitForExistence(timeout: 3))
-        if app.tabBars.buttons["设置"].exists {
-            app.tabBars.buttons["设置"].tap()
-        } else {
-            app.buttons["同步与设置"].firstMatch.tap()
-        }
-        app.buttons["settings.jump"].tap()
-        app.buttons["外观与通知"].firstMatch.tap()
+
+        openTab("设置", in: app)
+        let appearance = app.buttons["settings.appearance"]
+        XCTAssertTrue(appearance.waitForExistence(timeout: 4))
+        appearance.tap()
         let picker = app.buttons["settings.chooseWallpaper"]
         XCTAssertTrue(picker.waitForExistence(timeout: 4))
-        XCTAssertTrue(picker.isHittable)
         XCTAssertTrue(app.switches["settings.translucent"].exists)
+    }
+
+    @MainActor
+    func testStatsAndModelDetailOpenFromTheirTabs() {
+        let app = makeApp(extraArguments: ["--uitest-seed-demo"])
+        app.launch()
+        XCTAssertTrue(app.staticTexts["overview.totalTokens"].waitForExistence(timeout: 8))
+
+        openTab("趋势", in: app)
+        XCTAssertTrue(app.staticTexts["analytics.headline"].waitForExistence(timeout: 4))
+        let stats = app.buttons["analytics.stats"]
+        for _ in 0..<4 where !stats.isHittable { app.swipeUp() }
+        stats.tap()
+        XCTAssertTrue(app.buttons["stats.shareMenu"].waitForExistence(timeout: 4))
+
+        openTab("模型", in: app)
+        XCTAssertTrue(app.buttons["models.sortMenu"].waitForExistence(timeout: 4))
+        let model = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "claude")).firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 4))
+        model.tap()
+        XCTAssertTrue(app.buttons["models.editPrice"].waitForExistence(timeout: 4))
     }
 
     @MainActor
@@ -102,15 +132,10 @@ final class TokenVaneUITests: XCTestCase {
         }
         confirmButton.tap()
 
-        let settingsTab = app.tabBars.buttons["设置"]
-        if settingsTab.exists {
-            settingsTab.tap()
-        } else {
-            let sidebarSettings = app.buttons["设置"]
-            if sidebarSettings.exists {
-                sidebarSettings.tap()
-            }
-        }
+        openTab("设置", in: app)
+        let sync = app.buttons["settings.sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 4))
+        sync.tap()
 
         let workerField = app.textFields["settings.workerURLField"]
         XCTAssertTrue(workerField.waitForExistence(timeout: 4))

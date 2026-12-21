@@ -102,17 +102,71 @@ public enum ThemeColorCodec {
         })
     }
 
+    /// White wherever it is legible once the fill is adjusted by `fill`; dark text on pale accents.
     public static func contrastingForeground(forHex hex: String) -> Color {
+        prefersWhiteForeground(parseRGB(hex: hex))
+            ? .white
+            : Color(red: 0.067, green: 0.075, blue: 0.094)
+    }
+
+    /// The accent behind button text, darkened just enough for white text to reach 4.5:1.
+    public static func fill(forHex hex: String) -> Color {
         let rgb = parseRGB(hex: hex)
-        let luminance = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
-        return luminance > 0.68
-            ? Color(red: 0.067, green: 0.075, blue: 0.094)
-            : .white
+        guard prefersWhiteForeground(rgb) else { return color(fromHex: hex) }
+        let result = shifted(rgb, toward: 0, against: 1)
+        return Color(red: result.r, green: result.g, blue: result.b)
+    }
+
+    /// The accent as text: moved toward black or white until it reaches 4.5:1 on the tinted canvas.
+    public static func text(forHex hex: String) -> Color {
+        let rgb = parseRGB(hex: hex)
+        // Canvas and cards, including the strongest accent glow behind them.
+        let onLight = shifted(rgb, toward: 0, against: 0.72)
+        let onDark = shifted(rgb, toward: 1, against: 0.035)
+        return Color(uiColor: UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? onDark : onLight
+            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+        })
+    }
+
+    static func contrast(_ a: Double, _ b: Double) -> Double {
+        (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    static func luminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
+        func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    }
+
+    private static func prefersWhiteForeground(_ rgb: (r: Double, g: Double, b: Double)) -> Bool {
+        contrast(luminance(rgb), 1) >= 3
+    }
+
+    private static func shifted(
+        _ rgb: (r: Double, g: Double, b: Double),
+        toward end: Double,
+        against background: Double
+    ) -> (r: Double, g: Double, b: Double) {
+        var result = rgb
+        for step in 0...50 {
+            let t = Double(step) / 50
+            result = (rgb.r + (end - rgb.r) * t, rgb.g + (end - rgb.g) * t, rgb.b + (end - rgb.b) * t)
+            if contrast(luminance(result), background) >= 4.5 { break }
+        }
+        return result
     }
 }
 
 private struct VaneAccentColorKey: EnvironmentKey {
     static let defaultValue: Color = ThemeColorCodec.color(fromHex: ThemeColorCodec.defaultHex)
+}
+
+private struct VaneAccentFillKey: EnvironmentKey {
+    static let defaultValue: Color = ThemeColorCodec.fill(forHex: ThemeColorCodec.defaultHex)
+}
+
+private struct VaneAccentTextKey: EnvironmentKey {
+    static let defaultValue: Color = ThemeColorCodec.text(forHex: ThemeColorCodec.defaultHex)
 }
 
 private struct VaneAccentForegroundKey: EnvironmentKey {
@@ -123,6 +177,18 @@ public extension EnvironmentValues {
     var vaneAccentColor: Color {
         get { self[VaneAccentColorKey.self] }
         set { self[VaneAccentColorKey.self] = newValue }
+    }
+
+    /// Background of filled buttons and selected segments.
+    var vaneAccentFill: Color {
+        get { self[VaneAccentFillKey.self] }
+        set { self[VaneAccentFillKey.self] = newValue }
+    }
+
+    /// Links and other small accent-colored text.
+    var vaneAccentText: Color {
+        get { self[VaneAccentTextKey.self] }
+        set { self[VaneAccentTextKey.self] = newValue }
     }
 
     var vaneAccentForeground: Color {
@@ -162,6 +228,24 @@ public enum SemanticColors {
             : UIColor(red: 0.925, green: 0.937, blue: 0.953, alpha: 1.0) // #ECEFF3
     })
 
+    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { trait in
+            let hex = trait.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1
+            )
+        })
+    }
+
+    // Text colors keep at least 4.5:1 on cards and on the tinted canvas, unlike the status fills below.
+    public static let textSecondary = dynamic(light: 0x4F5765, dark: 0xA8AFBC)
+    public static let textWarning = dynamic(light: 0x874C0B, dark: 0xE9AE6E)
+    public static let textDanger = dynamic(light: 0xAB2F2F, dark: 0xEE8C8C)
+    public static let textLive = dynamic(light: 0x1A6A49, dark: 0x5CCB9E)
+
     public static let hairline = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor.white.withAlphaComponent(0.08)
@@ -200,12 +284,6 @@ public enum SemanticColors {
             : UIColor(red: 0.141, green: 0.541, blue: 0.384, alpha: 1.0) // #248A62
     })
 
-    public static let statusLiveSoft = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.298, green: 0.761, blue: 0.573, alpha: 0.18)
-            : UIColor(red: 0.918, green: 0.969, blue: 0.945, alpha: 1.0) // #EAF7F1
-    })
-
     public static let statusWarning = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor(red: 0.886, green: 0.620, blue: 0.337, alpha: 1.0) // #E29E56
@@ -224,37 +302,11 @@ public enum SemanticColors {
             : UIColor(red: 0.788, green: 0.275, blue: 0.275, alpha: 1.0) // #C94646
     })
 
-    public static let statusDangerSoft = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.898, green: 0.451, blue: 0.451, alpha: 0.20)
-            : UIColor(red: 0.992, green: 0.933, blue: 0.933, alpha: 1.0) // #FDEEEE
-    })
-
     public static let glassStroke = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor.white.withAlphaComponent(0.16)
             : UIColor.white.withAlphaComponent(0.65)
     })
-}
-
-public struct LiquidGlassContainer<Content: View>: View {
-    private let spacing: CGFloat?
-    private let content: Content
-
-    public init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
-    }
-
-    public var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content
-            }
-        } else {
-            content
-        }
-    }
 }
 
 public struct LiquidGlassControlModifier<S: InsettableShape>: ViewModifier {
@@ -333,34 +385,30 @@ struct WorkspaceRowBackground: View {
 
 public struct SurfaceCardModifier: ViewModifier {
     @Environment(\.workspaceOpacity) private var opacity
-    public let padding: CGFloat
-    public let cornerRadius: CGFloat
+    @Environment(\.colorSchemeContrast) private var contrast
+    public let padding: EdgeInsets
 
-    public init(padding: CGFloat = 16, cornerRadius: CGFloat = 16) {
+    public init(padding: EdgeInsets) {
         self.padding = padding
-        self.cornerRadius = cornerRadius
     }
 
     public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                SemanticColors.surfaceCard.opacity(opacity),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
+            .background(SemanticColors.surfaceCard.opacity(opacity), in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(SemanticColors.hairline, lineWidth: 0.75)
-                    .allowsHitTesting(false)
+                if contrast == .increased {
+                    shape.strokeBorder(SemanticColors.hairline).allowsHitTesting(false)
+                }
             }
-            .shadow(color: SemanticColors.cardShadow.opacity(0.65), radius: 7, x: 0, y: 2)
     }
 }
 
 public extension View {
-    func surfaceCard(padding: CGFloat = 16, cornerRadius: CGFloat = 16) -> some View {
-        modifier(SurfaceCardModifier(padding: padding, cornerRadius: cornerRadius))
+    func surfaceCard(padding: CGFloat = 18) -> some View {
+        modifier(SurfaceCardModifier(padding: EdgeInsets(top: padding, leading: padding, bottom: padding, trailing: padding)))
     }
 }
 
@@ -377,132 +425,6 @@ public struct LiquidPressButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1.0)
             .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
-    }
-}
-
-public enum CapsuleSegmentedStyle {
-    case contained
-    case floating
-}
-
-public struct CapsuleSegmentedControl<Option: Hashable & Identifiable>: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var indicatorNamespace
-    public let options: [Option]
-    @Binding public var selection: Option
-    public let style: CapsuleSegmentedStyle
-    public let title: (Option) -> String
-
-    public init(
-        options: [Option],
-        selection: Binding<Option>,
-        style: CapsuleSegmentedStyle = .contained,
-        title: @escaping (Option) -> String
-    ) {
-        self.options = options
-        self._selection = selection
-        self.style = style
-        self.title = title
-    }
-
-    public var body: some View {
-        let isFloating = (style == .floating)
-        let trackPadding: CGFloat = isFloating ? 4 : 3
-        let itemMinHeight: CGFloat = isFloating ? 36 : 26
-        let activeFill = colorScheme == .dark
-            ? Color.white.opacity(0.18)
-            : Color.primary.opacity(0.085)
-
-        LiquidGlassContainer(spacing: 0) {
-            HStack(spacing: isFloating ? 2 : 1) {
-                ForEach(options) { option in
-                    let active = selection == option
-                    Button {
-                        guard selection != option else { return }
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            selection = option
-                        }
-                    } label: {
-                        Text(title(option))
-                            .font(isFloating ? .subheadline.weight(active ? .semibold : .medium) : .caption.weight(active ? .semibold : .medium))
-                            .tracking(VaneTypography.Tracking.label)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .foregroundStyle(active ? Color.primary : Color.secondary)
-                            .padding(.horizontal, isFloating ? 12 : 10)
-                            .frame(minHeight: itemMinHeight)
-                            .frame(maxWidth: isFloating ? .infinity : nil)
-                            .background {
-                                if active {
-                                    Capsule(style: .continuous)
-                                        .fill(activeFill)
-                                        .matchedGeometryEffect(id: "activeSegment", in: indicatorNamespace)
-                                }
-                            }
-                            .contentShape(Capsule(style: .continuous))
-                    }
-                    .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
-                }
-            }
-            .padding(trackPadding)
-            .liquidGlassControl(in: Capsule(style: .continuous), interactive: true, isEnabled: true)
-        }
-        .sensoryFeedback(.selection, trigger: selection)
-    }
-}
-
-public struct UnderlineTabBar<Option: Hashable & Identifiable>: View {
-    @Environment(\.vaneAccentColor) private var accentColor
-    @Namespace private var underlineNamespace
-    public let options: [Option]
-    @Binding public var selection: Option
-    public let title: (Option) -> String
-
-    public init(
-        options: [Option],
-        selection: Binding<Option>,
-        title: @escaping (Option) -> String
-    ) {
-        self.options = options
-        self._selection = selection
-        self.title = title
-    }
-
-    public var body: some View {
-        HStack(spacing: 18) {
-            ForEach(options) { option in
-                let active = selection == option
-                Button {
-                    guard selection != option else { return }
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
-                        selection = option
-                    }
-                } label: {
-                    VStack(spacing: 6) {
-                        Text(title(option))
-                            .font(.caption.weight(active ? .semibold : .medium))
-                            .tracking(VaneTypography.Tracking.label)
-                            .foregroundStyle(active ? Color.primary : Color.secondary)
-                            .lineLimit(1)
-                        ZStack {
-                            Capsule(style: .continuous)
-                                .fill(Color.clear)
-                                .frame(height: 2)
-                            if active {
-                                Capsule(style: .continuous)
-                                    .fill(accentColor)
-                                    .frame(height: 2)
-                                    .matchedGeometryEffect(id: "activeUnderline", in: underlineNamespace)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
-            }
-            Spacer(minLength: 0)
-        }
-        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 
@@ -617,73 +539,13 @@ public struct LinearProgressStrip: View {
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(SemanticColors.surfaceSubtle)
-                    .frame(height: 6)
+                    .frame(height: 8)
                 Capsule(style: .continuous)
                     .fill(tint)
-                    .frame(width: max(fraction > 0 ? 6 : 0, proxy.size.width * fraction), height: 6)
+                    .frame(width: max(fraction > 0 ? 8 : 0, proxy.size.width * fraction), height: 8)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: fraction)
             }
         }
-        .frame(height: 6)
-    }
-}
-
-public enum DeltaBadgeStyle {
-    case inline
-    case pill
-}
-
-public struct DeltaBadge: View {
-    public let percent: Double?
-    public let prefix: String
-    public let style: DeltaBadgeStyle
-
-    public init(
-        percent: Double?,
-        prefix: String = L10n.tr("delta.vs_yesterday", default: "较昨日"),
-        style: DeltaBadgeStyle = .inline
-    ) {
-        self.percent = percent
-        self.prefix = prefix
-        self.style = style
-    }
-
-    public var body: some View {
-        if let percent, percent.isFinite {
-            let positive = percent >= 0
-            let sign = positive ? "+" : ""
-            let formatted = String(format: "%@%.1f%%", locale: Locale(identifier: "en_US_POSIX"), sign, percent)
-            let label = prefix.isEmpty ? formatted : "\(prefix) \(formatted)"
-            let fg = positive ? SemanticColors.statusLive : SemanticColors.statusDanger
-            let bg = positive ? SemanticColors.statusLiveSoft : SemanticColors.statusDangerSoft
-
-            switch style {
-            case .inline:
-                Text(label)
-                    .font(.caption2.weight(.medium))
-                    .tracking(VaneTypography.Tracking.compact)
-                    .tabularMetrics()
-                    .foregroundStyle(fg)
-                    .lineLimit(1)
-            case .pill:
-                Text(label)
-                    .font(.caption2.weight(.semibold))
-                    .tracking(VaneTypography.Tracking.compact)
-                    .tabularMetrics()
-                    .foregroundStyle(fg)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(bg, in: Capsule(style: .continuous))
-                    .lineLimit(1)
-            }
-        } else {
-            let emptyLabel = prefix.isEmpty ? "—" : "\(prefix) —"
-            Text(emptyLabel)
-                .font(.caption2)
-                .tracking(VaneTypography.Tracking.compact)
-                .tabularMetrics()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
+        .frame(height: 8)
     }
 }

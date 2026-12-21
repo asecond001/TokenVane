@@ -106,6 +106,8 @@ public enum TimeRangeScrubberMath {
 }
 
 public struct TimeRangeControlBar: View {
+    @Environment(\.vaneAccentFill) private var accentFill
+    @Environment(\.vaneAccentForeground) private var accentForeground
     @Namespace private var activeNamespace
     @Bindable var store: AppStore
     @State private var visualPreset: TimeRangePreset
@@ -124,60 +126,38 @@ public struct TimeRangeControlBar: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LiquidGlassContainer(spacing: 0) {
-                HStack(spacing: 1) {
-                    ForEach(TimeRangePreset.allCases) { preset in
-                        let active = visualPreset == preset
-                        Button {
-                            if preset == .custom {
-                                if showingScrubber {
-                                    withAnimation(.snappy(duration: 0.22)) {
-                                        showingScrubber = false
-                                    }
-                                } else {
-                                    openScrubber()
-                                }
-                            } else {
-                                if showingScrubber {
-                                    withAnimation(.snappy(duration: 0.22)) {
-                                        showingScrubber = false
-                                    }
-                                }
-                                guard store.timeRange != preset else { return }
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                    visualPreset = preset
-                                }
-                                Task { await store.selectTimeRange(preset) }
-                            }
-                        } label: {
-                            Text(preset.title)
-                                .font(.caption.weight(active ? .semibold : .medium))
-                                .tracking(VaneTypography.Tracking.compact)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                                .foregroundStyle(active ? store.themeAccentForeground : Color.secondary)
-                                .padding(.horizontal, 6)
-                                .frame(minHeight: 32)
-                                .frame(maxWidth: .infinity)
-                                .background {
-                                    if active {
-                                        Capsule(style: .continuous)
-                                            .fill(store.themeAccentColor)
-                                            .matchedGeometryEffect(id: "activeRange", in: activeNamespace)
-                                    }
-                                }
-                                .contentShape(Capsule(style: .continuous))
-                        }
-                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.96))
-                        .accessibilityIdentifier("rangeBar.\(preset.rawValue)")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 0) {
+                ForEach(Self.primaryPresets) { preset in
+                    Button { select(preset) } label: {
+                        segment(preset.title, active: visualPreset == preset)
                     }
+                    .buttonStyle(LiquidPressButtonStyle())
+                    .accessibilityAddTraits(visualPreset == preset ? .isSelected : [])
+                    .accessibilityIdentifier("rangeBar.\(preset.rawValue)")
                 }
-                .padding(3)
-                .liquidGlassControl(in: Capsule(style: .continuous), interactive: true, isEnabled: true)
+                let extra = !Self.primaryPresets.contains(visualPreset)
+                Menu {
+                    Button(TimeRangePreset.all.title) { select(.all) }
+                    Button(TimeRangePreset.custom.title) { openScrubber() }
+                } label: {
+                    segment(extra ? visualPreset.title : L10n.tr("range.more", default: "更多"), active: extra)
+                }
+                .accessibilityIdentifier("rangeBar.more")
             }
+            .padding(.horizontal, 4)
+            .liquidGlassControl(interactive: false)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("global.timeRangeBar")
             .sensoryFeedback(.selection, trigger: visualPreset)
+
+            if visualPreset == .custom && !showingScrubber {
+                Button { openScrubber() } label: {
+                    TextLinkLabel(title: store.resolvedDateSpanLabel, chevron: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("rangeBar.customSpan")
+            }
 
             if showingScrubber {
                 scrubberPanel
@@ -200,6 +180,36 @@ public struct TimeRangeControlBar: View {
         }
     }
 
+    private static let primaryPresets: [TimeRangePreset] = [.today, .sevenDays, .thirtyDays, .month]
+
+    private func segment(_ title: String, active: Bool) -> some View {
+        Text(title)
+            .font(.subheadline.weight(active ? .semibold : .regular))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(active ? accentForeground : SemanticColors.textSecondary)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background {
+                if active {
+                    Capsule(style: .continuous)
+                        .fill(accentFill)
+                        .matchedGeometryEffect(id: "activeRange", in: activeNamespace)
+                        .padding(.vertical, 4)
+                }
+            }
+            .contentShape(Rectangle())
+    }
+
+    private func select(_ preset: TimeRangePreset) {
+        withAnimation(.snappy(duration: 0.24)) {
+            showingScrubber = false
+            visualPreset = preset
+        }
+        guard store.timeRange != preset else { return }
+        Task { await store.selectTimeRange(preset) }
+    }
+
     private var scrubberPanel: some View {
         let windowStartMs = windowEndMs - windowSpan.spanMs
         let isLiveEnd = (windowEndMs - scrubEndMs) < windowSpan.stepMs
@@ -208,64 +218,18 @@ public struct TimeRangeControlBar: View {
             ? L10n.tr("range.span.now", default: "现在")
             : TokenVaneFormatters.formatBucketTimestamp(scrubEndMs, isDateOnly: false)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    ForEach(ScrubberWindowSpan.allCases) { span in
-                        let selected = windowSpan == span
-                        Button {
-                            switchWindowSpan(span)
-                        } label: {
-                            Text(span.label)
-                                .font(.caption2.weight(selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? store.themeAccentForeground : Color.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    selected ? store.themeAccentColor : Color.clear,
-                                    in: Capsule(style: .continuous)
-                                )
-                        }
-                        .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.95))
-                    }
-                }
-                .padding(2)
-                .background(SemanticColors.surfaceSubtle, in: Capsule(style: .continuous))
-
-                Spacer(minLength: 4)
-
-                Button {
-                    showingCustomSheet = true
-                } label: {
-                    Image(systemName: "calendar")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 28, height: 28)
-                        .liquidGlassControl(in: Circle(), interactive: true)
-                }
-                .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.94))
-                .accessibilityIdentifier("rangeBar.calendarButton")
-
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        showingScrubber = false
-                    }
-                } label: {
-                    Text(L10n.tr("range.scrubber.done", default: "完成"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(store.themeAccentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: 16) {
+            Picker(L10n.tr("range.scrubber.window", default: "可选区间"), selection: Binding(
+                get: { windowSpan }, set: { switchWindowSpan($0) }
+            )) {
+                ForEach(ScrubberWindowSpan.allCases) { Text($0.label).tag($0) }
             }
+            .pickerStyle(.segmented)
 
             Text("\(startLabel) ~ \(endLabel)")
-                .font(.caption.weight(.medium))
-                .tracking(VaneTypography.Tracking.compact)
+                .font(.subheadline.weight(.medium))
                 .tabularMetrics()
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
 
             TimeRangeScrubberTrack(
                 windowStartMs: windowStartMs,
@@ -277,6 +241,21 @@ public struct TimeRangeControlBar: View {
                 onChange: { s, e in handleScrubChange(start: s, end: e) },
                 onCommit: { s, e in handleScrubCommit(start: s, end: e) }
             )
+
+            HStack {
+                Button { showingCustomSheet = true } label: {
+                    TextLinkLabel(title: L10n.tr("range.scrubber.exact", default: "选择日期"))
+                }
+                .accessibilityIdentifier("rangeBar.calendarButton")
+                Spacer()
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) { showingScrubber = false }
+                } label: {
+                    TextLinkLabel(title: L10n.tr("range.scrubber.done", default: "完成"))
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 4)
         }
         .surfaceCard()
         .accessibilityIdentifier("rangeBar.scrubberPanel")
@@ -483,12 +462,13 @@ private struct TimeRangeScrubberTrack: View {
                 )
                 .sensoryFeedback(.selection, trigger: scrubStepTick)
             }
-            .frame(height: 36)
+            .frame(height: 44)
 
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
                 ZStack(alignment: .topLeading) {
-                    ForEach(ticks) { tick in
+                    // A label at the very edge would run into its neighbor.
+                    ForEach(ticks.filter { CGFloat($0.ms - windowStartMs) / CGFloat(span) * width < width - 14 }) { tick in
                         let tickX = CGFloat(tick.ms - windowStartMs) / CGFloat(span) * width
                         Text(tick.label)
                             .font(.system(size: 10))

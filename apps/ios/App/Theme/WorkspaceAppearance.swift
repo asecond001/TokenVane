@@ -116,6 +116,8 @@ struct WorkspaceBackdrop: View {
                         .frame(width: size.width, height: size.height)
                         .clipped()
                         .opacity(contrast == .increased || reduceTransparency ? 0.1 : 0.64 - mismatch * 0.32)
+                    // Text sits directly on the page, so quiet the photo more the further it is from the theme.
+                    SemanticColors.surfaceCanvas.opacity((scheme == .dark ? 0.6 : 0.68) + mismatch * 0.15)
                     // Keep the title readable even if just the top of a dark photo is bright.
                     LinearGradient(colors: [SemanticColors.surfaceCanvas.opacity(0.52), .clear],
                                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.24))
@@ -136,19 +138,5 @@ struct WorkspaceBackdrop: View {
         .ignoresSafeArea()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-    }
-}
-
-struct WorkspaceSheet: ViewModifier {
-    @Environment(\.workspaceOpacity) private var opacity
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        content
-            .background(SemanticColors.surfaceCanvas.opacity(reduceTransparency || contrast == .increased ? 1 : opacity < 1 ? 0.38 : 0.78))
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(SemanticColors.hairline, lineWidth: 0.75).allowsHitTesting(false))
-            .padding(.horizontal, 5)
     }
 }

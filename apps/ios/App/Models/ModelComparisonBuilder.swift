@@ -126,7 +126,7 @@ public enum ComparisonSortKey: String, CaseIterable, Identifiable, Sendable {
     public var label: String {
         switch self {
         case .costMicroUsd: return L10n.tr("models.sort.cost", default: "等效费用")
-        case .totalTokens: return L10n.tr("models.sort.tokens", default: "Token")
+        case .totalTokens: return L10n.tr("models.sort.tokens", default: "Token 用量")
         case .costPerMMicroUsd: return L10n.tr("models.sort.cost_per_m", default: "每百万 Token")
         case .meanTps: return L10n.tr("models.sort.tps", default: "平均速率")
         case .avgTtftMs: return L10n.tr("models.sort.ttft", default: "首字延迟")

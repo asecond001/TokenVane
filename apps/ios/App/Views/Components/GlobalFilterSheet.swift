@@ -27,7 +27,7 @@ public struct GlobalFilterSheet: View {
                             Text(store.currency == "CNY" ? "CNY (¥)" : "USD ($)")
                                 .font(.subheadline.weight(.semibold))
                                 .tabularMetrics()
-                                .foregroundStyle(store.themeAccentColor)
+                                .foregroundStyle(.tint)
                         }
                     }
                     .accessibilityIdentifier("global.currencyToggle")
@@ -65,7 +65,7 @@ public struct GlobalFilterSheet: View {
                             if store.selectedDeviceId == nil {
                                 Image(systemName: "checkmark")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(store.themeAccentColor)
+                                    .foregroundStyle(.tint)
                             }
                         }
                     }
@@ -82,7 +82,7 @@ public struct GlobalFilterSheet: View {
                                     if store.selectedDeviceId == dev.deviceId {
                                         Image(systemName: "checkmark")
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(store.themeAccentColor)
+                                            .foregroundStyle(.tint)
                                     }
                                 }
                             }
@@ -103,7 +103,7 @@ public struct GlobalFilterSheet: View {
                                 if store.selectedProviderId == nil {
                                     Image(systemName: "checkmark")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(store.themeAccentColor)
+                                        .foregroundStyle(.tint)
                                 }
                             }
                         }
@@ -122,7 +122,7 @@ public struct GlobalFilterSheet: View {
                                     if store.selectedProviderId == providerId {
                                         Image(systemName: "checkmark")
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(store.themeAccentColor)
+                                            .foregroundStyle(.tint)
                                     }
                                 }
                             }
@@ -134,7 +134,7 @@ public struct GlobalFilterSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(SemanticColors.surfaceCanvas)
-            .navigationTitle(L10n.tr("filter.sheet.title", default: "全局筛选与控制"))
+            .navigationTitle(L10n.tr("filter.sheet.title", default: "筛选"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

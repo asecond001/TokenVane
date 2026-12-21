@@ -124,7 +124,7 @@ public enum TrendMetricMode: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .tokens: return L10n.tr("trends.metric.tokens", default: "Tokens")
+        case .tokens: return L10n.tr("trends.metric.tokens", default: "Token 用量")
         case .cost: return L10n.tr("trends.metric.cost", default: "费用")
         case .cacheHit: return L10n.tr("trends.metric.cache_hit", default: "命中率")
         case .requests: return L10n.tr("trends.metric.requests", default: "请求")
@@ -179,23 +179,13 @@ public enum MainTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         }
     }
 
-    public var navTitle: String {
-        switch self {
-        case .overview: return L10n.tr("nav.overview", default: "概览")
-        case .analytics: return L10n.tr("nav.analytics", default: "趋势与统计")
-        case .models: return L10n.tr("nav.models", default: "模型对比")
-        case .quotas: return L10n.tr("nav.quotas", default: "订阅与配额")
-        case .settings: return L10n.tr("nav.settings", default: "同步与设置")
-        }
-    }
-
     public var systemImage: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .analytics: return "chart.bar.xaxis"
         case .models: return "square.stack.3d.up"
-        case .quotas: return "cpu"
-        case .settings: return "arrow.triangle.2.circlepath.circle"
+        case .quotas: return "creditcard"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -232,7 +222,7 @@ public final class AppStore {
     public var trendGranularity: TrendGranularityDTO = .auto
     public var trendDimension: StackDimensionDTO = .provider
     public var trendMetric: TrendMetricMode = .tokens
-    public var trendChartStyle: TrendChartStyleMode = .line
+    public var trendChartStyle: TrendChartStyleMode = .bar
     public var comparePreviousPeriod = true
     public var focusedSeriesKey: String? = nil
     public var selectedYear: Int32
@@ -290,6 +280,14 @@ public final class AppStore {
 
     public var themeAccentColor: Color {
         ThemeColorCodec.color(fromHex: themeAccentHex)
+    }
+
+    public var themeAccentFill: Color {
+        ThemeColorCodec.fill(forHex: themeAccentHex)
+    }
+
+    public var themeAccentText: Color {
+        ThemeColorCodec.text(forHex: themeAccentHex)
     }
 
     public var themeAccentForeground: Color {
@@ -1092,6 +1090,11 @@ public final class AppStore {
         async let visible: Void = reloadVisibleRangeData()
         await reloadOverviewOnly()
         await visible
+    }
+
+    public func clearScope() async {
+        selectedDeviceId = nil
+        await selectProvider(nil)
     }
 
     public func selectTimeRange(_ range: TimeRangePreset) async {

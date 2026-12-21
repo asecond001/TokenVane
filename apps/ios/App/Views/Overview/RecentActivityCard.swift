@@ -18,76 +18,106 @@ extension ActiveSessionSummaryDTO {
     }
 }
 
-struct RecentActivityCard: View {
-    let sessions: [ActiveSessionSummaryDTO]
-    let currency: String
-    let rate: String
-    @State private var expanded = false
-    @Environment(\.dynamicTypeSize) private var textSize
+struct RecentActivitySection: View {
+    let store: AppStore
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
-            let rows = sessions.filter { $0.status(at: timeline.date) != nil }
+            let rows = (store.overview?.activeSessions ?? []).filter { $0.status(at: timeline.date) != nil }
             if !rows.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(L10n.tr("activity.title", default: "最近活动"))
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(L10n.tr("activity.window", default: "近 15 分钟"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    ForEach(rows.prefix(expanded ? rows.count : 2)) { row in
-                        HairlineDivider()
-                        activityRow(row, at: timeline.date)
-                    }
+                PageSection(L10n.tr("activity.title", default: "最近活动")) {
                     if rows.count > 2 {
-                        Button(expanded ? L10n.tr("overview.collapse", default: "收起")
-                               : L10n.trFormat("activity.more", default: "再显示 %lld 项活动", Int64(rows.count - 2))) {
-                            expanded.toggle()
+                        NavigationLink {
+                            RecentActivityList(store: store)
+                        } label: {
+                            TextLinkLabel(title: L10n.trFormat("activity.all", default: "全部 %lld 项", Int64(rows.count)))
                         }
-                        .font(.caption.weight(.medium))
+                        .buttonStyle(.plain)
+                    }
+                } content: {
+                    CardList {
+                        ForEach(rows.prefix(2)) { ActivityRow(store: store, session: $0, now: timeline.date) }
                     }
                 }
-                .surfaceCard()
             }
         }
     }
+}
 
-    private func activityRow(_ row: ActiveSessionSummaryDTO, at now: Date) -> some View {
-        let live = row.status(at: now) == "active"
-        let layout = textSize >= .xxLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-        let tokens = TokenVaneFormatters.formatCompactTokens(row.totalTokens)
-        let cost = TokenVaneFormatters.formatCurrency(row.estimatedCostMicroUsd, currency: currency, rateString: rate)
-        return VStack(alignment: .leading, spacing: 5) {
-            layout {
-                Label(row.displayName, systemImage: row.deviceName == nil ? "text.bubble" : "desktopcomputer")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(live ? L10n.tr("activity.active", default: "活跃中") : L10n.tr("activity.recent", default: "近期"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(live ? SemanticColors.statusLive : .secondary)
-                    .fixedSize()
-            }
-            Text("\(TokenVaneFormatters.providerDisplayName(row.providerId)) · \(row.modelId)")
-                .font(.caption).foregroundStyle(.secondary)
-            layout {
-                Text(row.deviceName == nil ? "\(tokens) tok" : L10n.trFormat("activity.today", default: "今日 %@ tok", tokens))
-                    .font(.caption.weight(.semibold))
-                    .rollingMetrics(row.totalTokens)
-                    .layoutPriority(1)
-                Text("\(cost) · \(row.requestCount) req")
-                    .font(.caption2).foregroundStyle(.secondary).tabularMetrics()
-            }
-            if let speed = row.latestOutputTps, speed > 0 {
-                let formatted = TokenVaneFormatters.formatTps(speed)
-                Text(row.deviceName == nil ? formatted : L10n.trFormat("activity.mean", default: "该小时均速 %@", formatted))
-                    .font(.caption2).foregroundStyle(.secondary).tabularMetrics()
+private struct RecentActivityList: View {
+    let store: AppStore
+
+    var body: some View {
+        PageScroll(store: store) {
+            TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                let rows = (store.overview?.activeSessions ?? []).filter { $0.status(at: timeline.date) != nil }
+                CardList {
+                    if rows.isEmpty {
+                        ValueRow(title: L10n.tr("activity.empty", default: "近 15 分钟没有活动"))
+                    }
+                    ForEach(rows) { ActivityRow(store: store, session: $0, now: timeline.date) }
+                }
             }
         }
-        .accessibilityElement(children: .combine)
+        .navigationTitle(L10n.tr("activity.title", default: "最近活动"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ActivityRow: View {
+    let store: AppStore
+    let session: ActiveSessionSummaryDTO
+    let now: Date
+
+    var body: some View {
+        let live = session.status(at: now) == "active"
+        PageLink(ValueRow(
+            title: session.displayName,
+            detail: session.modelId,
+            value: TokenVaneFormatters.formatCompactTokens(session.totalTokens),
+            valueDetail: live
+                ? L10n.tr("activity.active", default: "活跃中")
+                : TokenVaneFormatters.formatRelativeSync(atMs: session.lastActiveAtMs, now: now),
+            dot: live ? SemanticColors.statusLive : Color.secondary.opacity(0.5)
+        )) { ActivityDetail(store: store, session: session) }
+    }
+}
+
+private struct ActivityDetail: View {
+    let store: AppStore
+    let session: ActiveSessionSummaryDTO
+
+    var body: some View {
+        // Follow the live numbers while the page is open; keep the last ones once the session drops out.
+        let row = store.overview?.activeSessions.first { $0.id == session.id } ?? session
+        let isDevice = row.deviceName != nil
+        PageScroll(store: store) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(isDevice
+                     ? L10n.tr("overview.hero.today_tokens", default: "今日 Token")
+                     : L10n.tr("activity.session_tokens", default: "本次会话 Token"))
+                    .font(.subheadline)
+                    .foregroundStyle(SemanticColors.textSecondary)
+                Headline(value: TokenVaneFormatters.formatCompactTokens(row.totalTokens))
+            }
+            CardList {
+                ValueRow(title: L10n.tr("dim.provider", default: "服务商"),
+                         value: TokenVaneFormatters.providerDisplayName(row.providerId))
+                ValueRow(title: L10n.tr("dim.model", default: "模型"), value: row.modelId)
+            }
+            CardList {
+                ValueRow(title: L10n.tr("models.sort.cost", default: "等效费用"), value: store.money(row.estimatedCostMicroUsd))
+                ValueRow(title: L10n.tr("overview.metric.requests", default: "请求数"),
+                         value: TokenVaneFormatters.formatExactInt(row.requestCount))
+                if let speed = row.latestOutputTps, speed > 0 {
+                    ValueRow(title: isDevice
+                             ? L10n.tr("activity.mean_title", default: "该小时平均速率")
+                             : L10n.tr("activity.speed_title", default: "最近速率"),
+                             value: TokenVaneFormatters.formatTps(speed))
+                }
+            }
+        }
+        .navigationTitle(row.displayName)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

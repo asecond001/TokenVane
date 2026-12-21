@@ -3111,6 +3111,33 @@ final class TokenVaneTests: XCTestCase {
     }
 
     @MainActor
+    func testTextColorsStayReadableForAnyAccent() {
+        func luminance(_ color: Color, _ style: UIUserInterfaceStyle) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return ThemeColorCodec.luminance((Double(r), Double(g), Double(b)))
+        }
+        let accents = ThemeColorCodec.presets.map(\.hex) + ["#000000", "#FFFFFF", "#FFF176", "#808080", "#FF0000", "#00FF00", "#0000FF"]
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let surfaces = [SemanticColors.surfaceCanvas, SemanticColors.surfaceCard].map { luminance($0, style) }
+            for hex in accents {
+                let fill = luminance(ThemeColorCodec.fill(forHex: hex), style)
+                let label = luminance(ThemeColorCodec.contrastingForeground(forHex: hex), style)
+                XCTAssertGreaterThanOrEqual(ThemeColorCodec.contrast(label, fill), 4.45, "button \(hex)")
+                let text = luminance(ThemeColorCodec.text(forHex: hex), style)
+                for surface in surfaces {
+                    XCTAssertGreaterThanOrEqual(ThemeColorCodec.contrast(text, surface), 4.45, "link \(hex)")
+                }
+            }
+            for color in [SemanticColors.textSecondary, SemanticColors.textWarning, SemanticColors.textDanger, SemanticColors.textLive] {
+                for surface in surfaces {
+                    XCTAssertGreaterThanOrEqual(ThemeColorCodec.contrast(luminance(color, style), surface), 4.5)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testThemeColorCodecRoundtripAndPersistence() throws {
         XCTAssertEqual(ThemeColorCodec.normalizeHex(" 2b7bf4 "), "#2B7BF4")
         XCTAssertEqual(ThemeColorCodec.normalizeHex("#1da678"), "#1DA678")

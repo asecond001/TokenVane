@@ -4,14 +4,14 @@
   "strings": {
     "appearance.translucent": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Translucent" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "半透明" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Translucent cards" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "半透明卡片" } }
       }
     },
     "appearance.wallpaper": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Background image" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义背景" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景图片" } }
       }
     },
     "wallpaper.choose": {
@@ -128,46 +128,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近活动" } }
       }
     },
-    "activity.window": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Last 15 min" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近 15 分钟" } }
-      }
-    },
     "overview.collapse": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Show less" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "收起" } }
       }
     },
-    "activity.more": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Show %lld more" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "再显示 %lld 项活动" } }
-      }
-    },
     "activity.active": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Active" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "活跃中" } }
-      }
-    },
-    "activity.recent": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Recent" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期" } }
-      }
-    },
-    "activity.today": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today %@ tok" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 %@ tok" } }
-      }
-    },
-    "activity.mean": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Hourly average %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该小时均速 %@" } }
       }
     },
     "overview.pulse.group": {
@@ -190,34 +160,14 @@
     },
     "accounts.payg.apikey_switched_placeholder": {
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "API Key (required again after changing provider)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "API Key（更换服务商后需重新填写）"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "API Key (required again after changing provider)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API Key（更换服务商后需重新填写）" } }
       }
     },
     "trends.others_series": {
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "7th onward (%lld)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "第 7 项起（%lld 项）"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "7th onward (%lld)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "第 7 项起（%lld 项）" } }
       }
     },
     "app.name": {
@@ -284,30 +234,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Settings" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置" } }
-      }
-    },
-    "nav.overview": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Overview" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "概览" } }
-      }
-    },
-    "nav.analytics": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Trends & Stats" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "趋势与统计" } }
-      }
-    },
-    "nav.quotas": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Subscriptions & Quotas" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅与配额" } }
-      }
-    },
-    "nav.settings": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sync & Settings" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步与设置" } }
       }
     },
     "filter.all_devices": {
@@ -504,26 +430,20 @@
     },
     "overview.empty.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Connect Cloud Sync" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接云同步" } }
-      }
-    },
-    "overview.empty.action": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Pair Host" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配置配对" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Pair a computer to see usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对电脑，查看用量" } }
       }
     },
     "overview.core_error.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Database Open Error" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "数据库打开异常" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Can't open local data" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法打开本机数据" } }
       }
     },
     "overview.hero.today_tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 Token 消耗" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tokens Today" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 Token" } }
       }
     },
     "overview.hero.period": {
@@ -562,12 +482,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "请求数" } }
       }
     },
-    "overview.shares.today": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's Share" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日分布" } }
-      }
-    },
     "overview.shares.period": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Usage Share" } },
@@ -577,7 +491,7 @@
     "overview.shares.unit": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokens" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token" } }
       }
     },
     "overview.shares.waiting": {
@@ -594,8 +508,8 @@
     },
     "overview.shares.top_models": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Top Models" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Top 模型" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Models" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型" } }
       }
     },
     "overview.devices.title": {
@@ -612,8 +526,8 @@
     },
     "overview.devices.waiting": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Awaiting sync" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待设备同步" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待中" } }
       }
     },
     "overview.devices.last_active": {
@@ -622,16 +536,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "活跃 · %@" } }
       }
     },
-    "overview.devices.today_prefix": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日 %@" } }
-      }
-    },
     "overview.quotas.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Quotas" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅配额" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Quota Left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅余量" } }
       }
     },
     "overview.quotas.all": {
@@ -642,8 +550,8 @@
     },
     "overview.quotas.waiting": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Quotas pending" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配额待同步" } }
+        "en": { "stringUnit": { "state": "translated", "value": "No quotas yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有订阅余量" } }
       }
     },
     "overview.quotas.source.official": {
@@ -655,13 +563,7 @@
     "overview.quotas.source.estimated": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Estimated" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "推算" } }
-      }
-    },
-    "overview.quotas.reset_prefix": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Resets · " } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置 · " } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "估算" } }
       }
     },
     "analytics.mode.trends": {
@@ -748,18 +650,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "按%@统计" } }
       }
     },
-    "analytics.trends.waiting": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Awaiting trend data" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待趋势数据" } }
-      }
-    },
-    "analytics.comparison.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Period Comparison" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环比对比" } }
-      }
-    },
     "analytics.monthly.export": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Export" } },
@@ -778,16 +668,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "导出 JSON" } }
       }
     },
-    "analytics.monthly.cost": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Monthly Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度花费" } }
-      }
-    },
     "analytics.monthly.tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Monthly Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度 Tokens" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Total Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token 合计" } }
       }
     },
     "analytics.monthly.saved": {
@@ -826,12 +710,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "按日明细" } }
       }
     },
-    "analytics.ledger.waiting": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ledger pending" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账单待同步" } }
-      }
-    },
     "chart.axis.time": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Time" } },
@@ -854,18 +732,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Selected" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "选中" } }
-      }
-    },
-    "quotas.section.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Subscription Windows" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅窗口" } }
-      }
-    },
-    "quotas.waiting": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Quotas pending" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅窗口待同步" } }
       }
     },
     "quota.pin_live_activity": {
@@ -900,8 +766,8 @@
     },
     "live_activity.open_settings": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Settings" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统设置" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开系统设置" } }
       }
     },
     "models.section.title": {
@@ -912,14 +778,8 @@
     },
     "models.rollups_badge": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Hourly" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按小时统计" } }
-      }
-    },
-    "models.waiting": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Awaiting model data" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待模型数据" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Hourly summaries are used for this range" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这段时间按小时汇总统计" } }
       }
     },
     "models.cache_prefix": {
@@ -954,8 +814,8 @@
     },
     "settings.pair.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Quick Pairing" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "快捷配对" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Pair Devices" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对设备" } }
       }
     },
     "settings.pair.scan_qr": {
@@ -1032,8 +892,8 @@
     },
     "settings.diag.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sync Status" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步状态" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Diagnostics and Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "诊断与版本" } }
       }
     },
     "settings.diag.devices": {
@@ -1070,12 +930,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Sync Now" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "立即同步" } }
-      }
-    },
-    "settings.sync.now_done": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sync complete" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步完成" } }
       }
     },
     "settings.sync.reset_button": {
@@ -1378,12 +1232,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型" } }
       }
     },
-    "nav.models": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Model Compare" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型对比" } }
-      }
-    },
     "filter.all_providers": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "All Providers" } },
@@ -1516,22 +1364,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "较昨日" } }
       }
     },
-    "overview.metric.today_cost": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's Equiv. Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日等效费用" } }
-      }
-    },
     "overview.metric.tps_live": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Live Speed" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "实时速率" } }
-      }
-    },
-    "overview.metric.channels": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Active Services" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "活跃服务" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Now" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前" } }
       }
     },
     "overview.live_speed.idle": {
@@ -1542,14 +1378,8 @@
     },
     "overview.live_speed.popover_title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Recent Speed" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期生成速率" } }
-      }
-    },
-    "overview.live_speed.popover_empty": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Waiting for active output" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待活跃生成" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Recent Speed by Model" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期各模型速率" } }
       }
     },
     "overview.live_speed.peak": {
@@ -1558,34 +1388,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日峰值" } }
       }
     },
-    "overview.tps_avg_sub": {
+    "overview.cache_saved_sub": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Avg %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日均 %@" } }
-      }
-    },
-    "overview.peak_tps_sub": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Peak %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "峰值 %@" } }
-      }
-    },
-    "overview.providers_active": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld providers" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 服务商" } }
-      }
-    },
-    "overview.providers.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Provider Usage" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商用量" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Saved %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "节省 %@" } }
       }
     },
     "overview.pulse.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Today's Hourly Usage" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日每小时用量" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Hourly Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每小时用量" } }
       }
     },
     "overview.pulse.granularity": {
@@ -1596,8 +1408,8 @@
     },
     "overview.pulse.waiting": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Waiting for usage" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日等待新记录" } }
+        "en": { "stringUnit": { "state": "translated", "value": "No usage yet today" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今天还没有用量" } }
       }
     },
     "overview.shares.metric_picker": {
@@ -1620,8 +1432,8 @@
     },
     "trends.metric.tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokens" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Token Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token 用量" } }
       }
     },
     "trends.metric.cost": {
@@ -1668,14 +1480,14 @@
     },
     "trends.prev_period": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Previous Period" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上期对照" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Previous period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上期" } }
       }
     },
     "trends.series.all": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Show All" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部显示" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示全部" } }
       }
     },
     "analytics.dimension.provider": {
@@ -1684,46 +1496,22 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商" } }
       }
     },
-    "analytics.dimension.model": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Model" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型" } }
-      }
-    },
     "analytics.monthly.receipt": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Receipt" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "小票" } }
-      }
-    },
-    "analytics.monthly.requests": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Requests" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请求次数" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Usage Receipt" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量小票" } }
       }
     },
     "analytics.shares.title": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cost Breakdown" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账单构成" } }
-      }
-    },
-    "analytics.heatmap.less": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Less" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "少" } }
-      }
-    },
-    "analytics.heatmap.more": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "More" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "多" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "费用构成" } }
       }
     },
     "analytics.roi.title": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Subscription Value" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅回本分析" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅回本" } }
       }
     },
     "analytics.roi.period_fee": {
@@ -1740,8 +1528,8 @@
     },
     "analytics.roi.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Add a paid plan in Quotas to calculate ROI" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "前往「订阅」页添加付费计划以计算回本率" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Add a paid plan under Quotas to see how many times over it pays for itself." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在「订阅」页添加付费计划后，这里会显示回本倍数。" } }
       }
     },
     "analytics.ledger.sort": {
@@ -1912,16 +1700,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "子视图" } }
       }
     },
-    "models.subtab.compare": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Compare" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "综合对比" } }
-      }
-    },
     "models.subtab.cost": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开销" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "费用" } }
       }
     },
     "models.subtab.speed": {
@@ -1938,26 +1720,26 @@
     },
     "models.sort.cost": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "花费" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Equivalent Cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等效费用" } }
       }
     },
     "models.sort.tokens": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokens" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Token Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token 用量" } }
       }
     },
     "models.sort.cost_per_m": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Avg/M" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "均价/M" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Per 1M Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每百万 Token" } }
       }
     },
     "models.sort.tps": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Speed" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "速率" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Average Speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "平均速率" } }
       }
     },
     "models.sort.ttft": {
@@ -1972,16 +1754,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存命中" } }
       }
     },
-    "models.highlight.top_model": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Top Model" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主力模型" } }
-      }
-    },
     "models.highlight.fastest": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Fastest Speed" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "速率最快" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Fastest generation" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成最快" } }
       }
     },
     "models.highlight.best_cache": {
@@ -1992,8 +1768,8 @@
     },
     "models.highlight.cheapest": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Lowest Unit Cost" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "单价最低" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Cheapest per 1M tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每百万 Token 最便宜" } }
       }
     },
     "models.highlight.snappiest": {
@@ -2016,32 +1792,20 @@
     },
     "models.providers.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Provider Summary" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商综合表现" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Provider Performance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商表现" } }
       }
     },
     "models.providers.count": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%lld models" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 模型" } }
-      }
-    },
-    "models.providers.usage_a11y": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%@ tokens, %@ of all tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ Token，占 Token 总量 %@" } }
-      }
-    },
-    "models.table.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Model Comparison" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型横向对比" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 个模型" } }
       }
     },
     "models.cost.total": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Period Equiv. Spend" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周期折算花费" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Total Equivalent Cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等效费用合计" } }
       }
     },
     "models.cost.saved": {
@@ -2050,76 +1814,64 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存节省" } }
       }
     },
-    "models.action.edit": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Edit" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑" } }
-      }
-    },
     "models.action.edit_price": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Rate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "改价" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Custom Price" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义单价" } }
       }
     },
     "models.pricing.override_badge": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Custom Rate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义价" } }
-      }
-    },
-    "models.pricing.revert": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Revert" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还原" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Using a custom price" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用自定义单价" } }
       }
     },
     "models.speed.chart_title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Mean vs P95 Speed (tok/s)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "均值 vs P95 速率 (tok/s)" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Average and P95 (tok/s)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "平均与 P95（tok/s）" } }
       }
     },
     "models.speed.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Waiting for speed samples" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待更多测速记录" } }
+        "en": { "stringUnit": { "state": "translated", "value": "More streamed responses are needed to calculate speed." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要更多流式生成的记录才能计算速度。" } }
       }
     },
     "models.speed.mean": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Mean" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "均值" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Average" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "平均" } }
       }
     },
     "models.catalog.search": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Search model or provider" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索模型名或服务商" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索模型或服务商" } }
       }
     },
     "models.catalog.sync": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sync" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Update price catalog" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新单价目录" } }
       }
     },
     "models.catalog.meta": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%lld entries · Updated %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "共 %lld 条 · 更新 %@" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "共 %lld 条 · %@更新" } }
       }
     },
     "models.catalog.add_override": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "+ Custom Rate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "+ 自定义单价" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Add custom price" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加自定义单价" } }
       }
     },
     "models.catalog.empty": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Try another search term or add a custom price" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可调整搜索词或新增自定义单价" } }
+        "en": { "stringUnit": { "state": "translated", "value": "No matching prices" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配的单价" } }
       }
     },
     "models.override.title": {
@@ -2158,28 +1910,10 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复目录默认价格" } }
       }
     },
-    "quotas.hub.title": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Accounts & Quotas" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账户与配额中心" } }
-      }
-    },
-    "quotas.hub.summary": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld plans · %lld PAYG · %@/mo" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项订阅 · %lld 个按量账户 · 月固定 %@" } }
-      }
-    },
     "quotas.hub.add": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Add Account" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加账户" } }
-      }
-    },
-    "quotas.fee_per_month": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%@/mo" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@/月" } }
       }
     },
     "quota.reset_suffix": {
@@ -2190,26 +1924,20 @@
     },
     "quotas.local.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Local Subscription Plans" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机订阅计划" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Plans on This Device" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机计划" } }
       }
     },
     "quotas.local.shared": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Same account as %@, quota shown above" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "与 %@ 同账号，限额见上方" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Same account as %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "与 %@ 同账号" } }
       }
     },
     "quotas.payg.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Pay-as-you-go / API Balances" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按量付费 / API 余额" } }
-      }
-    },
-    "quotas.payg.empty": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tap Add Account to link an API key or track balance" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点击右上角添加 API Key 或手工余额追踪" } }
+        "en": { "stringUnit": { "state": "translated", "value": "API Balances" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API 余额" } }
       }
     },
     "quotas.payg.refresh": {
@@ -2496,14 +2224,14 @@
     },
     "provision.passphrase_placeholder": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "E2EE Passphrase (auto-generated if blank)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "E2EE 口令（留空自动生成）" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Leave blank to generate one" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "留空自动生成" } }
       }
     },
     "provision.bearer_placeholder": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sync Token (auto-generated if blank)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Sync Token（留空自动生成随机密钥）" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Leave blank to generate a random key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "留空自动生成随机密钥" } }
       }
     },
     "provision.submit": {
@@ -2514,8 +2242,8 @@
     },
     "provision.running": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Deploying Worker..." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在部署..." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Deploying…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在部署…" } }
       }
     },
     "provision.done": {
@@ -2556,8 +2284,8 @@
     },
     "settings.prefs.auto_catalogs": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Auto-sync Pricing & Plans" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动更新单价与订阅目录" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Update catalogs automatically" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动更新目录" } }
       }
     },
     "settings.catalogs.sync_now": {
@@ -2574,8 +2302,8 @@
     },
     "settings.appearance.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Appearance & Alerts" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "外观与通知" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Appearance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "外观" } }
       }
     },
     "models.frontier.basis_list": {
@@ -2656,28 +2384,22 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅分摊" } }
       }
     },
-    "models.cost.sub_share_value": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Share %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分摊 %@" } }
-      }
-    },
     "models.speed.basis_decode": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Generation" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成速度" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Generation phase only" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只算生成阶段" } }
       }
     },
     "models.speed.basis_end_to_end": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "End-to-End" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全程速度" } }
+        "en": { "stringUnit": { "state": "translated", "value": "From request to finish" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从请求到结束" } }
       }
     },
     "models.price.fallback_hint": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "(Actual)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "(实付)" } }
+        "en": { "stringUnit": { "state": "translated", "value": "No allocation, actual price" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无分摊，按实付" } }
       }
     },
     "notification.quota_reset.scheduled_body": {
@@ -2704,12 +2426,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 台设备" } }
       }
     },
-    "quotas.fee.free": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "$0/mo" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "$0/月" } }
-      }
-    },
     "quotas.status.enabled": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Enabled" } },
@@ -2734,34 +2450,22 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义档位…" } }
       }
     },
-    "quotas.payg.badge.credits": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Recorded Credits" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地记录余额" } }
-      }
-    },
-    "quotas.payg.badge.official": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Official Balance" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "官方 API 余额" } }
-      }
-    },
     "quotas.payg.badge.budget": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Monthly Budget" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度预算" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Left of monthly budget" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度预算剩余" } }
       }
     },
     "quotas.payg.granted": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Granted %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "赠金 %@" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Granted" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "赠金" } }
       }
     },
     "quotas.payg.topped_up": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Top-up %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "充值 %@" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Topped up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "充值" } }
       }
     },
     "quotas.payg.manual_remaining": {
@@ -2778,8 +2482,8 @@
     },
     "settings.diag.version": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "App Version" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "客户端版本" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "版本" } }
       }
     },
     "settings.notifications.permission_denied": {
@@ -2808,8 +2512,8 @@
     },
     "settings.notifications.test": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Test" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试通知" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Send Test Notification" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "发送测试通知" } }
       }
     },
     "settings.notifications.test_sent": {
@@ -2834,12 +2538,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Quota reset alerts will appear here when a quota resets." } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "配额重置时将在此收到提醒。" } }
-      }
-    },
-    "analytics.comparison.waiting": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Waiting for period comparison data" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待周期对比数据" } }
       }
     },
     "analytics.chart_options.title": {
@@ -2886,14 +2584,8 @@
     },
     "filter.sheet.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Filters & Controls" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全局筛选与控制" } }
-      }
-    },
-    "filter.all_short": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "All" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Filter" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "筛选" } }
       }
     },
     "common.done": {
@@ -2906,12 +2598,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Tracking" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "追踪中" } }
-      }
-    },
-    "quota.detail.info": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Window Details" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "窗口详情" } }
       }
     },
     "quota.detail.device": {
@@ -2952,20 +2638,14 @@
     },
     "settings.sync.section_title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cloud Sync" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "云同步配置" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Sync Service" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步服务" } }
       }
     },
     "pairing.error.invalid_payload": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Invalid pairing payload" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码格式无效" } }
-      }
-    },
-    "settings.notifications.next_alert": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Next alert %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下次提醒 %@" } }
       }
     },
     "settings.theme_color.title": {
@@ -3020,12 +2700,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Graphite" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "石墨灰" } }
-      }
-    },
-    "analytics.granularity_chip": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Granularity: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粒度: %@" } }
       }
     },
     "notification.quota_reset.window.5h": {
@@ -3104,6 +2778,774 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "%@ left" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 %@" } }
+      }
+    },
+    "accounts.balance_parts": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Balance Details" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "余额构成" } }
+      }
+    },
+    "accounts.budget": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly Budget" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度预算" } }
+      }
+    },
+    "accounts.budget_left": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余" } }
+      }
+    },
+    "accounts.budget_total": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Budget %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预算 %@" } }
+      }
+    },
+    "accounts.delete_account": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delete Account" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除账户" } }
+      }
+    },
+    "accounts.delete_plan": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delete Plan" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "删除计划" } }
+      }
+    },
+    "accounts.edit_plan": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Edit Plan" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑计划" } }
+      }
+    },
+    "accounts.payg.default_name": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Account" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 账户" } }
+      }
+    },
+    "accounts.remote_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This account is synced from %@. Edit it on that computer." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个账户由 %@ 同步，请在那台电脑上修改。" } }
+      }
+    },
+    "accounts.spending": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Equivalent Cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等效费用" } }
+      }
+    },
+    "accounts.sub.window_limit": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Limit (%@)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上限（%@）" } }
+      }
+    },
+    "activity.all": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部 %lld 项" } }
+      }
+    },
+    "activity.empty": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No activity in the last 15 minutes" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近 15 分钟没有活动" } }
+      }
+    },
+    "activity.mean_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Average speed this hour" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该小时平均速率" } }
+      }
+    },
+    "activity.session_tokens": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokens This Session" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本次会话 Token" } }
+      }
+    },
+    "activity.speed_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Latest speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近速率" } }
+      }
+    },
+    "analytics.heatmap.hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tap a day to see its usage. Darker means more." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点一天查看用量，颜色越深用量越多" } }
+      }
+    },
+    "analytics.heatmap.none": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有用量" } }
+      }
+    },
+    "analytics.ledger.days": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld days" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 天" } }
+      }
+    },
+    "analytics.roi.empty_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No subscription plans yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有订阅计划" } }
+      }
+    },
+    "analytics.roi.explain": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "What the same usage would cost on the API, as a multiple of your subscription fee" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同样的用量按 API 计价，相当于订阅费的倍数" } }
+      }
+    },
+    "analytics.roi.unset": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not set" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未设置" } }
+      }
+    },
+    "change.down_a11y": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Down %2$@ %1$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@，下降 %@" } }
+      }
+    },
+    "change.up_a11y": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Up %2$@ %1$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@，上升 %@" } }
+      }
+    },
+    "delta.vs_previous": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs previous period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较上期" } }
+      }
+    },
+    "device.total": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All Time" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "累计" } }
+      }
+    },
+    "empty.range.message": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Try another time range, or wait for your computer to sync new records." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "换一个时间范围，或等待电脑同步新的记录。" } }
+      }
+    },
+    "empty.range.scope": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only showing data for %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前只看 %@ 的数据。" } }
+      }
+    },
+    "empty.range.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No usage in this range" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个范围没有用量" } }
+      }
+    },
+    "filter.button": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Filter" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "筛选" } }
+      }
+    },
+    "filter.clear": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Clear Filter" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "清除筛选" } }
+      }
+    },
+    "filter.clear_a11y": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Filtered by %@. Tap to clear." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在筛选 %@，点按清除" } }
+      }
+    },
+    "metric.requests_count": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ requests" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 次请求" } }
+      }
+    },
+    "models.catalog.custom": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义" } }
+      }
+    },
+    "models.catalog.empty_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Try another search term, or add a custom price." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "换个关键词，或添加自定义单价。" } }
+      }
+    },
+    "models.catalog.price_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Input / Output" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入 / 输出" } }
+      }
+    },
+    "models.cost.by_model": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "By Model" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按模型" } }
+      }
+    },
+    "models.deep_dive": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Compare" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "深入对比" } }
+      }
+    },
+    "models.expand": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show %lld more models" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "展开其余 %lld 个模型" } }
+      }
+    },
+    "models.fastest": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Up to %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最快 %@" } }
+      }
+    },
+    "models.price_basis": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Price basis" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "计价口径" } }
+      }
+    },
+    "models.providers.number": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 家" } }
+      }
+    },
+    "models.ranked_by": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "By %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按%@" } }
+      }
+    },
+    "models.sort.ascending": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Low to High" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从低到高" } }
+      }
+    },
+    "models.sort.button": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sort" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "排序" } }
+      }
+    },
+    "models.sort.descending": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "High to Low" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从高到低" } }
+      }
+    },
+    "models.sort.direction": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Order" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "顺序" } }
+      }
+    },
+    "models.sort.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sort by" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "排序指标" } }
+      }
+    },
+    "models.speed.empty_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No speed data yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有速度数据" } }
+      }
+    },
+    "models.speed.max": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fastest" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最快" } }
+      }
+    },
+    "models.speed.p50": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Median (P50)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "中位数（P50）" } }
+      }
+    },
+    "models.speed.p95": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fast end (P95)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较快时（P95）" } }
+      }
+    },
+    "models.speed.samples": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Samples" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "样本" } }
+      }
+    },
+    "overview.about_cost": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "About %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "约 %@" } }
+      }
+    },
+    "overview.core_error.message": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Data on your computer is not affected. Quit the app completely and open it again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "电脑上的数据不受影响。请完全退出后重新打开 App。" } }
+      }
+    },
+    "overview.devices.waiting_long": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for devices to sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待设备同步" } }
+      }
+    },
+    "overview.distribution": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Breakdown" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量分布" } }
+      }
+    },
+    "overview.empty.message": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On your computer, open Preferences and choose Pair Another Device, then scan the code here." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在电脑端「偏好设置」点「配对其他设备」，再用这台设备扫码。" } }
+      }
+    },
+    "overview.waiting_first": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for the first upload from your computer" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待电脑上传第一批数据" } }
+      }
+    },
+    "overview.waiting_today": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not synced yet today" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今天还没有同步过" } }
+      }
+    },
+    "provision.bearer": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync Token (optional)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Sync Token（可选）" } }
+      }
+    },
+    "provision.passphrase": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Passphrase (optional)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加密口令（可选）" } }
+      }
+    },
+    "quota.estimated": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Estimated" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "估算" } }
+      }
+    },
+    "quotas.empty.message": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quotas appear once your computer syncs. You can also add a plan or API account here." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "电脑同步后会自动显示，也可以在这里添加订阅计划或 API 账户。" } }
+      }
+    },
+    "quotas.empty.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No subscriptions or balances yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有订阅或余额" } }
+      }
+    },
+    "quotas.fee": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly Fee" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月费" } }
+      }
+    },
+    "quotas.local.shared_long": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Same account as %@. The quota is shown under that device's plan." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "与 %@ 使用同一账号，余量显示在那台设备的计划里。" } }
+      }
+    },
+    "quotas.payg.key_rejected_since": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Key expired, balance as of %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥已失效，余额为 %@" } }
+      }
+    },
+    "quotas.payg.refreshing": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Refreshing…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在刷新…" } }
+      }
+    },
+    "quotas.payg.updated": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Updated %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@更新" } }
+      }
+    },
+    "quotas.summary": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld subscriptions · %@ per month" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项订阅 · 每月 %@" } }
+      }
+    },
+    "range.more": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "More" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更多" } }
+      }
+    },
+    "range.scrubber.exact": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pick Dates" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择日期" } }
+      }
+    },
+    "range.scrubber.window": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Selectable period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可选区间" } }
+      }
+    },
+    "settings.background": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Background" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "背景" } }
+      }
+    },
+    "settings.catalogs.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Price and Plan Catalogs" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "单价与订阅目录" } }
+      }
+    },
+    "settings.diag.last_error": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Latest Error" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近的错误" } }
+      }
+    },
+    "settings.diag.never": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Never synced" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从未同步" } }
+      }
+    },
+    "settings.notifications.hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Get a reminder when a quota resets." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅余量重置时提醒你。" } }
+      }
+    },
+    "settings.notifications.next": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next reminder" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下次提醒" } }
+      }
+    },
+    "settings.notifications.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Notifications" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "通知" } }
+      }
+    },
+    "settings.off": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已关闭" } }
+      }
+    },
+    "settings.on": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已开启" } }
+      }
+    },
+    "settings.pair.hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On your computer, open Preferences and choose Pair Another Device, then scan the code here." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在电脑端「偏好设置」点「配对其他设备」，再用这台设备扫码。" } }
+      }
+    },
+    "settings.pair.share_title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pair Another Device" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对另一台设备" } }
+      }
+    },
+    "settings.prefs.rate_section": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Exchange Rate" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "汇率" } }
+      }
+    },
+    "settings.sync.connected": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Connected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已连接" } }
+      }
+    },
+    "settings.sync.not_connected": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not connected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未连接" } }
+      }
+    },
+    "settings.sync.state_live": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cloud Sync Is On" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "云同步正常" } }
+      }
+    },
+    "settings.sync.state_syncing": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Syncing…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在同步…" } }
+      }
+    },
+    "settings.sync.state_unpaired": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No computer connected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有连接电脑" } }
+      }
+    },
+    "settings.sync.summary": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld devices · Synced %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 台设备 · %@同步" } }
+      }
+    },
+    "settings.sync.unpaired_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pair a computer to sync usage automatically" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对电脑后自动同步用量" } }
+      }
+    },
+    "settings.theme_color.custom": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom Color" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义颜色" } }
+      }
+    },
+    "stats.cost_requests": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "About %@ · %@ requests" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "约 %@ · %@ 次请求" } }
+      }
+    },
+    "stats.share": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Share and Export" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分享与导出" } }
+      }
+    },
+    "stats.subtitle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Yearly activity, cost breakdown and daily details" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "年度活跃、费用构成与按日明细" } }
+      }
+    },
+    "stats.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage Stats" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量统计" } }
+      }
+    },
+    "stats.token_types": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Token Types" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token 构成" } }
+      }
+    },
+    "stats.top_model": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Top Model" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主要模型" } }
+      }
+    },
+    "status.as_of": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · Data as of %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ · 数据截至 %@" } }
+      }
+    },
+    "status.error": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync problem" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步异常" } }
+      }
+    },
+    "status.healthy": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · Synced %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ · %@同步" } }
+      }
+    },
+    "status.offline": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "离线" } }
+      }
+    },
+    "status.syncing": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · Syncing…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ · 正在同步…" } }
+      }
+    },
+    "today.speed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Generation Speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成速率" } }
+      }
+    },
+    "today.speed.mean": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Today's average" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日平均" } }
+      }
+    },
+    "today.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Today's Usage and Speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日用量与速率" } }
+      }
+    },
+    "today.usage": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量" } }
+      }
+    },
+    "tokens.cache_read": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cache Read" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存读取" } }
+      }
+    },
+    "tokens.cache_write": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cache Write" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存写入" } }
+      }
+    },
+    "tokens.input": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Input" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入" } }
+      }
+    },
+    "tokens.output": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Output" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输出" } }
+      }
+    },
+    "tokens.reasoning": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reasoning" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "推理" } }
+      }
+    },
+    "trends.by_dimension": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "By %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按%@" } }
+      }
+    },
+    "trends.expand_rest": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show %lld more" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "展开其余 %lld 项" } }
+      }
+    },
+    "trends.focus_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show only this one" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只看这一项" } }
+      }
+    },
+    "trends.hit_range": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Lowest to highest" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "各项最低–最高" } }
+      }
+    },
+    "trends.metric": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Metric" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "指标" } }
+      }
+    },
+    "trends.option.granularity": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Interval" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粒度" } }
+      }
+    },
+    "trends.option.group": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Group by" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分组" } }
+      }
+    },
+    "trends.option.style": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Chart" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "图表" } }
+      }
+    },
+    "trends.options": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Chart options" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "图表选项" } }
+      }
+    },
+    "usage.metric": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Metric" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "指标" } }
+      }
+    },
+    "usage.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Providers and Models" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商与模型" } }
+      }
+    },
+    "quota.resets_relative": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@重置" } }
+      }
+    },
+    "quota.window.hours": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld hours" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 小时" } }
+      }
+    },
+    "quota.window.days": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld days" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 天" } }
       }
     }
   }
