@@ -192,7 +192,7 @@ public struct OverviewView: View {
 
             HairlineDivider()
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
+                columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
                 alignment: .leading,
                 spacing: 16
             ) {
@@ -298,18 +298,6 @@ public struct OverviewView: View {
                 .tracking(VaneTypography.Tracking.kpi)
                 .rollingMetrics(ov?.todayCacheHitRatio)
                 .lineLimit(1)
-            Text(
-                L10n.trFormat(
-                    "overview.cache_saved_sub",
-                    default: "已省 %@",
-                    TokenVaneFormatters.formatCurrency(ov?.todayCacheSavedMicroUsd ?? 0, currency: cur, rateString: rate)
-                )
-            )
-            .font(.caption2)
-            .tracking(VaneTypography.Tracking.compact)
-            .tabularMetrics()
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 

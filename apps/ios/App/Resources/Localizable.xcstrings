@@ -1564,12 +1564,6 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日均 %@" } }
       }
     },
-    "overview.cache_saved_sub": {
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Saved %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已省 %@" } }
-      }
-    },
     "overview.peak_tps_sub": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Peak %@" } },

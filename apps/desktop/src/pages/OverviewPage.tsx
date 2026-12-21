@@ -405,7 +405,6 @@ export function OverviewPage() {
 
   const todayRequests = data?.today_requests ?? data?.total_requests ?? 0;
   const todayCacheRatio = data?.today_cache_hit_ratio ?? data?.cache_hit_ratio ?? 0;
-  const todayCacheSaved = data?.today_cache_saved_micro_usd ?? 0;
   const todayTokensDelta =
     data?.today_tokens_delta_pct !== undefined
       ? data.today_tokens_delta_pct
@@ -466,9 +465,6 @@ export function OverviewPage() {
                     <AnimatedNumber value={todayCacheRatio} formatter={percentFormatter} />
                   )}
                 </strong>
-                <span style={{ color: 'var(--accent-emerald)' }}>
-                  今日节省 {formatCost(todayCacheSaved, currency, usdToCnyRate)}
-                </span>
               </dd>
             </div>
             <div>

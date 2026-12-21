@@ -25,6 +25,7 @@ import { ProvisionProgress } from '../components/ProvisionProgress';
 import {
   FLOATING_MODULES,
   computeFloatingDimensions,
+  loadLastFloatingQuotaSize,
   toggleFloatingModule,
   useFloatingConfig,
   type FloatingModuleId,
@@ -695,7 +696,7 @@ export function PreferencesPage({
       modules: toggleFloatingModule(floatingConfig.modules, id),
     });
     if (!nextCfg.compact) {
-      const dims = computeFloatingDimensions(nextCfg);
+      const dims = computeFloatingDimensions(nextCfg, undefined, loadLastFloatingQuotaSize());
       void ipc.setFloatingWindowCompact(false, dims.width, dims.height);
     }
   };

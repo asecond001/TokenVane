@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -22,10 +22,12 @@ import {
   floatingModuleMeta,
   isModuleEnabled,
   moveFloatingModule,
+  saveLastFloatingQuotaSize,
   toggleFloatingModule,
   useFloatingConfig,
   type FloatingModuleId,
   type FloatingWindowConfig,
+  type QuotaContentSize,
 } from '../lib/floatingConfig';
 import {
   formatPercent,
@@ -50,7 +52,6 @@ function normalizeThemeMode(raw: string | undefined | null): ThemeMode {
 
 /** Today-overview refresh for the heavier modules (pulse / models / cache). */
 const OVERVIEW_REFRESH_MS = 30_000;
-const PANEL_TITLE_HEIGHT = 20;
 
 function todayFilter(tzOffsetMinutes: number): AnalyticsFilter {
   const now = new Date();
@@ -124,8 +125,8 @@ export function FloatingMonitorPage() {
   useEffect(() => {
     if (typeof window === 'undefined' || !onScreen) return;
     const syncSize = () => {
-      const w = rootRef.current?.clientWidth || window.innerWidth || 304;
-      const h = rootRef.current?.clientHeight || window.innerHeight || 248;
+      const w = window.innerWidth || rootRef.current?.offsetWidth || 304;
+      const h = window.innerHeight || rootRef.current?.offsetHeight || 248;
       setViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
     };
     syncSize();
@@ -171,11 +172,45 @@ export function FloatingMonitorPage() {
     refetchInterval: OVERVIEW_REFRESH_MS,
   });
 
+  const currency = prefs?.currency ?? summary?.currency ?? storeCurrency;
+  const rate = prefs?.usd_to_cny_rate ?? summary?.usd_to_cny_rate ?? storeRate;
+  const quotas = useMemo(() => quotaGroups(summary), [summary]);
+  const quotaSignature = useMemo(
+    () => `${viewport.width}|${quotas.map((g) => `${g.key}:${g.windows.length}`).join(',')}`,
+    [viewport.width, quotas]
+  );
+  const [measuredQuota, setMeasuredQuota] = useState<{ key: string; height: number } | null>(null);
+  const handleQuotaNaturalHeight = useCallback(
+    (height: number) => {
+      if (!Number.isFinite(height) || height <= 0) return;
+      setMeasuredQuota((prev) =>
+        prev && prev.key === quotaSignature && Math.abs(prev.height - height) <= 1
+          ? prev
+          : { key: quotaSignature, height }
+      );
+    },
+    [quotaSignature]
+  );
+  const quotaSize: QuotaContentSize = useMemo(
+    () => ({
+      groups: quotas.length,
+      windows: quotas.reduce((total, group) => total + group.windows.length, 0),
+      naturalHeight: measuredQuota?.key === quotaSignature ? measuredQuota.height : undefined,
+    }),
+    [quotas, measuredQuota, quotaSignature]
+  );
+
+  useEffect(() => {
+    if (summary) {
+      saveLastFloatingQuotaSize(quotaSize);
+    }
+  }, [summary, quotaSize]);
+
   const isCompactViewport = floatingConfig.compact || viewport.height <= 68;
 
   const resizeFor = (nextCfg: FloatingWindowConfig) => {
     if (!nextCfg.compact) {
-      const dims = computeFloatingDimensions(nextCfg, viewport.width);
+      const dims = computeFloatingDimensions(nextCfg, viewport.width, quotaSize);
       void ipc.setFloatingWindowCompact(false, dims.width, dims.height);
     }
   };
@@ -218,10 +253,6 @@ export function FloatingMonitorPage() {
       void win.startResizeDragging('SouthEast');
     }
   };
-
-  const currency = prefs?.currency ?? summary?.currency ?? storeCurrency;
-  const rate = prefs?.usd_to_cny_rate ?? summary?.usd_to_cny_rate ?? storeRate;
-  const quotas = useMemo(() => quotaGroups(summary), [summary]);
 
   if (!onScreen) {
     return null;
@@ -320,19 +351,23 @@ export function FloatingMonitorPage() {
     floatingConfig.modules,
     viewport.width,
     viewport.height,
-    { groups: quotas.length, windows: quotas.reduce((total, group) => total + group.windows.length, 0) }
+    quotaSize
   );
-  const hasQuotaRow = panelRows.some((row) => row.panels.includes('quotas'));
   const isNarrow = viewport.width < 255;
   const isShort = viewport.height < 185;
-  const heroFont = viewport.width >= 470 && viewport.height >= 300 ? 'text-[26px]' : isNarrow || isShort ? 'text-[17px]' : 'text-[20px]';
+  const heroFont =
+    viewport.width >= 470 && viewport.height >= 300
+      ? 'text-[24px] leading-[28px]'
+      : isNarrow || isShort
+        ? 'text-[17px] leading-[21px]'
+        : 'text-[20px] leading-[24px]';
 
   const renderStat = (id: FloatingModuleId): ReactNode => {
     switch (id) {
       case 'tokens':
         return (
           <StatCell key={id} label="今日 Token">
-            <div className={`${heroFont} font-semibold tracking-tight tabular-nums truncate`}>
+            <div className={`${heroFont} font-semibold tracking-tight tabular-nums whitespace-nowrap truncate`}>
               <TodayTokens value={summary?.today_tokens} />
             </div>
           </StatCell>
@@ -340,9 +375,9 @@ export function FloatingMonitorPage() {
       case 'cost':
         return (
           <StatCell key={id} label="今日等效">
-            <span className="text-[15px] font-semibold tabular-nums">
+            <div className="text-[15px] leading-[22px] font-semibold tabular-nums whitespace-nowrap truncate">
               <TodayCost value={summary?.today_cost_micro_usd} currency={currency} rate={rate} />
-            </span>
+            </div>
           </StatCell>
         );
       case 'speed':
@@ -357,11 +392,11 @@ export function FloatingMonitorPage() {
           >
             {(breakdown) => (
               <div className="min-w-0">
-                <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                <div className="text-[10.5px] leading-[15px] truncate" style={{ color: 'var(--text-muted)' }}>
                   {breakdown.isMultiModel ? `实时生成速率 (${breakdown.items.length} 模型均值)` : '实时生成速率'}
                 </div>
                 <div
-                  className="text-[15px] font-semibold"
+                  className="text-[15px] leading-[22px] font-semibold whitespace-nowrap truncate"
                   style={{ color: breakdown.primaryTps !== null ? 'var(--accent-sky)' : 'var(--text-muted)' }}
                 >
                   {breakdown.primaryTps !== null ? formatTps(breakdown.primaryTps) : '空闲'}
@@ -373,19 +408,22 @@ export function FloatingMonitorPage() {
       case 'requests':
         return (
           <StatCell key={id} label="今日请求">
-            <span className="text-[15px] font-semibold tabular-nums">
+            <div className="text-[15px] leading-[22px] font-semibold tabular-nums whitespace-nowrap truncate">
               <TodayRequests value={summary?.today_requests} />
-            </span>
+            </div>
           </StatCell>
         );
       case 'cache':
         return (
           <StatCell key={id} label="缓存命中">
-            <span className="text-[15px] font-semibold tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+            <div
+              className="text-[15px] leading-[22px] font-semibold tabular-nums whitespace-nowrap truncate"
+              style={{ color: 'var(--accent-emerald)' }}
+            >
               {overview?.today_cache_hit_ratio !== undefined
                 ? formatPercent(overview.today_cache_hit_ratio, true)
                 : '—'}
-            </span>
+            </div>
           </StatCell>
         );
       default:
@@ -406,13 +444,15 @@ export function FloatingMonitorPage() {
                   key={`${sess.provider_id}-${sess.session_key}`}
                   type="button"
                   onClick={() => void ipc.openMainWorkspace('overview', sess.provider_id)}
-                  className="row-interactive w-full text-left px-1 py-0.5 rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+                  className="row-interactive w-full text-left px-1 py-0.5 rounded-lg flex items-center justify-between gap-2 cursor-pointer shrink-0"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11px] font-medium truncate" title={formatSessionDisplayName(sess)}>{formatSessionDisplayName(sess)}</div>
+                    <div className="text-[11px] leading-[15px] font-medium truncate" title={formatSessionDisplayName(sess)}>
+                      {formatSessionDisplayName(sess)}
+                    </div>
                     {!isShort && (
                       <div
-                        className="text-[10px] truncate"
+                        className="text-[10px] leading-[14px] truncate"
                         style={{ color: 'var(--text-muted)' }}
                         title={`${providerDisplayName(sess.provider_id)} · ${sess.model_id}`}
                       >
@@ -420,7 +460,7 @@ export function FloatingMonitorPage() {
                       </div>
                     )}
                   </div>
-                  <span className="text-[10.5px] tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="text-[10.5px] leading-[15px] tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
                     {formatTokens(sess.total_tokens)}
                   </span>
                 </button>
@@ -443,6 +483,7 @@ export function FloatingMonitorPage() {
               emptyText={summary ? '等待官方配额同步' : isError ? '摘要加载失败' : '正在加载配额…'}
               floating
               width={viewport.width}
+              onNaturalHeightChange={handleQuotaNaturalHeight}
             />
           </div>
         );
@@ -452,12 +493,14 @@ export function FloatingMonitorPage() {
           (p) => p.input_tokens + p.output_tokens + p.cache_read_tokens + p.cache_write_tokens + p.reasoning_tokens
         );
         const max = Math.max(1, ...values);
-        const barHeight = Math.max(18, Math.min(120, height - PANEL_TITLE_HEIGHT - 16));
         const nowHour = new Date().getHours();
         return (
           <Panel key={id} title="今日脉搏">
             {values.some((v) => v > 0) ? (
-              <div data-testid="floating-pulse" className="flex items-end gap-[2px]" style={{ height: barHeight }}>
+              <div
+                data-testid="floating-pulse"
+                className="flex-1 min-h-[18px] max-h-[120px] flex items-end gap-[2px]"
+              >
                 {values.map((v, idx) => {
                   const hour = new Date(points[idx].bucket_start_ms).getHours();
                   return (
@@ -654,21 +697,29 @@ export function FloatingMonitorPage() {
               {statIds.map(renderStat)}
             </div>
           )}
-          {panelRows.map(({ panels, height }) => (
-            <div
-              key={panels[0]}
-              data-testid="floating-panels"
-              className="grid gap-x-3 min-h-0"
-              style={{
-                // Quotas take any space the estimated heights leave over.
-                flex: `${!hasQuotaRow || panels.includes('quotas') ? 1 : 0} 1 ${height}px`,
-                gridTemplateColumns: `repeat(${panels.length}, minmax(0, 1fr))`,
-                gridTemplateRows: 'minmax(0, 1fr)',
-              }}
-            >
-              {panels.map((id) => renderPanel(id, height))}
-            </div>
-          ))}
+          {panelRows.map(({ panels, height }) => {
+            const isQuotaRow = panels.includes('quotas');
+            const onlyQuotas = isQuotaRow && panelRows.length === 1;
+            const flexValue = onlyQuotas
+              ? '1 1 0px'
+              : isQuotaRow
+                ? `0 1 ${Math.ceil(height)}px`
+                : `${Math.max(1, Math.round(height))} 1 0px`;
+            return (
+              <div
+                key={panels[0]}
+                data-testid="floating-panels"
+                className="grid gap-x-3 min-h-0"
+                style={{
+                  flex: flexValue,
+                  gridTemplateColumns: `repeat(${panels.length}, minmax(0, 1fr))`,
+                  gridTemplateRows: 'minmax(0, 1fr)',
+                }}
+              >
+                {panels.map((id) => renderPanel(id, height))}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -721,7 +772,7 @@ function IconButton({
 function StatCell({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
-      <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+      <div className="text-[10.5px] leading-[15px] truncate" style={{ color: 'var(--text-muted)' }}>
         {label}
       </div>
       {children}
@@ -732,10 +783,13 @@ function StatCell({ label, children }: { label: string; children: ReactNode }) {
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section
-      className="min-h-0 overflow-hidden pt-1.5 pb-1 space-y-1"
+      className="flex flex-col min-h-0 overflow-hidden pt-1.5 pb-1 gap-1"
       style={{ borderTop: '1px solid var(--border-hairline)' }}
     >
-      <div className="text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+      <div
+        className="text-[10px] leading-[14px] font-medium uppercase tracking-wider shrink-0"
+        style={{ color: 'var(--text-muted)' }}
+      >
         {title}
       </div>
       {children}
@@ -765,8 +819,8 @@ function ShareRow({
   mono?: boolean;
 }) {
   return (
-    <div className="space-y-0.5">
-      <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
+    <div className="space-y-0.5 shrink-0">
+      <div className="flex items-center justify-between gap-2 text-[10.5px] leading-[15px] tabular-nums">
         <span
           className={`truncate ${mono ? 'font-mono' : ''}`}
           style={{ color: 'var(--text-secondary)' }}

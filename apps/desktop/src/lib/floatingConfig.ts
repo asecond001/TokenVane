@@ -51,6 +51,7 @@ export interface FloatingWindowConfig {
 }
 
 const STORAGE_KEY = 'tokenvane.floating_config.v1';
+const QUOTA_SIZE_STORAGE_KEY = 'tokenvane.floating_quota_size.v1';
 const CUSTOM_EVENT_NAME = 'tokenvane:floating-config-changed';
 
 export const DEFAULT_FLOATING_MODULES: ReadonlyArray<FloatingModuleId> = [
@@ -218,24 +219,26 @@ export function floatingStatsPerRow(width: number, statCount: number): number {
 export const FLOATING_LAYOUT = {
   /** Header bar incl. bottom padding + hairline. */
   header: 28,
-  /** Vertical root padding (top + bottom) for regular / tight windows. */
-  padding: 24,
-  paddingTight: 20,
+  /** Vertical root padding + 2px outer border for regular / tight windows. */
+  padding: 26,
+  paddingTight: 22,
   /** Stat strip vertical padding, added once when any stat row shows. */
   statStripPadding: 12,
-  statRow: 52,
-  /** Panel chrome: top/bottom padding + title + spacing. */
+  /** Stat row height (label + value + inter-row gap). */
+  statRow: 44,
+  /** Panel chrome: top/bottom padding + border + title + gap. */
   panelChrome: 30,
-  listRow: 26,
-  /** A session takes two lines. */
-  sessionRow: 34,
-  /** Quota title row, provider header and window row. */
+  /** Share/list row height incl. gap. */
+  listRow: 25,
+  /** A session takes two lines incl. padding + gap. */
+  sessionRow: 37,
+  /** Minimum height before active sessions appear below a full quota list. */
+  sessionMinAfterQuotas: 96,
+  /** Quota title row (incl. border + top padding), provider header and window row. */
   quotaChrome: 26,
-  quotaGroup: 23,
-  quotaWindow: 19,
-  /** Room for a provider with two windows; the list scrolls beyond that. */
-  quotaRoom: 87,
-  /** A short window still shows one quota. */
+  quotaGroup: 24,
+  quotaWindow: 20,
+  /** A short window still shows one quota (or the empty-quota hint). */
   quotaMin: 56,
 } as const;
 
@@ -278,21 +281,82 @@ function panelRows(panelIds: ReadonlyArray<FloatingModuleId>, columns: number): 
   return rows;
 }
 
-function minRowHeight(row: ReadonlyArray<FloatingModuleId>): number {
+function minRowHeight(row: ReadonlyArray<FloatingModuleId>, hasQuotas: boolean): number {
   const L = FLOATING_LAYOUT;
-  return L.panelChrome + (row.includes('sessions') ? L.sessionRow : L.listRow);
+  if (row.includes('sessions')) {
+    return hasQuotas ? L.sessionMinAfterQuotas : L.panelChrome + L.sessionRow;
+  }
+  return L.panelChrome + L.listRow;
 }
 
 /** What the quota list wants to show without scrolling. */
 export interface QuotaContentSize {
   groups: number;
   windows: number;
+  /** Measured intrinsic height of the rendered quota panel in CSS pixels, when known. */
+  naturalHeight?: number;
+}
+
+/** Persists the floating monitor's latest quota size so Preferences can size toggles accurately. */
+export function saveLastFloatingQuotaSize(quota: QuotaContentSize): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(QUOTA_SIZE_STORAGE_KEY, JSON.stringify(quota));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+export function loadLastFloatingQuotaSize(): QuotaContentSize | undefined {
+  if (typeof window === 'undefined' || !window.localStorage) return undefined;
+  try {
+    const raw = window.localStorage.getItem(QUOTA_SIZE_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<QuotaContentSize>;
+    if (
+      typeof parsed.groups === 'number' &&
+      Number.isFinite(parsed.groups) &&
+      typeof parsed.windows === 'number' &&
+      Number.isFinite(parsed.windows)
+    ) {
+      const naturalHeight =
+        typeof parsed.naturalHeight === 'number' &&
+        Number.isFinite(parsed.naturalHeight) &&
+        parsed.naturalHeight > 0
+          ? parsed.naturalHeight
+          : undefined;
+      return { groups: parsed.groups, windows: parsed.windows, naturalHeight };
+    }
+  } catch {
+    // Ignore malformed storage entries
+  }
+  return undefined;
+}
+
+/** Vertical room needed to display every current quota row without scrolling. */
+export function quotaNaturalHeight(quota: QuotaContentSize = { groups: 0, windows: 0 }): number {
+  const L = FLOATING_LAYOUT;
+  if (
+    typeof quota.naturalHeight === 'number' &&
+    Number.isFinite(quota.naturalHeight) &&
+    quota.naturalHeight > 0
+  ) {
+    return Math.max(L.quotaMin, Math.ceil(quota.naturalHeight));
+  }
+  if (quota.groups <= 0 && quota.windows <= 0) {
+    return L.quotaMin;
+  }
+  return Math.max(
+    L.quotaMin,
+    L.quotaChrome + quota.groups * L.quotaGroup + quota.windows * L.quotaWindow
+  );
 }
 
 /**
- * Decides which modules fit the current window size. Quotas get their room first, then the other
- * modules in the user's order; those that no longer fit are dropped from the end, so a small window
- * shows fewer modules at full legibility instead of squashing all of them into unreadable slivers.
+ * Decides which modules fit the current window size. Quotas get all the room they need to display
+ * completely before additional stat rows or other panels are admitted, so a medium window never
+ * clips the quota list just to squeeze active sessions below it; modules that do not fit are
+ * dropped from the end instead of being squashed into unreadable slivers.
  */
 export function computeFloatingLayout(
   modules: ReadonlyArray<FloatingModuleId>,
@@ -304,32 +368,38 @@ export function computeFloatingLayout(
   const statIds = modules.filter((id) => floatingModuleMeta(id).kind === 'stat');
   const panelIds = modules.filter((id) => floatingModuleMeta(id).kind === 'panel');
   const tight = width < 255 || height < 185;
-  const available = height - L.header - (tight ? L.paddingTight : L.padding);
-  const quotaReserve = panelIds.includes('quotas') ? L.quotaRoom : 0;
+  const available = Math.max(0, height - L.header - (tight ? L.paddingTight : L.padding));
+  const hasQuotas = panelIds.includes('quotas');
+  const quotaTarget = hasQuotas ? quotaNaturalHeight(quota) : 0;
 
   const statsPerRow = floatingStatsPerRow(width, statIds.length);
-  const statRowsNeeded = Math.ceil(statIds.length / statsPerRow);
-  // The first stat row always shows (it is the point of the window); more rows only when they fit
-  // next to the quotas.
-  const statRowsFit = Math.min(
-    statRowsNeeded,
-    Math.max(1, Math.floor((available - quotaReserve - L.statStripPadding) / L.statRow))
-  );
+  const statRowsNeeded = statIds.length > 0 ? Math.ceil(statIds.length / statsPerRow) : 0;
+  // The first stat row always shows (it is the point of the window); further stat rows appear only
+  // once they fit alongside the full quota list.
+  const statRowsFit =
+    statRowsNeeded === 0
+      ? 0
+      : Math.min(
+          statRowsNeeded,
+          Math.max(1, Math.floor((available - quotaTarget - L.statStripPadding) / L.statRow))
+        );
   const stats = statIds.slice(0, statRowsFit * statsPerRow);
   const statsHeight = statRowsFit > 0 ? L.statStripPadding + statRowsFit * L.statRow : 0;
 
   let spare = Math.max(0, available - statsHeight);
   const candidates = panelRows(panelIds, floatingPanelColumns(width));
-  const quotaHeight = spare >= L.quotaMin ? Math.min(quotaReserve, spare) : 0;
+  // Reserve full natural height for quotas first; if quotas are enabled and cannot fit in full
+  // (including when spare < quotaMin), do not admit any secondary panels until the window grows.
+  const quotaHeight = hasQuotas && spare >= L.quotaMin ? Math.min(quotaTarget, spare) : 0;
   spare -= quotaHeight;
-  let full = false;
+  let full = hasQuotas && quotaHeight < quotaTarget;
   const rows: FloatingPanelRow[] = [];
   for (const panels of candidates) {
     if (panels.includes('quotas')) {
       if (quotaHeight > 0) rows.push({ panels, height: quotaHeight });
       continue;
     }
-    const rowHeight = minRowHeight(panels);
+    const rowHeight = minRowHeight(panels, hasQuotas);
     if (!full && spare >= rowHeight) {
       rows.push({ panels, height: rowHeight });
       spare -= rowHeight;
@@ -338,24 +408,24 @@ export function computeFloatingLayout(
     }
   }
 
-  // Quotas grow until everything is visible, the other rows share what is left.
+  // If only quotas are shown, give them the full panel area; otherwise quotas already have their
+  // complete natural height and the other rows share the remaining vertical space.
   const quotaRow = rows.find((row) => row.panels.includes('quotas'));
   const others = rows.filter((row) => row !== quotaRow);
-  if (quotaRow) {
-    const natural = L.quotaChrome + quota.groups * L.quotaGroup + quota.windows * L.quotaWindow;
-    const extra =
-      others.length === 0 ? spare : Math.min(spare, Math.max(0, natural - quotaRow.height));
-    quotaRow.height += extra;
-    spare -= extra;
+  if (quotaRow && others.length === 0) {
+    quotaRow.height += spare;
+    spare = 0;
+  } else if (others.length > 0) {
+    for (const row of others) row.height += spare / others.length;
   }
-  for (const row of others) row.height += spare / others.length;
 
   return { statsPerRow, stats, rows, tight };
 }
 
 export function computeFloatingDimensions(
   cfg: FloatingWindowConfig,
-  currentWidth = 304
+  currentWidth = 304,
+  quota?: QuotaContentSize
 ): {
   width: number;
   height: number;
@@ -371,8 +441,10 @@ export function computeFloatingDimensions(
   if (stats > 0) {
     height += L.statStripPadding + Math.ceil(stats / floatingStatsPerRow(width, stats)) * L.statRow;
   }
+  const hasQuotas = panels.includes('quotas');
+  const quotaSize = quota ? Math.max(120, quotaNaturalHeight(quota)) : 150;
   for (const row of panelRows(panels, floatingPanelColumns(width))) {
-    height += row.includes('quotas') ? 150 : 92;
+    height += row.includes('quotas') ? quotaSize : Math.max(92, minRowHeight(row, hasQuotas));
   }
   return { width, height: Math.min(900, Math.max(96, height)) };
 }

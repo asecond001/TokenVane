@@ -85,6 +85,8 @@ describe('Workspace store & UI shell navigation', () => {
     expect(titleIcon?.getAttribute('src')).toBeTruthy();
     // Tokens are the headline; the cost is one of the supporting figures.
     expect((await screen.findByText(/今日 API 等效费用/)).closest('.hero-facts')).not.toBeNull();
+    expect(screen.getByText('今日缓存命中率')).toBeInTheDocument();
+    expect(screen.queryByText(/今日节省/)).not.toBeInTheDocument();
     expect(screen.getByText('今日 Token 消耗').nextElementSibling).toHaveClass('hero-value');
     expect(screen.getByText('今日 24h 分时活跃度')).toBeInTheDocument();
 

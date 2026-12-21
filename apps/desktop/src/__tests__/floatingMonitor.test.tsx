@@ -425,8 +425,9 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
 
     beforeEach(() => {
       window.localStorage.removeItem('tokenvane.floating_config.v1');
+      window.localStorage.removeItem('tokenvane.floating_quota_size.v1');
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 412 });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 294 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 344 });
       vi.spyOn(ipc, 'getPreferences').mockResolvedValue(makePreferences());
       vi.spyOn(ipc, 'getOverview').mockResolvedValue(makeOverviewReport());
     });
@@ -440,6 +441,31 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
       expect(within(quotas).getByText('订阅配额')).toBeInTheDocument();
       expect(within(quotas).getByText('已重置')).toBeInTheDocument();
       expect(within(sessions).getByText('活跃会话')).toBeInTheDocument();
+    });
+
+    it('keeps active sessions hidden at screenshot size (306x426) until enlarged further', async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 306 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 426 });
+      vi.spyOn(ipc, 'getTraySummary').mockResolvedValue(
+        summary({
+          unbound_quota_windows: {
+            antigravity: [quotaWindow('7d', 'Claude/GPT · 7d', 100, now + 86_400_000)],
+            claude_code: [
+              quotaWindow('5h', '5h 限额', 32, now + 3_600_000),
+              quotaWindow('7d', '7d 周限额', 84, now + 7_200_000),
+            ],
+            codex: [
+              quotaWindow('5h', '5h 滚动窗口', 100, now + 3_600_000),
+              quotaWindow('7d', '7d 周限额', 62, now + 86_400_000),
+            ],
+          },
+        })
+      );
+      renderWithQuery(<FloatingMonitorPage />);
+
+      expect(await screen.findAllByRole('meter')).toHaveLength(5);
+      expect(screen.getAllByTestId('floating-panels')).toHaveLength(1);
+      expect(screen.queryByText('活跃会话')).not.toBeInTheDocument();
     });
 
     it('updates today without showing by how much it grew', async () => {
