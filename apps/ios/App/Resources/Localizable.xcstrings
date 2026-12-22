@@ -1370,6 +1370,48 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "速率 %@" } }
       }
     },
+    "live.today_all": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All tools today %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今日合计 %@" } }
+      }
+    },
+    "live.left_of": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "left · %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 · %@" } }
+      }
+    },
+    "live.time": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Time" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "时间" } }
+      }
+    },
+    "live.window.quota": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "额度" } }
+      }
+    },
+    "live.window.daily": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日" } }
+      }
+    },
+    "live.window.weekly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每周" } }
+      }
+    },
+    "live.window.monthly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每月" } }
+      }
+    },
     "live.reset_label": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Resets" } },

@@ -10,6 +10,20 @@ public struct CodingSessionAttributes: ActivityAttributes, Sendable {
         public var todayCostFormatted: String
         public var latestTps: Double?
         public var updatedAtEpochSeconds: TimeInterval
+        /// The plan's other windows. Missing in activities started by a version that followed only one.
+        public var companions: [CompanionWindow]?
+
+        public struct CompanionWindow: Codable, Hashable, Sendable {
+            public var windowId: String
+            public var usedPercent: Double
+            public var resetsAtEpochSeconds: TimeInterval?
+
+            public init(windowId: String, usedPercent: Double, resetsAtEpochSeconds: TimeInterval?) {
+                self.windowId = windowId
+                self.usedPercent = usedPercent
+                self.resetsAtEpochSeconds = resetsAtEpochSeconds
+            }
+        }
 
         public var resetsAtDate: Date? {
             guard let resetsAtEpochSeconds else { return nil }
@@ -28,7 +42,8 @@ public struct CodingSessionAttributes: ActivityAttributes, Sendable {
             todayTokens: Int64?,
             todayCostFormatted: String,
             latestTps: Double?,
-            updatedAtEpochSeconds: TimeInterval
+            updatedAtEpochSeconds: TimeInterval,
+            companions: [CompanionWindow]? = nil
         ) {
             self.usedPercent = usedPercent
             self.resetsAtEpochSeconds = resetsAtEpochSeconds
@@ -36,6 +51,7 @@ public struct CodingSessionAttributes: ActivityAttributes, Sendable {
             self.todayCostFormatted = todayCostFormatted
             self.latestTps = latestTps
             self.updatedAtEpochSeconds = updatedAtEpochSeconds
+            self.companions = companions
         }
     }
 

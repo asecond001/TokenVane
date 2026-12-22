@@ -47,10 +47,41 @@ public final class LiveActivityManager {
         return resetDate > now ? resetDate : now.addingTimeInterval(60)
     }
 
+    /// The other windows of the plan `row` belongs to. Merged rows of one account can go by different devices.
+    static func companions(
+        of row: RemoteSubscriptionSnapshotDTO,
+        in rows: [RemoteSubscriptionSnapshotDTO]
+    ) -> [CodingSessionAttributes.ContentState.CompanionWindow] {
+        func plans(_ item: RemoteSubscriptionSnapshotDTO) -> Set<String> {
+            Set((item.memberIds + [item.id]).map { id in
+                id.hasSuffix("::\(item.windowId)") ? String(id.dropLast(item.windowId.count + 2)) : id
+            })
+        }
+        let own = plans(row)
+        var seen: Set<String> = [row.windowId]
+        return rows.filter { other in
+            guard other.providerId == row.providerId, !own.isDisjoint(with: plans(other)) else { return false }
+            if let key = row.accountKey, let otherKey = other.accountKey, key != otherKey { return false }
+            return seen.insert(other.windowId).inserted
+        }
+        .prefix(maxCompanions)
+        .map { other in
+            .init(
+                windowId: other.windowId,
+                usedPercent: other.usedPercent,
+                resetsAtEpochSeconds: other.resetsAtMs.flatMap { $0 > 0 ? TimeInterval($0) / 1000.0 : nil }
+            )
+        }
+    }
+
+    /// The island shows three at most, and an activity's state is limited to 4 KB.
+    private static let maxCompanions = 6
+
     /// Without a snapshot the quota still updates; today's usage keeps what was shown earlier the same day, or is
     /// left blank. It never becomes a zero.
     static func makeState(
         for row: RemoteSubscriptionSnapshotDTO,
+        among rows: [RemoteSubscriptionSnapshotDTO] = [],
         snapshot: WidgetDashboardSnapshot?,
         previous: CodingSessionAttributes.ContentState?,
         now: Date,
@@ -76,7 +107,8 @@ public final class LiveActivityManager {
             todayTokens: today?.todayTokens ?? earlierToday?.todayTokens,
             todayCostFormatted: cost ?? earlierToday?.todayCostFormatted ?? "—",
             latestTps: today?.latestOutputTps,
-            updatedAtEpochSeconds: now.timeIntervalSince1970
+            updatedAtEpochSeconds: now.timeIntervalSince1970,
+            companions: companions(of: row, in: rows)
         )
     }
 
@@ -116,7 +148,7 @@ public final class LiveActivityManager {
             row(followedBy: $0, in: rows)?.id == subscription.id
         }) else { return true }
         let now = Date()
-        let state = Self.makeState(for: subscription, snapshot: today, previous: nil, now: now)
+        let state = Self.makeState(for: subscription, among: rows, snapshot: today, previous: nil, now: now)
         let staleDate = Self.computeStaleDate(resetsAtMs: subscription.resetsAtMs, now: now)
         let content = ActivityContent(state: state, staleDate: staleDate)
         let activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
@@ -134,7 +166,9 @@ public final class LiveActivityManager {
             guard let match = row(followedBy: activity, in: subscriptions) else { continue }
             lineages[activity.id] = QuotaLineage(match)
             let now = Date()
-            let updatedState = Self.makeState(for: match, snapshot: snapshot, previous: activity.content.state, now: now)
+            let updatedState = Self.makeState(
+                for: match, among: subscriptions, snapshot: snapshot, previous: activity.content.state, now: now
+            )
             let staleDate = Self.computeStaleDate(resetsAtMs: match.resetsAtMs, now: now)
             let content = ActivityContent(state: updatedState, staleDate: staleDate)
             await activity.update(content)
