@@ -507,9 +507,10 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 /// Canonical, provider-scoped model identifier used for storage and aggregation.
 ///
 /// Host tools report the same model in several spellings: Antigravity IDE, Lody, and T3 Code log
-/// UI display names (`Gemini 4 Neon (XHigh)`), thinking-effort slugs (`gemini-4-neon-xhigh`),
-/// internal routing/worker slots (`gemini-4-hydrogen-tiered-high`, `gemini-flash-worker-agy`),
-/// and Orchestrator wrappers (`Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`);
+/// UI display names (`Gemini 4 Neon (XHigh)`, `Gemini Neon (High)`), thinking-effort slugs
+/// (`gemini-4-neon-xhigh`, `gemini-neon-high`), internal routing/worker slots
+/// (`gemini-4-hydrogen-tiered-high`, `gemini-flash-worker-agy`), and Orchestrator wrappers
+/// (`Orchestrator (Neon)` / `gemini-pro-orchestrator-neon`);
 /// Kimi Code prefixes a namespace (`kimi-code/k3.1-pro`) in some records only.
 /// Folding them into their underlying model slug keeps per-model statistics and pricing consistent.
 ///
@@ -524,7 +525,8 @@ pub const MAX_VALID_OUTPUT_TPS: f64 = 450.0;
 ///      `-minimal`) while preserving bare prefixes (`gemini-high`, etc.) and distinct model tiers
 ///      (`-max`, `-highspeed`, `-lite`, `-mini`, `-pro`, `-flash`, `-thinking`, `-permissive`).
 ///    - For `gemini-*`, strip internal `-tiered` and `-agy` routing/worker suffixes.
-///    - Fold `gemini-flash-worker` into `gemini-4-hydrogen` and Gemini 4 Orchestrator slots
+///    - Fold versionless Gemini 4 codename stems (`gemini-{neon,carbon,argon,hydrogen}`),
+///      `gemini-flash-worker` (`-> gemini-4-hydrogen`), and Gemini 4 Orchestrator slots
 ///      (`orchestrator-{carbon,neon,argon,hydrogen}` / `gemini-{pro-,}orchestrator*`) into their
 ///      underlying `gemini-4-*` model, while normalizing unknown `gemini-{pro-,}orchestrator-<rest>`
 ///      to `orchestrator-<rest>`.
@@ -631,19 +633,23 @@ fn canonicalize_antigravity_family_slug(slug: &str, was_display_name: bool) -> S
 
 fn map_antigravity_worker_or_orchestrator(lower: &str) -> Option<String> {
     match lower {
-        "gemini-flash-worker"
+        "gemini-hydrogen"
+        | "gemini-flash-worker"
         | "gemini-pro-orchestrator-hydrogen"
         | "gemini-orchestrator-hydrogen"
         | "orchestrator-hydrogen" => Some("gemini-4-hydrogen".to_string()),
-        "gemini-pro-orchestrator"
+        "gemini-carbon"
+        | "gemini-pro-orchestrator"
         | "gemini-orchestrator"
         | "gemini-pro-orchestrator-carbon"
         | "gemini-orchestrator-carbon"
         | "orchestrator-carbon" => Some("gemini-4-carbon".to_string()),
-        "gemini-pro-orchestrator-neon"
+        "gemini-neon"
+        | "gemini-pro-orchestrator-neon"
         | "gemini-orchestrator-neon"
         | "orchestrator-neon" => Some("gemini-4-neon".to_string()),
-        "gemini-pro-orchestrator-argon"
+        "gemini-argon"
+        | "gemini-pro-orchestrator-argon"
         | "gemini-orchestrator-argon"
         | "orchestrator-argon" => Some("gemini-4-argon".to_string()),
         _ => {
@@ -1215,6 +1221,26 @@ mod domain_tps_and_title_tests {
             ("Gemini 4 Carbon (Medium)", "gemini-4-carbon"),
             ("gemini-4-carbon-high", "gemini-4-carbon"),
             ("gemini-4-argon-medium", "gemini-4-argon"),
+            // Versionless Gemini 4 codenames (new Antigravity UI display names & slugs) fold into gemini-4-*
+            ("Gemini Neon (High)", "gemini-4-neon"),
+            ("Gemini Neon (XHigh)", "gemini-4-neon"),
+            ("Gemini Neon", "gemini-4-neon"),
+            ("gemini-neon", "gemini-4-neon"),
+            ("gemini-neon-high", "gemini-4-neon"),
+            ("gemini-neon-xhigh", "gemini-4-neon"),
+            ("Gemini Carbon (High)", "gemini-4-carbon"),
+            ("gemini-carbon", "gemini-4-carbon"),
+            ("gemini-carbon-medium", "gemini-4-carbon"),
+            ("Gemini Hydrogen (High)", "gemini-4-hydrogen"),
+            ("Gemini Hydrogen (Tiered High)", "gemini-4-hydrogen"),
+            ("gemini-hydrogen", "gemini-4-hydrogen"),
+            ("gemini-hydrogen-tiered-high", "gemini-4-hydrogen"),
+            ("Gemini Argon (High)", "gemini-4-argon"),
+            ("gemini-argon", "gemini-4-argon"),
+            // Distinct codenames without a Gemini 4 counterpart remain intact
+            ("Gemini Helium (High)", "gemini-helium"),
+            ("gemini-helium-high", "gemini-helium"),
+            ("gemini-helium", "gemini-helium"),
             // Orchestrator & worker slots fold into their underlying Gemini 4 models
             ("Orchestrator (Neon)", "gemini-4-neon"),
             ("orchestrator-neon", "gemini-4-neon"),

@@ -3697,3 +3697,219 @@ fn remote_sync_trusts_sender_changed_at_is_idempotent_on_replay_and_resets_on_ac
     let grad_env = local.build_sync_envelope_v1(0, t0 + 65_000).expect("grad env");
     assert_eq!(grad_env.subscription_snapshots[0].changed_at_ms, Some(t0 + 60_000));
 }
+
+#[test]
+fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local_and_remote_tables() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v24_to_v25.sqlite");
+    let ts = 1_797_854_450_000i64;
+    let bucket = ts.div_euclid(HOUR_MS) * HOUR_MS;
+    let newer_bucket = bucket + HOUR_MS;
+    let day_bucket = bucket.div_euclid(DAY_MS) * DAY_MS;
+
+    {
+        let storage = Storage::open_file(&db_path).expect("seed base db");
+        storage
+            .with_conn(|conn| {
+                let local: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+
+                // Simulate synced DB so full_rollup_push_state will be queued on local rebuild.
+                conn.execute(
+                    "UPDATE sync_state SET last_push_watermark_ms = ?1, full_rollup_push_state = 0 WHERE id = 1",
+                    params![ts - 10_000],
+                )?;
+
+                // Local events: pre-v25 versionless codenames (priced at _default_antigravity $1.25/$10/$0.125)
+                // alongside canonical gemini-4-neon and distinct gemini-helium.
+                for (id, model, old_cost) in [
+                    ("ev-neon-vless", "gemini-neon", 2_250_000i64),
+                    ("ev-neon-v4", "gemini-4-neon", 4_500_000i64),
+                    ("ev-carbon-vless", "gemini-carbon", 2_250_000i64),
+                    ("ev-hyd-vless", "gemini-hydrogen", 2_250_000i64),
+                    ("ev-helium", "gemini-helium", 2_250_000i64),
+                ] {
+                    conn.execute(
+                        r#"
+                        INSERT INTO usage_events (
+                            event_id, device_id, provider_id, session_id, project_label, model_id,
+                            timestamp_ms, input_tokens, output_tokens, cache_read_tokens,
+                            cache_write_tokens, reasoning_tokens, observable_only,
+                            duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd
+                        ) VALUES (?1, ?2, 'antigravity', 's1', 'p', ?3, ?4, 1000000, 100000, 0, 0, 0, 0, 1000, NULL, NULL, ?5, 0)
+                        "#,
+                        params![id, local, model, ts, old_cost],
+                    )?;
+                }
+
+                // Remote peer ('Columbula') with colliding `gemini-neon` (fallback-priced at $0.19)
+                // and `gemini-4-neon` rows in hourly/daily rollups + `remote_activity`.
+                conn.execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-columbula', 'Columbula', 'remote', 0)",
+                    [],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_hourly_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('remote-columbula', 'antigravity', 'gemini-neon', ?1, 2, 0, 37447, 8725, 445612, 0, 0, 189760, 501314, 0, 0, 0.0, 0.0, ?2)
+                    "#,
+                    params![bucket, bucket + 3_394_295],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_hourly_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('remote-columbula', 'antigravity', 'gemini-4-neon', ?1, 10, 0, 100000, 10000, 200000, 0, 0, 480000, 570000, 5000, 10, 800.0, 120.0, ?2)
+                    "#,
+                    params![bucket, bucket + 3_200_000],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_daily_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('remote-columbula', 'antigravity', 'gemini-neon', ?1, 2, 0, 37447, 8725, 445612, 0, 0, 189760, 501314, 0, 0, 0.0, 0.0, ?2)
+                    "#,
+                    params![day_bucket, bucket + 3_394_295],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_daily_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('remote-columbula', 'antigravity', 'gemini-4-neon', ?1, 10, 0, 100000, 10000, 200000, 0, 0, 480000, 570000, 5000, 10, 800.0, 120.0, ?2)
+                    "#,
+                    params![day_bucket, bucket + 3_200_000],
+                )?;
+
+                conn.execute(
+                    "INSERT INTO remote_activity (device_id, provider_id, model_id, bucket_start_ms, usage_total, updated_at_ms, last_active_at_ms) VALUES ('remote-columbula', 'antigravity', 'gemini-neon', ?1, 491786, ?2, ?2)",
+                    params![bucket, bucket + 3_394_295],
+                )?;
+                conn.execute(
+                    "INSERT INTO remote_activity (device_id, provider_id, model_id, bucket_start_ms, usage_total, updated_at_ms, last_active_at_ms) VALUES ('remote-columbula', 'antigravity', 'gemini-4-neon', ?1, 398578, ?2, ?2)",
+                    params![newer_bucket, newer_bucket + 144_723],
+                )?;
+                conn.execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-same-bucket', 'SameBucket', 'remote', 0)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO remote_activity (device_id, provider_id, model_id, bucket_start_ms, usage_total, updated_at_ms, last_active_at_ms) VALUES ('remote-same-bucket', 'antigravity', 'gemini-neon', ?1, 1000, ?2, ?2)",
+                    params![bucket, bucket + 500],
+                )?;
+                conn.execute(
+                    "INSERT INTO remote_activity (device_id, provider_id, model_id, bucket_start_ms, usage_total, updated_at_ms, last_active_at_ms) VALUES ('remote-same-bucket', 'antigravity', 'gemini-4-neon', ?1, 2500, ?2, ?2)",
+                    params![bucket, bucket + 200],
+                )?;
+
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 25", [])?;
+                Ok(())
+            })
+            .expect("rewind to v24");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v24 -> v25");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+            assert_eq!(ver, 25);
+
+            let local_models: Vec<String> = conn
+                .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(
+                local_models,
+                vec![
+                    "gemini-4-carbon".to_string(),
+                    "gemini-4-hydrogen".to_string(),
+                    "gemini-4-neon".to_string(),
+                    "gemini-helium".to_string(),
+                ]
+            );
+
+            let repriced_local_neon: i64 = conn.query_row(
+                "SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-neon-vless'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(repriced_local_neon, 4_500_000);
+
+            for table in ["usage_hourly_rollups", "usage_daily_rollups", "remote_activity"] {
+                let leftover: i64 = conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE model_id = 'gemini-neon'"),
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(leftover, 0, "leftover gemini-neon in {table}");
+            }
+
+            let remote_h: (i64, i64, i64, i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, input_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, updated_at_ms
+                FROM usage_hourly_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![bucket],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(
+                remote_h,
+                (12, 137_447, 790_058, 1_839_994, bucket + 3_394_295)
+            );
+
+            let remote_d: (i64, i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, estimated_cost_micro_usd, cache_saved_micro_usd
+                FROM usage_daily_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![day_bucket],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(remote_d, (12, 790_058, 1_839_994));
+
+            let act_columbula: (i64, i64) = conn.query_row(
+                "SELECT bucket_start_ms, usage_total FROM remote_activity WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(act_columbula, (newer_bucket, 398_578));
+
+            let act_same: (i64, i64, i64) = conn.query_row(
+                "SELECT bucket_start_ms, usage_total, updated_at_ms FROM remote_activity WHERE device_id = 'remote-same-bucket' AND model_id = 'gemini-4-neon'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(act_same, (bucket, 3_500, bucket + 500));
+
+            Ok(())
+        })
+        .expect("verify v25");
+
+    assert_eq!(
+        storage
+            .get_sync_config_state()
+            .expect("sync cfg")
+            .full_rollup_push_state,
+        1
+    );
+}

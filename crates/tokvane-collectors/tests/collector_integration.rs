@@ -3556,8 +3556,9 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         &ide_transcript,
         format!(
             concat!(
-                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>IDE session</USER_REQUEST>\"}}\n",
-                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":5000,\"cache_read_tokens\":1000,\"output_tokens\":200}}\n"
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>IDE session</USER_REQUEST>\\n<USER_SETTINGS_CHANGE>\\nThe user changed setting `Model Selection` from None to Gemini Neon (High).\\n</USER_SETTINGS_CHANGE>\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":3000,\"cache_read_tokens\":500,\"output_tokens\":150}}\n",
+                "{{\"step_index\":2,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"input_tokens\":2000,\"cache_read_tokens\":500,\"output_tokens\":50}}\n"
             ),
             ts = now_rfc3339
         ),
@@ -3600,7 +3601,7 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
 
     let report = coordinator.scan_now().expect("initial scan");
     assert_eq!(report.files_scanned, 3);
-    assert_eq!(report.events_inserted, 3);
+    assert_eq!(report.events_inserted, 4);
     assert_eq!(report.active_providers, vec![provider_ids::ANTIGRAVITY.to_string()]);
 
     let filter = AnalyticsFilter {
@@ -3634,6 +3635,7 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         .map(|r| r.model_id.as_str())
         .collect();
     assert_eq!(model_ids, vec!["gemini-4-neon"]);
+    assert!(!model_ids.contains(&"gemini-neon"));
     assert!(!model_ids.contains(&"gemini-4-neon-xhigh"));
     assert!(!model_ids.contains(&"gemini-4-neon-low"));
     assert!(!model_ids.contains(&"orchestrator-neon"));

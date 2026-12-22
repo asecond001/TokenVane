@@ -3,13 +3,13 @@ use rusqlite::{params, Connection};
 
 use crate::domain::{
     canonical_model_id, provider_ids, sanitize_session_title, AppPreferences, CollectionMode,
-    QuotaUnit, SubscriptionPlan, SubscriptionWindowRule,
+    ModelPricingEntry, QuotaUnit, SubscriptionPlan, SubscriptionWindowRule,
 };
 use crate::error::CoreResult;
-use crate::pricing::default_pricing_catalog;
-use crate::storage::repository::{rebuild_rollup_from_events, DAY_MS, HOUR_MS};
+use crate::pricing::{compute_event_cost, default_pricing_catalog, resolve_pricing};
+use crate::storage::repository::{load_pricing_catalog, rebuild_rollup_from_events, DAY_MS, HOUR_MS};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 24;
+pub const CURRENT_SCHEMA_VERSION: i64 = 25;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -277,6 +277,9 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     }
     if current_version < 24 {
         migrate_v23_to_v24(conn, now_ms)?;
+    }
+    if current_version < 25 {
+        migrate_v24_to_v25(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1125,8 +1128,106 @@ fn migrate_v14_to_v15(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
-/// Folds model-id spelling variants (display names, namespace prefixes, effort/routing suffixes)
-/// into [`canonical_model_id`] slugs, merging rollup rows that collide.
+fn reprice_rollup_rows_for_model(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    provider_id: &str,
+    old_model_id: &str,
+    canonical_model: &str,
+    catalog: &[ModelPricingEntry],
+) -> CoreResult<()> {
+    let Some(rule) = resolve_pricing(catalog, provider_id, canonical_model) else {
+        return Ok(());
+    };
+
+    type RollupTokenRow = (String, i64, i64, i64, i64, i64, i64, i64, i64);
+    let rows: Vec<RollupTokenRow> = {
+        let sql = format!(
+            r#"
+            SELECT device_id, bucket_start_ms, request_count, observable_step_count,
+                   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+            FROM {table}
+            WHERE provider_id = ?1 AND model_id = ?2
+            "#
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let mapped = stmt.query_map(params![provider_id, old_model_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let update_sql = format!(
+        r#"
+        UPDATE {table}
+        SET estimated_cost_micro_usd = ?1,
+            cache_saved_micro_usd = ?2
+        WHERE device_id = ?3 AND provider_id = ?4 AND model_id = ?5 AND bucket_start_ms = ?6
+        "#
+    );
+    let mut upd = tx.prepare(&update_sql)?;
+    for (
+        device_id,
+        bucket_start_ms,
+        request_count,
+        observable_step_count,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_tokens,
+    ) in rows
+    {
+        let total_tokens = input_tokens
+            + output_tokens
+            + cache_read_tokens
+            + cache_write_tokens
+            + reasoning_tokens;
+        let (cost, saved) = if total_tokens == 0 && observable_step_count >= request_count {
+            (0, 0)
+        } else {
+            let computed = compute_event_cost(
+                rule,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                reasoning_tokens,
+            )?;
+            (
+                computed.estimated_cost_micro_usd,
+                computed.cache_saved_micro_usd,
+            )
+        };
+        upd.execute(params![
+            cost,
+            saved,
+            device_id,
+            provider_id,
+            old_model_id,
+            bucket_start_ms,
+        ])?;
+    }
+    Ok(())
+}
+
+/// Folds model-id spelling variants (display names, namespace prefixes, effort/routing suffixes,
+/// versionless Gemini 4 codenames) into [`canonical_model_id`] slugs, repricing non-canonical
+/// rollup rows before merging colliding buckets and folding `remote_activity` when present.
 fn canonicalize_stored_model_ids(
     tx: &rusqlite::Transaction<'_>,
     now_ms: i64,
@@ -1144,6 +1245,11 @@ fn canonicalize_stored_model_ids(
         }
     }
 
+    let mut catalog = load_pricing_catalog(tx)?;
+    if catalog.is_empty() {
+        catalog = default_pricing_catalog();
+    }
+
     for table in ["usage_hourly_rollups", "usage_daily_rollups"] {
         for (provider_id, model_id) in distinct_provider_models(tx, table)? {
             let canonical = canonical_model_id(&model_id);
@@ -1151,6 +1257,14 @@ fn canonicalize_stored_model_ids(
                 continue;
             }
             changed = true;
+            reprice_rollup_rows_for_model(
+                tx,
+                table,
+                &provider_id,
+                &model_id,
+                &canonical,
+                &catalog,
+            )?;
             tx.execute(
                 &format!(
                     r#"
@@ -1165,7 +1279,12 @@ fn canonicalize_stored_model_ids(
                         request_count, observable_step_count, input_tokens, output_tokens,
                         cache_read_tokens, cache_write_tokens, reasoning_tokens,
                         estimated_cost_micro_usd, cache_saved_micro_usd,
-                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, ?4
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps,
+                        CASE
+                            WHEN device_id IN (SELECT device_id FROM devices WHERE platform = 'remote')
+                                THEN updated_at_ms
+                            ELSE ?4
+                        END
                     FROM {table}
                     WHERE provider_id = ?2 AND model_id = ?3
                     ON CONFLICT(device_id, provider_id, model_id, bucket_start_ms) DO UPDATE SET
@@ -1182,13 +1301,62 @@ fn canonicalize_stored_model_ids(
                         tps_sample_count = {table}.tps_sample_count + excluded.tps_sample_count,
                         tps_sum = {table}.tps_sum + excluded.tps_sum,
                         max_output_tps = MAX({table}.max_output_tps, excluded.max_output_tps),
-                        updated_at_ms = excluded.updated_at_ms
+                        updated_at_ms = MAX({table}.updated_at_ms, excluded.updated_at_ms)
                     "#
                 ),
                 params![canonical, provider_id, model_id, now_ms],
             )?;
             tx.execute(
                 &format!("DELETE FROM {table} WHERE provider_id = ?1 AND model_id = ?2"),
+                params![provider_id, model_id],
+            )?;
+        }
+    }
+
+    let has_remote_activity: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'remote_activity')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_remote_activity {
+        for (provider_id, model_id) in distinct_provider_models(tx, "remote_activity")? {
+            let canonical = canonical_model_id(&model_id);
+            if canonical == model_id {
+                continue;
+            }
+            changed = true;
+            tx.execute(
+                r#"
+                INSERT INTO remote_activity (
+                    device_id, provider_id, model_id, bucket_start_ms,
+                    usage_total, updated_at_ms, last_active_at_ms
+                )
+                SELECT device_id, provider_id, ?1, bucket_start_ms,
+                    usage_total, updated_at_ms, last_active_at_ms
+                FROM remote_activity
+                WHERE provider_id = ?2 AND model_id = ?3
+                ON CONFLICT(device_id, provider_id, model_id) DO UPDATE SET
+                    usage_total = CASE
+                        WHEN excluded.bucket_start_ms > remote_activity.bucket_start_ms
+                            THEN excluded.usage_total
+                        WHEN excluded.bucket_start_ms = remote_activity.bucket_start_ms
+                            THEN remote_activity.usage_total + excluded.usage_total
+                        ELSE remote_activity.usage_total
+                    END,
+                    updated_at_ms = CASE
+                        WHEN excluded.bucket_start_ms > remote_activity.bucket_start_ms
+                            THEN excluded.updated_at_ms
+                        WHEN excluded.bucket_start_ms = remote_activity.bucket_start_ms
+                            THEN MAX(remote_activity.updated_at_ms, excluded.updated_at_ms)
+                        ELSE remote_activity.updated_at_ms
+                    END,
+                    bucket_start_ms = MAX(remote_activity.bucket_start_ms, excluded.bucket_start_ms),
+                    last_active_at_ms = MAX(remote_activity.last_active_at_ms, excluded.last_active_at_ms)
+                "#,
+                params![canonical, provider_id, model_id],
+            )?;
+            tx.execute(
+                "DELETE FROM remote_activity WHERE provider_id = ?1 AND model_id = ?2",
                 params![provider_id, model_id],
             )?;
         }
@@ -1537,6 +1705,27 @@ fn migrate_v23_to_v24(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
         params![24i64, now_ms],
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Folds versionless Antigravity Gemini 4 codename rows (`gemini-neon`, `gemini-carbon`,
+/// `gemini-hydrogen`, `gemini-argon` and their UI display / effort variants) into canonical
+/// `gemini-4-*` slugs across events, hourly/daily rollups, and `remote_activity`, repricing
+/// previously fallback-priced rows and rebuilding local rollups.
+fn migrate_v24_to_v25(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let pricing_added = seed_missing_builtin_pricing_tx(&tx)?;
+    let models_changed = canonicalize_stored_model_ids(&tx, now_ms)?;
+
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![25i64, now_ms],
+    )?;
+    tx.commit()?;
+
+    if models_changed || pricing_added {
+        crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
+    }
     Ok(())
 }
 
