@@ -598,6 +598,8 @@ describe('v0.2.5 Pay-As-You-Go, Credits & Floating Toggle', () => {
         today_cost_micro_usd: 2_000_000,
         month_cost_micro_usd: 8_000_000,
         budget_used_percent: null,
+        shared_devices: ['Columbula'],
+        shared_device_ids: ['dev_columbula'],
       },
     ]);
 
@@ -609,6 +611,7 @@ describe('v0.2.5 Pay-As-You-Go, Credits & Floating Toggle', () => {
     expect(await screen.findByText('DeepSeek 官方账户余额')).toBeInTheDocument();
     expect(screen.getByText('¥45.20')).toBeInTheDocument();
     expect(screen.getByText('766.76 Credits')).toBeInTheDocument();
+    expect(screen.getByText('与 Columbula 同账号')).toBeInTheDocument();
     expect(screen.queryByText('各档位参考配额实时对照')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '添加账户' }));

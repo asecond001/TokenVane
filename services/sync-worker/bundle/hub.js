@@ -230,6 +230,9 @@ function paygRow(payg) {
         month_cost_micro_usd: payg.month_cost_micro_usd ?? 0,
         fetched_at_ms: payg.fetched_at_ms ?? null,
         updated_at_ms: payg.updated_at_ms,
+        account_key: payg.account_key ?? null,
+        device_scoped_spend: payg.device_scoped_spend ? 1 : 0,
+        cycle_reset_ms: payg.cycle_reset_ms ?? null,
     };
 }
 export class SyncHubCore {
@@ -326,6 +329,9 @@ export class SyncHubCore {
         month_cost_micro_usd INTEGER NOT NULL DEFAULT 0,
         fetched_at_ms INTEGER,
         updated_at_ms INTEGER NOT NULL,
+        account_key TEXT,
+        device_scoped_spend INTEGER NOT NULL DEFAULT 0,
+        cycle_reset_ms INTEGER,
         server_seq_ms INTEGER NOT NULL,
         PRIMARY KEY (device_id, account_id)
       );
@@ -359,6 +365,16 @@ export class SyncHubCore {
             if (!subCols.some((c) => c.name.toLowerCase() === name)) {
                 this.sql.exec(`ALTER TABLE device_subscriptions ADD COLUMN ${name} ${type}`);
             }
+        }
+        const paygCols = this.sql.exec('PRAGMA table_info(device_payg_snapshots)');
+        if (!paygCols.some((c) => c.name.toLowerCase() === 'account_key')) {
+            this.sql.exec('ALTER TABLE device_payg_snapshots ADD COLUMN account_key TEXT');
+        }
+        if (!paygCols.some((c) => c.name.toLowerCase() === 'device_scoped_spend')) {
+            this.sql.exec('ALTER TABLE device_payg_snapshots ADD COLUMN device_scoped_spend INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!paygCols.some((c) => c.name.toLowerCase() === 'cycle_reset_ms')) {
+            this.sql.exec('ALTER TABLE device_payg_snapshots ADD COLUMN cycle_reset_ms INTEGER');
         }
         this.initialized = true;
     }
@@ -595,9 +611,12 @@ export class SyncHubCore {
            ${updates.map((c) => `${c} = excluded.${c}`).join(', ')}`, deviceId, serverSeqMs, ...columns.map((c) => row[c]));
         }
     }
-    pull(sinceSeqMs, excludeDeviceId, limit = 100) {
+    pull(sinceSeqMs, excludeDeviceId, limit = 100, historySinceSeqMs) {
         this.ensureSchema();
         const safeSince = Number.isFinite(sinceSeqMs) ? Math.max(0, Math.floor(sinceSeqMs)) : 0;
+        const safeHistorySince = historySinceSeqMs !== undefined && Number.isFinite(historySinceSeqMs)
+            ? Math.min(safeSince, Math.max(0, Math.floor(historySinceSeqMs)))
+            : safeSince;
         const clampedLimit = Math.min(200, Math.max(1, Math.floor(limit)));
         const exclude = excludeDeviceId?.trim() || null;
         const maxSeqMs = this.getLastServerSeqMs();
@@ -612,8 +631,8 @@ export class SyncHubCore {
            WHERE mode = 'plaintext' AND last_seq_ms > ?1
            ORDER BY last_seq_ms ASC`, ...(exclude ? [safeSince, exclude] : [safeSince]));
         for (const dev of plaintextDevices) {
-            const shouldReplace = Number(dev.full_replace_seq_ms ?? 0) > safeSince;
-            const readWholeHistory = shouldReplace || safeSince === 0;
+            const shouldReplace = Number(dev.full_replace_seq_ms ?? 0) > safeHistorySince;
+            const readWholeHistory = shouldReplace || safeHistorySince === 0;
             const hourlyRows = this.sql.exec(readWholeHistory
                 ? `SELECT provider_id, model_id, bucket_start_ms,
                     request_count, observable_step_count, input_tokens, output_tokens,
@@ -630,13 +649,13 @@ export class SyncHubCore {
                     tps_sample_count, tps_sum, max_output_tps, updated_at_ms
              FROM device_hourly_rollups
              WHERE +device_id = ?1 AND server_seq_ms > ?2
-             ORDER BY bucket_start_ms ASC`, ...(readWholeHistory ? [dev.device_id] : [dev.device_id, safeSince]));
+             ORDER BY bucket_start_ms ASC`, ...(readWholeHistory ? [dev.device_id] : [dev.device_id, safeHistorySince]));
             const deletedRows = shouldReplace
                 ? []
                 : this.sql.exec(`SELECT provider_id, model_id, bucket_start_ms, deleted_at_ms
              FROM device_deleted_hourly_rollups
              WHERE device_id = ?1 AND server_seq_ms > ?2
-             ORDER BY bucket_start_ms ASC`, dev.device_id, safeSince);
+             ORDER BY bucket_start_ms ASC`, dev.device_id, safeHistorySince);
             const subRows = this.sql.exec(`SELECT plan_id, provider_id, plan_name, window_id, window_label,
                 used_percent, resets_at_ms, source, monthly_fee_micro_usd,
                 account_key, observed_at_ms, changed_at_ms
@@ -646,7 +665,8 @@ export class SyncHubCore {
             const paygRows = this.sql.exec(`SELECT account_id, provider_id, account_name, enabled,
                 currency, total_balance_micro, granted_balance_micro, topped_up_balance_micro,
                 remaining_manual_balance_micro_usd, monthly_budget_micro_usd,
-                today_cost_micro_usd, month_cost_micro_usd, fetched_at_ms, updated_at_ms
+                today_cost_micro_usd, month_cost_micro_usd, fetched_at_ms, updated_at_ms,
+                account_key, device_scoped_spend, cycle_reset_ms
          FROM device_payg_snapshots
          WHERE device_id = ?1
          ORDER BY provider_id ASC, account_id ASC`, dev.device_id);
@@ -659,7 +679,7 @@ export class SyncHubCore {
                     device_id: dev.device_id,
                     device_display_name: dev.device_display_name,
                     generated_at_ms: Number(dev.generated_at_ms) || Number(dev.last_seq_ms),
-                    since_watermark_ms: safeSince,
+                    since_watermark_ms: readWholeHistory ? 0 : safeHistorySince,
                     hourly_deltas: hourlyRows.map((r) => ({
                         provider_id: r.provider_id,
                         model_id: r.model_id,
@@ -721,6 +741,11 @@ export class SyncHubCore {
                         month_cost_micro_usd: Number(p.month_cost_micro_usd ?? 0),
                         fetched_at_ms: p.fetched_at_ms === null ? null : Number(p.fetched_at_ms),
                         updated_at_ms: Number(p.updated_at_ms),
+                        ...(p.account_key === null ? {} : { account_key: p.account_key }),
+                        ...(Number(p.device_scoped_spend ?? 0) !== 0 ? { device_scoped_spend: true } : {}),
+                        ...(p.cycle_reset_ms === null || p.cycle_reset_ms === undefined
+                            ? {}
+                            : { cycle_reset_ms: Number(p.cycle_reset_ms) }),
                     })),
                 },
                 encrypted_envelope: null,
@@ -859,9 +884,11 @@ export class SyncHubCore {
         if (request.method === 'GET' && url.pathname === '/v1/sync/pull') {
             const sinceRaw = url.searchParams.get('since') ?? '0';
             const since = Number(sinceRaw);
+            const historySinceRaw = url.searchParams.get('history_since');
+            const historySince = historySinceRaw !== null && historySinceRaw !== '' ? Number(historySinceRaw) : undefined;
             const excludeDevice = url.searchParams.get('exclude_device');
             const limitRaw = Number(url.searchParams.get('limit') ?? '100');
-            const result = this.pull(since, excludeDevice, Number.isFinite(limitRaw) ? limitRaw : 100);
+            const result = this.pull(since, excludeDevice, Number.isFinite(limitRaw) ? limitRaw : 100, historySince !== undefined && Number.isFinite(historySince) ? historySince : undefined);
             return jsonResponse(result, 200);
         }
         if (request.method === 'GET' && url.pathname === '/v1/sync/events') {

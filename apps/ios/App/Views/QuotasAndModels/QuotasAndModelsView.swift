@@ -33,7 +33,7 @@ public struct QuotasAndModelsView: View {
     }
 
     private var isEmpty: Bool {
-        planGroups.isEmpty && store.localSubscriptions.isEmpty && store.paygAccounts.isEmpty && filteredRemotePayg.isEmpty
+        planGroups.isEmpty && store.localSubscriptions.isEmpty && visibleLocalPayg.isEmpty && filteredRemotePayg.isEmpty
     }
 
     public var body: some View {
@@ -85,12 +85,12 @@ public struct QuotasAndModelsView: View {
                 .quotaRows()
             }
 
-            if !store.paygAccounts.isEmpty || !filteredRemotePayg.isEmpty {
+            if !visibleLocalPayg.isEmpty || !filteredRemotePayg.isEmpty {
                 Section {
-                    ForEach(store.paygAccounts) { localPaygRow($0) }
+                    ForEach(visibleLocalPayg) { localPaygRow($0) }
                     ForEach(filteredRemotePayg) { remote in
                         NavigationLink { RemotePaygDetail(store: store, account: remote) } label: {
-                            store.summary(of: remote).row
+                            remotePaygRow(remote)
                         }
                     }
                 } header: {
@@ -150,12 +150,23 @@ public struct QuotasAndModelsView: View {
         status.isListed(onDevice: store.selectedDeviceId)
     }
 
+    private var visibleLocalPayg: [PaygAccountStatusDTO] {
+        guard let devId = store.selectedDeviceId else { return store.paygAccounts }
+        return devId == store.bootstrap?.viewerDeviceId ? store.paygAccounts : []
+    }
+
     private var filteredRemotePayg: [RemotePaygSnapshotDTO] {
-        let all = store.bootstrap?.remotePaygAccounts ?? []
         if let devId = store.selectedDeviceId {
-            return all.filter { $0.deviceId == devId }
+            return (store.bootstrap?.remotePaygAccounts ?? []).filter { $0.deviceId == devId }
         }
-        return all
+        let viewerId = store.bootstrap?.viewerDeviceId ?? ""
+        let localCovered = Set(
+            store.paygAccounts
+                .filter { $0.account.enabled && !($0.sharedDeviceIds ?? []).isEmpty }
+                .map { "\(viewerId)::\($0.account.accountId)" }
+        )
+        let merged = store.bootstrap?.mergedPaygAccounts ?? store.bootstrap?.remotePaygAccounts ?? []
+        return merged.filter { localCovered.isDisjoint(with: $0.memberIds) }
     }
 
     private var uniqueSubscriptionCount: Int {
@@ -289,7 +300,20 @@ public struct QuotasAndModelsView: View {
 
     private func localPaygRow(_ status: PaygAccountStatusDTO) -> some View {
         NavigationLink { LocalPaygDetail(store: store, status: status) } label: {
-            store.summary(of: status).row
+            let summary = store.summary(of: status)
+            if status.account.enabled, !summary.isWarning, let shared = status.sharedDevices, !shared.isEmpty {
+                let sharedLabel = L10n.trFormat("quotas.local.shared", default: "与 %@ 同账号", shared.joined(separator: "、"))
+                PaygSummary(
+                    title: summary.title,
+                    providerId: summary.providerId,
+                    enabled: summary.enabled,
+                    value: summary.value,
+                    note: "\(sharedLabel) · \(summary.note)",
+                    isWarning: summary.isWarning
+                ).row
+            } else {
+                summary.row
+            }
         }
         .swipeActions(edge: .trailing) {
             // Not marked destructive: the row must stay until the deletion is confirmed.
@@ -300,6 +324,23 @@ public struct QuotasAndModelsView: View {
             }
             .tint(SemanticColors.statusDanger)
         }
+    }
+
+    private func remotePaygRow(_ remote: RemotePaygSnapshotDTO) -> ValueRow {
+        let summary = store.summary(of: remote)
+        guard store.selectedDeviceId == nil,
+              (store.bootstrap?.syncedDevices.count ?? 0) > 1,
+              !remote.deviceDisplayName.isEmpty else {
+            return summary.row
+        }
+        return PaygSummary(
+            title: summary.title,
+            providerId: summary.providerId,
+            enabled: summary.enabled,
+            value: summary.value,
+            note: "\(remote.deviceDisplayName) · \(summary.note)",
+            isWarning: summary.isWarning
+        ).row
     }
 }
 

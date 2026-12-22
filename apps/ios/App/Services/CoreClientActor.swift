@@ -62,8 +62,11 @@ public actor CoreClientActor {
         Int64(Date().timeIntervalSince1970 * 1000)
     }
 
-    public func getBootstrap() throws -> MobileBootstrapStateDTO {
-        let raw = try engine.getBootstrapJson(nowMs: Self.nowMs(), tzOffsetMinutes: Self.currentTzOffsetMinutes)
+    public func getBootstrap(nowMs: Int64? = nil) throws -> MobileBootstrapStateDTO {
+        let raw = try engine.getBootstrapJson(
+            nowMs: nowMs ?? Self.nowMs(),
+            tzOffsetMinutes: Self.currentTzOffsetMinutes
+        )
         return try decodeJSON(raw)
     }
 
@@ -73,10 +76,16 @@ public actor CoreClientActor {
     public func ingestPullResponse(
         bodyJSON: String,
         e2eePassphrase: String?,
-        workerURL: String? = nil
+        workerURL: String? = nil,
+        nowMs: Int64? = nil
     ) async throws -> SyncIngestOutcomeDTO {
         try await withBackgroundTime {
-            try storePullResponse(bodyJSON: bodyJSON, e2eePassphrase: e2eePassphrase, workerURL: workerURL)
+            try storePullResponse(
+                bodyJSON: bodyJSON,
+                e2eePassphrase: e2eePassphrase,
+                workerURL: workerURL,
+                nowMs: nowMs
+            )
         }
     }
 
@@ -111,7 +120,8 @@ public actor CoreClientActor {
     private func storePullResponse(
         bodyJSON: String,
         e2eePassphrase: String?,
-        workerURL: String?
+        workerURL: String?,
+        nowMs: Int64? = nil
     ) throws -> SyncIngestOutcomeDTO {
         if let workerURL, try getBootstrap().syncConfig.workerUrl != workerURL {
             throw CancellationError()
@@ -119,7 +129,7 @@ public actor CoreClientActor {
         let outcome = try engine.ingestPullResponseJson(
             pullBodyJson: bodyJSON,
             e2eePassphrase: e2eePassphrase,
-            nowMs: Self.nowMs()
+            nowMs: nowMs ?? Self.nowMs()
         )
         _ = try? refreshWidgetSnapshot(reloadTimelines: false)
         return SyncIngestOutcomeDTO(
@@ -354,6 +364,18 @@ public actor CoreClientActor {
 
     public func deletePaygAccount(accountId: String) throws {
         try engine.deletePaygAccount(accountId: accountId)
+    }
+
+    public func invalidateProviderApiKeyChange(
+        providerId: String,
+        newApiKey: String?,
+        purgeAutoPayg: Bool = true
+    ) throws {
+        try engine.invalidateProviderApiKeyChange(
+            providerId: providerId,
+            newApiKey: newApiKey,
+            purgeAutoPayg: purgeAutoPayg
+        )
     }
 
     @discardableResult

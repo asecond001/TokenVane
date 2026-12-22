@@ -536,6 +536,13 @@ pub async fn set_provider_api_key(
     let key_owned = api_key.clone();
     let key_epoch = run_blocking(move || {
         credentials.set_api_key(&pid, &key_owned)?;
+        let new_account_key =
+            tokvane_core::account_quota::compute_account_key(&pid, &[key_owned.trim()]);
+        storage.invalidate_provider_balance_for_key_change(
+            &pid,
+            new_account_key.as_deref(),
+            true,
+        )?;
         storage.set_provider_has_credential(&pid, true)?;
         storage.reset_auto_subscription_dismissal(&pid)?;
         storage.set_cli_auth_paused_reason(&pid, None)?;

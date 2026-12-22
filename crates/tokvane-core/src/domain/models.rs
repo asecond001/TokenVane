@@ -848,6 +848,11 @@ pub struct PaygAccountStatus {
     pub today_cost_micro_usd: i64,
     pub month_cost_micro_usd: i64,
     pub budget_used_percent: Option<f64>,
+    /// Names of other devices signed in to the same account.
+    #[serde(default)]
+    pub shared_devices: Vec<String>,
+    #[serde(default)]
+    pub shared_device_ids: Vec<String>,
 }
 
 /// Supported log/payload format presets for user-configured custom providers.

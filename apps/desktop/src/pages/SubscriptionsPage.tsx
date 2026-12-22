@@ -1406,6 +1406,15 @@ export function SubscriptionsPage() {
                               : '官方 API 余额'
                             : '按量预算追踪'}
                         </div>
+                        {(status.shared_devices?.length ?? 0) > 0 && (
+                          <div
+                            className="text-[11px]"
+                            style={{ color: 'var(--text-muted)' }}
+                            title="这些设备登录了同一账号，此处显示其中最新的读数"
+                          >
+                            与 {status.shared_devices?.join('、')} 同账号
+                          </div>
+                        )}
                       </div>
 
                       {/* Center: Balance / Credits & Spend */}

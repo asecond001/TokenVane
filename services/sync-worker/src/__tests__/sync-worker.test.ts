@@ -109,6 +109,7 @@ function makeEnvelope(deviceId: string, displayName: string, tokens: number): Sy
         month_cost_micro_usd: 1_500_000,
         fetched_at_ms: 1_776_000_000_000,
         updated_at_ms: 1_776_000_000_500,
+        account_key: 'v1:ds-shared-account',
       },
     ],
   };
@@ -206,6 +207,9 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
     );
     expect(pullData.items[0].envelope?.payg_snapshots).toHaveLength(1);
     expect(pullData.items[0].envelope?.payg_snapshots?.[0].total_balance_micro).toBe(48_500_000);
+    expect(pullData.items[0].envelope?.payg_snapshots?.[0].account_key).toBe(
+      'v1:ds-shared-account'
+    );
 
     // Device A pulls excluding itself -> 0 remote items
     const pullForA = await handleWorkerFetch(
@@ -884,12 +888,37 @@ describe('tokenvane-sync-worker SQLite Durable Object hub', () => {
       { ...plain, account_key: 'v1:abc', observed_at_ms: 1_776_000_000_000 },
       { ...plain, window_id: '7d' },
     ];
+    envelope.payg_snapshots = [
+      {
+        account_id: 'auto_codex',
+        provider_id: 'codex',
+        account_name: 'Codex Credits',
+        enabled: true,
+        currency: 'CREDITS',
+        total_balance_micro: 120_000_000,
+        granted_balance_micro: null,
+        topped_up_balance_micro: null,
+        remaining_manual_balance_micro_usd: null,
+        monthly_budget_micro_usd: null,
+        today_cost_micro_usd: 50_000,
+        month_cost_micro_usd: 250_000,
+        fetched_at_ms: 1_776_000_000_000,
+        updated_at_ms: 1_776_000_000_000,
+        device_scoped_spend: true,
+        cycle_reset_ms: 1_776_500_051_000,
+      },
+    ];
     hub.push({ mode: 'plaintext', envelope });
 
-    const [keyed, legacy] = hub.pull(0, null, 10).items[0].envelope!.subscription_snapshots;
+    const pulledEnv = hub.pull(0, null, 10).items[0].envelope!;
+    const [keyed, legacy] = pulledEnv.subscription_snapshots;
     expect(keyed).toMatchObject({ account_key: 'v1:abc', observed_at_ms: 1_776_000_000_000 });
     expect(legacy).not.toHaveProperty('account_key');
     expect(legacy).not.toHaveProperty('observed_at_ms');
+    expect(pulledEnv.payg_snapshots?.[0]).toMatchObject({
+      device_scoped_spend: true,
+      cycle_reset_ms: 1_776_500_051_000,
+    });
     db.close();
   });
 
@@ -1250,6 +1279,60 @@ describe('live relay', () => {
       observed_at_ms: t,
       changed_at_ms: t - 10_000_000,
     });
+    db.close();
+  });
+
+  it('preserves full plaintext history lower bound across mixed-mode paginated pulls via history_since', async () => {
+    const db = new DatabaseSync(':memory:');
+    const hub = new SyncHubCore(new NodeSqliteAdapter(db));
+    const baseEnv = makeEnvelope('mac', 'Mac', 10);
+    const janBucket = { ...baseEnv.hourly_deltas[0], bucket_start_ms: 1_767_225_600_000, request_count: 10 };
+    const febBucket = { ...baseEnv.hourly_deltas[0], bucket_start_ms: 1_769_904_000_000, request_count: 2 };
+
+    // 1. Plaintext Mac does a full replacement early (seq 1).
+    hub.push({
+      mode: 'plaintext',
+      envelope: { ...baseEnv, replace_all_rollups: true, hourly_deltas: [janBucket] },
+    });
+    // 2. Encrypted peer pushes 12 items (pushing Mac past a 10-item first page).
+    for (let i = 0; i < 12; i += 1) {
+      hub.push({
+        mode: 'e2ee',
+        encrypted_envelope: {
+          schema_version: 1,
+          device_id: 'enc-phone',
+          kdf: 'pbkdf2-hmac-sha256',
+          kdf_iterations: 600_000,
+          kdf_salt_hex: '01'.repeat(16),
+          cipher: 'aes-256-gcm',
+          nonce_hex: '02'.repeat(12),
+          ciphertext_b64: 'YWJjZA==',
+        },
+      });
+    }
+    // 3. Plaintext Mac pushes an incremental update later (last_seq_ms > all 12 E2EE items).
+    hub.push({
+      mode: 'plaintext',
+      envelope: { ...baseEnv, since_watermark_ms: 10, hourly_deltas: [febBucket] },
+    });
+
+    const r1 = await hub.handleHubRequest(new Request('https://sync.local/v1/sync/pull?since=0&limit=10'));
+    const p1 = (await r1.json()) as { has_more: boolean; next_since_ms: number; items: Array<{ device_id: string }> };
+    expect(p1.has_more).toBe(true);
+    expect(p1.items.every((i) => i.device_id === 'enc-phone')).toBe(true);
+
+    const r2 = await hub.handleHubRequest(
+      new Request(`https://sync.local/v1/sync/pull?since=${p1.next_since_ms}&history_since=0&limit=10`)
+    );
+    const p2 = (await r2.json()) as {
+      has_more: boolean;
+      items: Array<{ device_id: string; envelope: { since_watermark_ms: number; replace_all_rollups?: boolean; hourly_deltas: Array<{ request_count: number }> } | null }>;
+    };
+    expect(p2.has_more).toBe(false);
+    const macItem = p2.items.find((i) => i.device_id === 'mac')!;
+    expect(macItem.envelope?.since_watermark_ms).toBe(0);
+    expect(macItem.envelope?.replace_all_rollups).toBe(true);
+    expect(macItem.envelope?.hourly_deltas.map((d) => d.request_count)).toEqual([10, 2]);
     db.close();
   });
 });

@@ -336,6 +336,26 @@ impl MobileCoreEngine {
             .map_err(FfiError::from)
     }
 
+    pub fn invalidate_provider_api_key_change(
+        &self,
+        provider_id: String,
+        new_api_key: Option<String>,
+        purge_auto_payg: bool,
+    ) -> Result<(), FfiError> {
+        let account_key = new_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|key| compute_account_key(&provider_id, &[key]));
+        self.storage
+            .invalidate_provider_balance_for_key_change(
+                &provider_id,
+                account_key.as_deref(),
+                purge_auto_payg,
+            )
+            .map_err(FfiError::from)
+    }
+
     pub fn apply_official_balance_payload_json(
         &self,
         provider_id: String,
@@ -515,6 +535,9 @@ mod tests {
                         month_cost_micro_usd: 0,
                         fetched_at_ms: Some(base_ms),
                         updated_at_ms: base_ms,
+                        account_key: None,
+                        device_scoped_spend: false,
+                        cycle_reset_ms: None,
                     }],
                     deleted_hourly_buckets: Vec::new(),
                     replace_all_rollups: false,

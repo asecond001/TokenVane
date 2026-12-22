@@ -73,6 +73,15 @@ pub struct SyncPaygSnapshot {
     #[serde(default)]
     pub fetched_at_ms: Option<i64>,
     pub updated_at_ms: i64,
+    /// One-way account fingerprint. `None` from older versions and for providers without an identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    /// True when `today_cost_micro_usd` / `month_cost_micro_usd` count only the sender device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_scoped_spend: bool,
+    /// Verified weekly/monthly cycle reset timestamp (`ms`) that produced an unkeyed balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_reset_ms: Option<i64>,
 }
 
 /// Tombstone representing a local hourly bucket that was removed or superseded
@@ -113,6 +122,8 @@ pub struct SyncConfigState {
     pub e2ee_kdf_salt_hex: Option<String>,
     pub last_push_watermark_ms: i64,
     pub last_pull_watermark_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_history_since_ms: Option<i64>,
     pub last_sync_at_ms: Option<i64>,
     pub last_sync_error: Option<String>,
     #[serde(default)]
@@ -175,6 +186,14 @@ pub struct RemotePaygSnapshot {
     #[serde(default)]
     pub fetched_at_ms: Option<i64>,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub account_key: Option<String>,
+    #[serde(default)]
+    pub device_scoped_spend: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_reset_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalidated_cycle_reset_ms: Option<i64>,
 }
 
 /// Optional E2EE wrapper for `SyncEnvelopeV1` using PBKDF2-HMAC-SHA256 + AES-256-GCM.

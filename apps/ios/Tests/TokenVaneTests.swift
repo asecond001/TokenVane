@@ -2,6 +2,7 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 import Network
+import SQLite3
 import SwiftUI
 import XCTest
 @testable import TokenVane
@@ -683,6 +684,86 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(states.last, .offline)
         let bootAfterRetry = try await actor.getBootstrap()
         XCTAssertEqual(bootAfterRetry.syncConfig.lastPullWatermarkMs, 901)
+    }
+
+    @MainActor
+    func testSyncCoordinatorResumedPaginatedPullPreservesHistorySinceBound() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("sync-history-bound.sqlite").path,
+            localDeviceName: "iPhone-HistoryBound",
+            snapshotURL: tempDir.appendingPathComponent("snap.json")
+        )
+        _ = try await actor.updateSyncConfig(
+            enabled: true,
+            workerURL: "https://mock-history-bound.tokenvane.local",
+            e2eeEnabled: false
+        )
+        let secrets = InMemorySecretStore(initial: [.syncBearerToken: "tok-bound"])
+        let mockId = "history-bound-\(UUID().uuidString)"
+        let counter = AtomicCounter()
+        final class QueryRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func append(_ q: String) { lock.withLock { items.append(q) } }
+            var values: [String] { lock.withLock { items } }
+        }
+        let recorder = QueryRecorder()
+
+        MockProtocolRegistry.shared.setHandler(id: mockId) { req in
+            let attempt = counter.incrementAndGet()
+            recorder.append(req.url?.query ?? "")
+            if attempt == 1 {
+                // Page 1 of Run 1 succeeds with `has_more = true`, advancing cursor 0 -> 500.
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "server_seq_ms": 1_002,
+                    "next_since_ms": 500,
+                    "has_more": true,
+                    "items": []
+                ]
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, data)
+            }
+            if attempt == 2 {
+                // Page 2 of Run 1 fails mid-walk!
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 502, httpVersion: nil, headerFields: nil)!
+                return (resp, Data("Bad Gateway".utf8))
+            }
+            // Attempt 3 (Page 1 of Run 2) MUST carry `since=500` AND `history_since=0`.
+            let payload: [String: Any] = [
+                "ok": true,
+                "server_seq_ms": 1_002,
+                "next_since_ms": 1_002,
+                "has_more": false,
+                "items": []
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, data)
+        }
+        defer { MockProtocolRegistry.shared.setHandler(id: mockId, handler: nil) }
+
+        let coordinator = SyncCoordinator(core: actor, secrets: secrets, session: makeMockSession(id: mockId))
+
+        let run1Ok = await coordinator.pullIncremental()
+        XCTAssertFalse(run1Ok)
+        let bootMidWalk = try await actor.getBootstrap()
+        XCTAssertEqual(bootMidWalk.syncConfig.lastPullWatermarkMs, 500)
+        XCTAssertEqual(bootMidWalk.syncConfig.pullHistorySinceMs, 0)
+
+        let run2Ok = await coordinator.pullIncremental()
+        XCTAssertTrue(run2Ok)
+        let bootDone = try await actor.getBootstrap()
+        XCTAssertEqual(bootDone.syncConfig.lastPullWatermarkMs, 1_002)
+        XCTAssertNil(bootDone.syncConfig.pullHistorySinceMs)
+        let recordedQueries = recorder.values
+        XCTAssertEqual(recordedQueries.count, 3)
+        XCTAssertTrue(recordedQueries[2].contains("since=500"))
+        XCTAssertTrue(recordedQueries[2].contains("history_since=0"))
     }
 
     func testWidgetSnapshotMidnightRolloverAndExpiredQuotaWindow() throws {
@@ -2991,6 +3072,1194 @@ final class TokenVaneTests: XCTestCase {
 
         let widget = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
         XCTAssertEqual(widget.primaryQuotas.map(\.usedPercent), [72, 10])
+
+        // Codex Credits on two computers sharing a Codex weekly cycle merge into one account row too.
+        func codexItem(device: String, used: Double, resetMs: Int64, creditsMicro: Int64, fetchedAgoMs: Int64) -> [String: Any] {
+            [
+                "mode": "plaintext",
+                "seq_ms": nowMs + 10_000,
+                "device_id": device,
+                "envelope": [
+                    "schema_version": 1,
+                    "device_id": device,
+                    "device_display_name": device.uppercased(),
+                    "generated_at_ms": nowMs + 10_000,
+                    "since_watermark_ms": 0,
+                    "hourly_deltas": [[String: Any]](),
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex",
+                        "provider_id": "codex",
+                        "plan_name": "ChatGPT Pro / Codex",
+                        "window_id": "7d",
+                        "window_label": "7d",
+                        "used_percent": used,
+                        "resets_at_ms": resetMs,
+                        "source": "official_log_snapshot",
+                        "observed_at_ms": nowMs - fetchedAgoMs
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex",
+                        "provider_id": "codex",
+                        "account_name": "Codex Credits",
+                        "enabled": true,
+                        "currency": "CREDITS",
+                        "total_balance_micro": creditsMicro,
+                        "today_cost_micro_usd": 0,
+                        "month_cost_micro_usd": 0,
+                        "fetched_at_ms": nowMs - fetchedAgoMs,
+                        "updated_at_ms": nowMs
+                    ]]
+                ] as [String: Any]
+            ]
+        }
+        let sharedCodexReset = (resetsAtMs / 3_600_000) * 3_600_000 + 1_051_000
+        let otherCodexReset = sharedCodexReset + 86_400_000
+        let codexPull: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 10_000, "next_since_ms": nowMs + 10_000, "has_more": false,
+            "items": [
+                codexItem(device: "mac", used: 35, resetMs: sharedCodexReset, creditsMicro: 766_760_000, fetchedAgoMs: 3_600_000),
+                codexItem(device: "pc", used: 48, resetMs: sharedCodexReset + 1_000, creditsMicro: 710_250_000, fetchedAgoMs: 60_000),
+                codexItem(device: "work", used: 12, resetMs: otherCodexReset, creditsMicro: 500_000_000, fetchedAgoMs: 30_000)
+            ]
+        ]
+        let codexBody = String(data: try JSONSerialization.data(withJSONObject: codexPull), encoding: .utf8)!
+        _ = try await actor.ingestPullResponse(bodyJSON: codexBody, e2eePassphrase: nil)
+
+        let codexBoot = try await actor.getBootstrap()
+        XCTAssertEqual(codexBoot.remotePaygAccounts.count, 3)
+        XCTAssertEqual(codexBoot.mergedPaygAccounts.count, 2)
+        let mergedCredits = try XCTUnwrap(codexBoot.mergedPaygAccounts.first { $0.deviceDisplayName == "MAC + PC" })
+        XCTAssertEqual(mergedCredits.totalBalanceMicro, 710_250_000)
+        XCTAssertEqual(mergedCredits.memberIds, ["mac::auto_codex", "pc::auto_codex"])
+        let mergedCycle = try XCTUnwrap(mergedCredits.cycleResetMs)
+        XCTAssertLessThanOrEqual(abs(mergedCycle - sharedCodexReset), 5_000)
+        let macBeforeSwitch = try XCTUnwrap(codexBoot.remotePaygAccounts.first { $0.id == "mac::auto_codex" })
+        XCTAssertEqual(macBeforeSwitch.cycleResetMs, mergedCycle)
+
+        let codexWidget = try await actor.refreshWidgetSnapshot(reloadTimelines: false)
+        XCTAssertEqual(codexWidget.paygAccounts.count, 2)
+        XCTAssertTrue(codexWidget.paygAccounts.contains { $0.deviceDisplayName == "MAC + PC" && $0.totalBalanceMicro == 710_250_000 })
+
+        // Anchor shift & key-switch resolution:
+        // 1) An open detail from `pc::auto_codex` before `mac` joined resolves to the merged `mac::auto_codex` row.
+        let pcBeforeJoin = try XCTUnwrap(codexBoot.remotePaygAccounts.first { $0.id == "pc::auto_codex" })
+        let resolvedJoined = try XCTUnwrap(codexBoot.resolveRemotePaygDetail(pcBeforeJoin, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedJoined.id, "mac::auto_codex")
+        XCTAssertEqual(resolvedJoined.deviceDisplayName, "MAC + PC")
+
+        // 2) Filtering to `mac` resolves BOTH the merged row AND a raw sibling row (`pcBeforeJoin`)
+        //    back to `mac`'s device-scoped reading (766.76 Credits), while unrelated `work` returns `nil`.
+        let resolvedMacOnly = try XCTUnwrap(codexBoot.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "mac"))
+        XCTAssertEqual(resolvedMacOnly.id, "mac::auto_codex")
+        XCTAssertEqual(resolvedMacOnly.totalBalanceMicro, 766_760_000)
+        let resolvedMacFromRawPc = try XCTUnwrap(codexBoot.resolveRemotePaygDetail(pcBeforeJoin, selectedDeviceId: "mac"))
+        XCTAssertEqual(resolvedMacFromRawPc.id, "mac::auto_codex")
+        XCTAssertEqual(resolvedMacFromRawPc.totalBalanceMicro, 766_760_000)
+        XCTAssertNil(codexBoot.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "work"))
+        XCTAssertNil(codexBoot.resolveRemotePaygDetail(pcBeforeJoin, selectedDeviceId: "work"))
+
+        // 2b) If Codex anchor `mac` switches to a conflicting still-running cycle (`otherCodexReset`) while `pc`
+        //     stays on `sharedCodexReset`, an open detail on `mergedCredits` follows `pc`'s proven X cycle (710.25)
+        //     in all-devices scope and returns `nil` under `mac` scope (while natural consecutive rollover succeeds!).
+        let distinctMacReset = otherCodexReset + 86_400_000
+        let codexAnchorSwitchPull: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 12_000, "next_since_ms": nowMs + 12_000, "has_more": false,
+            "items": [
+                codexItem(device: "mac", used: 14, resetMs: distinctMacReset, creditsMicro: 120_000_000, fetchedAgoMs: 1_000)
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: codexAnchorSwitchPull), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let codexBootSwitched = try await actor.getBootstrap()
+        let resolvedCodexAfterMacSwitch = try XCTUnwrap(codexBootSwitched.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedCodexAfterMacSwitch.id, "pc::auto_codex")
+        XCTAssertEqual(resolvedCodexAfterMacSwitch.totalBalanceMicro, 710_250_000)
+        XCTAssertNil(codexBootSwitched.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "mac"))
+        XCTAssertNil(codexBootSwitched.resolveRemotePaygDetail(macBeforeSwitch, selectedDeviceId: "mac"))
+        XCTAssertNil(codexBootSwitched.resolveRemotePaygDetail(macBeforeSwitch, selectedDeviceId: nil))
+        // Tapping the newly switched singleton Mac `120` row (`cycleResetMs = distinctMacReset`,
+        // `invalidatedCycleResetMs = sharedCodexReset`) must open and resolve cleanly in both scopes:
+        let newMacMergedY = try XCTUnwrap(codexBootSwitched.mergedPaygAccounts.first { $0.id == "mac::auto_codex" })
+        let newMacRawY = try XCTUnwrap(codexBootSwitched.remotePaygAccounts.first { $0.id == "mac::auto_codex" })
+        XCTAssertEqual(newMacMergedY.cycleResetMs, distinctMacReset)
+        XCTAssertEqual(newMacMergedY.invalidatedCycleResetMs, sharedCodexReset)
+        XCTAssertEqual(newMacRawY.invalidatedCycleResetMs, sharedCodexReset)
+        let resolvedNewMacAll = try XCTUnwrap(codexBootSwitched.resolveRemotePaygDetail(newMacMergedY, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedNewMacAll.id, "mac::auto_codex")
+        XCTAssertEqual(resolvedNewMacAll.totalBalanceMicro, 120_000_000)
+        let resolvedNewMacScope = try XCTUnwrap(codexBootSwitched.resolveRemotePaygDetail(newMacMergedY, selectedDeviceId: "mac"))
+        XCTAssertEqual(resolvedNewMacScope.id, "mac::auto_codex")
+        XCTAssertEqual(resolvedNewMacScope.totalBalanceMicro, 120_000_000)
+        let resolvedNewMacRawScope = try XCTUnwrap(codexBootSwitched.resolveRemotePaygDetail(newMacRawY, selectedDeviceId: "mac"))
+        XCTAssertEqual(resolvedNewMacRawScope.totalBalanceMicro, 120_000_000)
+        XCTAssertNil(codexBootSwitched.resolveRemotePaygDetail(newMacMergedY, selectedDeviceId: "pc"))
+
+        // 2c) Untouched `0%` moving `now + 7d` placeholders must NEVER be exported as `cycleResetMs` on
+        //     either bootstrap list (so refreshing an open 0% 120-Credits detail 60s later keeps it open),
+        //     while a true active-to-zero switch (`mac` moving from active `sharedCodexReset` to `0%`) still fails closed!
+        let soloZeroT0 = nowMs + 13_000
+        let soloZeroPull1: [String: Any] = [
+            "ok": true, "server_seq_ms": soloZeroT0, "next_since_ms": soloZeroT0, "has_more": false,
+            "items": [
+                ["mode": "plaintext", "seq_ms": soloZeroT0, "device_id": "solo", "envelope": [
+                    "schema_version": 1, "device_id": "solo", "device_display_name": "SOLO",
+                    "generated_at_ms": soloZeroT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                        "resets_at_ms": soloZeroT0 + 7 * 86_400_000, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": soloZeroT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": soloZeroT0, "updated_at_ms": soloZeroT0
+                    ]]
+                ]],
+                // Also test `mac` moving to `0%` moving placeholder (true active-to-zero switch from `mergedCredits`):
+                ["mode": "plaintext", "seq_ms": soloZeroT0, "device_id": "mac", "envelope": [
+                    "schema_version": 1, "device_id": "mac", "device_display_name": "MAC",
+                    "generated_at_ms": soloZeroT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                        "resets_at_ms": soloZeroT0 + 7 * 86_400_000, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": soloZeroT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": soloZeroT0, "updated_at_ms": soloZeroT0
+                    ]]
+                ]]
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: soloZeroPull1), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let bootZero1 = try await actor.getBootstrap()
+        let soloMerged1 = try XCTUnwrap(bootZero1.mergedPaygAccounts.first { $0.id == "solo::auto_codex" })
+        let soloRaw1 = try XCTUnwrap(bootZero1.remotePaygAccounts.first { $0.id == "solo::auto_codex" })
+        XCTAssertNil(soloMerged1.cycleResetMs)
+        XCTAssertNil(soloRaw1.cycleResetMs)
+        // True active-to-zero switch on `mac` still fails closed under `"mac"` scope and prefers `pc` in all-devices scope:
+        XCTAssertNil(bootZero1.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "mac"))
+        let resolvedAfterMacZero = try XCTUnwrap(bootZero1.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedAfterMacZero.id, "pc::auto_codex")
+
+        // Refresh `solo` 60s later with moving `0%` `now + 60s + 7d` placeholder: open detail remains available!
+        let soloZeroT1 = soloZeroT0 + 60_000
+        let soloZeroPull2: [String: Any] = [
+            "ok": true, "server_seq_ms": soloZeroT1, "next_since_ms": soloZeroT1, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": soloZeroT1, "device_id": "solo", "envelope": [
+                "schema_version": 1, "device_id": "solo", "device_display_name": "SOLO",
+                "generated_at_ms": soloZeroT1, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": soloZeroT1 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": soloZeroT1
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": soloZeroT0, "updated_at_ms": soloZeroT1
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: soloZeroPull2), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let bootZero2 = try await actor.getBootstrap()
+        let resolvedSoloMerged = try XCTUnwrap(bootZero2.resolveRemotePaygDetail(soloMerged1, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedSoloMerged.totalBalanceMicro, 120_000_000)
+        XCTAssertNil(resolvedSoloMerged.cycleResetMs)
+        let resolvedSoloRaw = try XCTUnwrap(bootZero2.resolveRemotePaygDetail(soloRaw1, selectedDeviceId: "solo"))
+        XCTAssertEqual(resolvedSoloRaw.totalBalanceMicro, 120_000_000)
+        XCTAssertNil(resolvedSoloRaw.cycleResetMs)
+
+        // 2d) After `sharedCodexReset` later expires, re-uploading `mac`'s unchanged mid-cycle `0%` Y observations
+        //     with a fresh `generated_at_ms` (`reuploadAfterExpiry > sharedCodexReset`) must NOT reopen `mac`'s
+        //     switched Y row under `mergedCredits`!
+        let reuploadAfterExpiry = sharedCodexReset + 120_000
+        let macPostExpiryReuploadPull: [String: Any] = [
+            "ok": true, "server_seq_ms": reuploadAfterExpiry, "next_since_ms": reuploadAfterExpiry, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": reuploadAfterExpiry, "device_id": "mac", "envelope": [
+                "schema_version": 1, "device_id": "mac", "device_display_name": "MAC",
+                "generated_at_ms": reuploadAfterExpiry, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": soloZeroT0 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": soloZeroT0
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": soloZeroT0, "updated_at_ms": soloZeroT0
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: macPostExpiryReuploadPull), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let bootAfterMacReupload = try await actor.getBootstrap()
+        let macSplitGroup = try XCTUnwrap(bootAfterMacReupload.mergedPaygAccounts.first { $0.id == "mac::auto_codex" })
+        XCTAssertEqual(macSplitGroup.invalidatedCycleResetMs, distinctMacReset)
+        XCTAssertNil(bootAfterMacReupload.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "mac"))
+        let resolvedAllAfterMacReupload = try XCTUnwrap(bootAfterMacReupload.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedAllAfterMacReupload.id, "pc::auto_codex")
+        XCTAssertEqual(resolvedAllAfterMacReupload.totalBalanceMicro, 710_250_000)
+
+        // 2e) When a merged weekly X cycle (`shortReset`) vanishes mid-cycle on `smac` leaving ONLY a `5h`
+        //     window with a positive future `5h` reset + untagged `Y = 120`, and `smac` refreshes `Y = 119`
+        //     after `shortReset` expires (still `5h`-only), `invalidatedCycleResetMs` persists `shortReset`
+        //     so `openShortX` stays closed under `"smac"` scope and resolves to `"spc"` in all-devices scope!
+        let candidateShortReset = nowMs + 90_000
+        let shortRem = candidateShortReset % 3_600_000
+        let shortReset = (shortRem <= 10_000 || shortRem >= 3_590_000) ? (candidateShortReset + 23_000) : candidateShortReset
+        let shortT0 = shortReset - 80_000
+        let shortSwitchT1 = shortReset - 25_000
+        let shortPostExpT2 = shortReset + 30_000
+        let shortLinkPull: [String: Any] = [
+            "ok": true, "server_seq_ms": shortT0, "next_since_ms": shortT0, "has_more": false,
+            "items": [
+                ["mode": "plaintext", "seq_ms": shortT0, "device_id": "smac", "envelope": [
+                    "schema_version": 1, "device_id": "smac", "device_display_name": "SMAC",
+                    "generated_at_ms": shortT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [
+                        ["plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                         "window_id": "5h", "window_label": "5h", "used_percent": 10,
+                         "resets_at_ms": shortT0 + 4 * 3_600_000, "source": "official_log_snapshot",
+                         "monthly_fee_micro_usd": 0, "observed_at_ms": shortT0],
+                        ["plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                         "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                         "resets_at_ms": shortReset, "source": "official_log_snapshot",
+                         "monthly_fee_micro_usd": 0, "observed_at_ms": shortT0]
+                    ],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": shortT0, "updated_at_ms": shortT0
+                    ]]
+                ]],
+                ["mode": "plaintext", "seq_ms": shortT0, "device_id": "spc", "envelope": [
+                    "schema_version": 1, "device_id": "spc", "device_display_name": "SPC",
+                    "generated_at_ms": shortT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [
+                        ["plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                         "window_id": "5h", "window_label": "5h", "used_percent": 12,
+                         "resets_at_ms": shortT0 + 4 * 3_600_000, "source": "official_log_snapshot",
+                         "monthly_fee_micro_usd": 0, "observed_at_ms": shortT0],
+                        ["plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                         "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                         "resets_at_ms": shortReset, "source": "official_log_snapshot",
+                         "monthly_fee_micro_usd": 0, "observed_at_ms": shortT0]
+                    ],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": shortT0, "updated_at_ms": shortT0
+                    ]]
+                ]]
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: shortLinkPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: shortT0
+        )
+        let shortBoot0 = try await actor.getBootstrap(nowMs: shortT0)
+        let openShortX = try XCTUnwrap(shortBoot0.mergedPaygAccounts.first { $0.deviceDisplayName == "SMAC + SPC" })
+        XCTAssertEqual(openShortX.cycleResetMs, shortReset)
+
+        // Step 1 (`shortSwitchT1 < shortReset`): `smac` sends `5h`-only + untagged `Y = 120`.
+        let smac5hSwitchPull: [String: Any] = [
+            "ok": true, "server_seq_ms": shortSwitchT1, "next_since_ms": shortSwitchT1, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": shortSwitchT1, "device_id": "smac", "envelope": [
+                "schema_version": 1, "device_id": "smac", "device_display_name": "SMAC",
+                "generated_at_ms": shortSwitchT1, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "5h", "window_label": "5h", "used_percent": 3,
+                    "resets_at_ms": shortSwitchT1 + 5 * 3_600_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": shortSwitchT1
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": shortSwitchT1, "updated_at_ms": shortSwitchT1
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: smac5hSwitchPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: shortSwitchT1
+        )
+        let shortBoot1 = try await actor.getBootstrap(nowMs: shortSwitchT1)
+        let smacSplit1 = try XCTUnwrap(shortBoot1.mergedPaygAccounts.first { $0.id == "smac::auto_codex" })
+        XCTAssertEqual(smacSplit1.invalidatedCycleResetMs, shortReset)
+        XCTAssertNil(shortBoot1.resolveRemotePaygDetail(openShortX, selectedDeviceId: "smac"))
+
+        // Step 2 (`shortPostExpT2 > shortReset`): `smac` refreshes `Y = 119` after `shortReset` expired, still `5h`-only!
+        let smac5hRefreshPostExpPull: [String: Any] = [
+            "ok": true, "server_seq_ms": shortPostExpT2, "next_since_ms": shortPostExpT2, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": shortPostExpT2, "device_id": "smac", "envelope": [
+                "schema_version": 1, "device_id": "smac", "device_display_name": "SMAC",
+                "generated_at_ms": shortPostExpT2, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "5h", "window_label": "5h", "used_percent": 4,
+                    "resets_at_ms": shortPostExpT2 + 5 * 3_600_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": shortPostExpT2
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 119_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": shortPostExpT2, "updated_at_ms": shortPostExpT2
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: smac5hRefreshPostExpPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: shortPostExpT2
+        )
+        let shortBoot2 = try await actor.getBootstrap(nowMs: shortPostExpT2)
+        let smacSplit2 = try XCTUnwrap(shortBoot2.mergedPaygAccounts.first { $0.id == "smac::auto_codex" })
+        XCTAssertEqual(smacSplit2.fetchedAtMs, shortPostExpT2)
+        XCTAssertEqual(smacSplit2.invalidatedCycleResetMs, shortReset)
+        XCTAssertNil(shortBoot2.resolveRemotePaygDetail(openShortX, selectedDeviceId: "smac"))
+        let resolvedShortAll = try XCTUnwrap(shortBoot2.resolveRemotePaygDetail(openShortX, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedShortAll.id, "spc::auto_codex")
+        XCTAssertEqual(resolvedShortAll.totalBalanceMicro, 766_000_000)
+
+        // 2f) Open W detail (`wmac` + `wpc` at `wT0`, `wReset = wT0 + 90s`), `wmac` naturally rolls to X
+        //     at `wT0 + 120s` (760), then switches mid-cycle to Y at `wT0 + 240s` (120) while `wpc` stays idle on W (766).
+        //     Open W detail must resolve to `wpc` (766) in all-devices scope and `nil` under `"wmac"`,
+        //     while a fresh tap on `wmac`'s new Y row must resolve to `120` in both scopes!
+        let wBase = nowMs + 14 * 86_400_000
+        let wCandReset = wBase + 90_000
+        let wRem = wCandReset % 3_600_000
+        let wReset = (wRem <= 15_000 || wRem >= 3_585_000) ? (wCandReset + 37_000) : wCandReset
+        let wT0 = wReset - 90_000
+        let wRollT1 = wT0 + 120_000
+        let wRollResetX = wRollT1 + 7 * 86_400_000
+        let wSwitchT2 = wT0 + 240_000
+        let wSwitchCandY = wSwitchT2 + 7 * 86_400_000
+        let wSwitchRemY = wSwitchCandY % 3_600_000
+        let wSwitchResetY = (wSwitchRemY <= 15_000 || wSwitchRemY >= 3_585_000) ? (wSwitchCandY + 37_000) : wSwitchCandY
+
+        let wLinkPull: [String: Any] = [
+            "ok": true, "server_seq_ms": wT0, "next_since_ms": wT0, "has_more": false,
+            "items": [
+                ["mode": "plaintext", "seq_ms": wT0, "device_id": "wmac", "envelope": [
+                    "schema_version": 1, "device_id": "wmac", "device_display_name": "WMAC",
+                    "generated_at_ms": wT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                        "resets_at_ms": wReset, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": wT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": wT0, "updated_at_ms": wT0, "cycle_reset_ms": wReset
+                    ]]
+                ]],
+                ["mode": "plaintext", "seq_ms": wT0, "device_id": "wpc", "envelope": [
+                    "schema_version": 1, "device_id": "wpc", "device_display_name": "WPC",
+                    "generated_at_ms": wT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                        "resets_at_ms": wReset, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": wT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": wT0, "updated_at_ms": wT0, "cycle_reset_ms": wReset
+                    ]]
+                ]]
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: wLinkPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: wT0
+        )
+        let wBoot0 = try await actor.getBootstrap(nowMs: wT0)
+        let openW = try XCTUnwrap(wBoot0.mergedPaygAccounts.first { $0.deviceDisplayName == "WMAC + WPC" })
+
+        let wRollPull: [String: Any] = [
+            "ok": true, "server_seq_ms": wRollT1, "next_since_ms": wRollT1, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": wRollT1, "device_id": "wmac", "envelope": [
+                "schema_version": 1, "device_id": "wmac", "device_display_name": "WMAC",
+                "generated_at_ms": wRollT1, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 2,
+                    "resets_at_ms": wRollResetX, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": wRollT1
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 760_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": wRollT1, "updated_at_ms": wRollT1, "cycle_reset_ms": wRollResetX
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: wRollPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: wRollT1
+        )
+        let wBoot1 = try await actor.getBootstrap(nowMs: wRollT1)
+        let resolvedOpenWAfterRoll = try XCTUnwrap(wBoot1.resolveRemotePaygDetail(openW, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedOpenWAfterRoll.totalBalanceMicro, 760_000_000)
+
+        let wSwitchPull: [String: Any] = [
+            "ok": true, "server_seq_ms": wSwitchT2, "next_since_ms": wSwitchT2, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": wSwitchT2, "device_id": "wmac", "envelope": [
+                "schema_version": 1, "device_id": "wmac", "device_display_name": "WMAC",
+                "generated_at_ms": wSwitchT2, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 1,
+                    "resets_at_ms": wSwitchResetY, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": wSwitchT2
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": wSwitchT2, "updated_at_ms": wSwitchT2, "cycle_reset_ms": wSwitchResetY
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: wSwitchPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: wSwitchT2
+        )
+        let wBoot2 = try await actor.getBootstrap(nowMs: wSwitchT2)
+        let resolvedOpenWAfterY = try XCTUnwrap(wBoot2.resolveRemotePaygDetail(openW, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedOpenWAfterY.id, "wpc::auto_codex")
+        XCTAssertEqual(resolvedOpenWAfterY.totalBalanceMicro, 766_000_000)
+        XCTAssertNil(wBoot2.resolveRemotePaygDetail(openW, selectedDeviceId: "wmac"))
+        let freshTapWmacY = try XCTUnwrap(wBoot2.mergedPaygAccounts.first { $0.id == "wmac::auto_codex" })
+        let resolvedFreshYAll = try XCTUnwrap(wBoot2.resolveRemotePaygDetail(freshTapWmacY, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedFreshYAll.totalBalanceMicro, 120_000_000)
+        let resolvedFreshYMac = try XCTUnwrap(wBoot2.resolveRemotePaygDetail(freshTapWmacY, selectedDeviceId: "wmac"))
+        XCTAssertEqual(resolvedFreshYMac.totalBalanceMicro, 120_000_000)
+
+        // Third device `wwork` joining `wmac` on destination account `Y` clears the merged group's
+        // `invalidatedCycleResetMs`, yet `openW` must still reject `"wmac"` (and `"wwork"`) while
+        // keeping `wpc` (766) in all-devices scope and allowing fresh taps on merged `[wmac, wwork]`.
+        let wWorkT3 = wSwitchT2 + 1_000
+        let wWorkPull: [String: Any] = [
+            "ok": true, "server_seq_ms": wWorkT3, "next_since_ms": wWorkT3, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": wWorkT3, "device_id": "wwork", "envelope": [
+                "schema_version": 1, "device_id": "wwork", "device_display_name": "WWORK",
+                "generated_at_ms": wWorkT3, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 1,
+                    "resets_at_ms": wSwitchResetY, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": wWorkT3
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": wWorkT3, "updated_at_ms": wWorkT3, "cycle_reset_ms": wSwitchResetY
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: wWorkPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: wWorkT3
+        )
+        let wBoot3 = try await actor.getBootstrap(nowMs: wWorkT3)
+        let mergedWmacWork = try XCTUnwrap(wBoot3.mergedPaygAccounts.first { $0.memberIds.contains("wmac::auto_codex") })
+        XCTAssertNil(mergedWmacWork.invalidatedCycleResetMs)
+        let resolvedOpenWWithPeer = try XCTUnwrap(wBoot3.resolveRemotePaygDetail(openW, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedOpenWWithPeer.id, "wpc::auto_codex")
+        XCTAssertEqual(resolvedOpenWWithPeer.totalBalanceMicro, 766_000_000)
+        XCTAssertNil(wBoot3.resolveRemotePaygDetail(openW, selectedDeviceId: "wmac"))
+        XCTAssertNil(wBoot3.resolveRemotePaygDetail(openW, selectedDeviceId: "wwork"))
+        let resolvedFreshMergedYAll = try XCTUnwrap(wBoot3.resolveRemotePaygDetail(mergedWmacWork, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedFreshMergedYAll.totalBalanceMicro, 120_000_000)
+        let resolvedFreshMergedYWmac = try XCTUnwrap(wBoot3.resolveRemotePaygDetail(mergedWmacWork, selectedDeviceId: "wmac"))
+        XCTAssertEqual(resolvedFreshMergedYWmac.totalBalanceMicro, 120_000_000)
+        let resolvedFreshMergedYWwork = try XCTUnwrap(wBoot3.resolveRemotePaygDetail(mergedWmacWork, selectedDeviceId: "wwork"))
+        XCTAssertEqual(resolvedFreshMergedYWwork.totalBalanceMicro, 120_000_000)
+
+        // 2g) Open `0%` Y detail (`zmac` switched from active `zResetX` to `0%` Y with 120 Credits,
+        //     `cycleResetMs = nil`, `invalidatedCycleResetMs = zResetX`), verify moving `0%` refresh
+        //     keeps it open, and verify returning `zmac` to `41%` `zResetX` (760) fails closed (`nil`)!
+        let zT0 = wSwitchT2 + 60_000
+        let zCandX = zT0 + 4 * 86_400_000 + 1_337_000
+        let zRemX = zCandX % 3_600_000
+        let zResetX = (zRemX <= 15_000 || zRemX >= 3_585_000) ? (zCandX + 37_000) : zCandX
+        let zLinkPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zT0, "next_since_ms": zT0, "has_more": false,
+            "items": [
+                ["mode": "plaintext", "seq_ms": zT0, "device_id": "zmac", "envelope": [
+                    "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                    "generated_at_ms": zT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                        "resets_at_ms": zResetX, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": zT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": zT0, "updated_at_ms": zT0, "cycle_reset_ms": zResetX
+                    ]]
+                ]],
+                ["mode": "plaintext", "seq_ms": zT0, "device_id": "zpc", "envelope": [
+                    "schema_version": 1, "device_id": "zpc", "device_display_name": "ZPC",
+                    "generated_at_ms": zT0, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 40,
+                        "resets_at_ms": zResetX, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": zT0
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 766_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": zT0, "updated_at_ms": zT0, "cycle_reset_ms": zResetX
+                    ]]
+                ]]
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zLinkPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zT0
+        )
+        let zZeroT1 = zT0 + 60_000
+        let zZeroPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zZeroT1, "next_since_ms": zZeroT1, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zZeroT1, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zZeroT1, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": zZeroT1 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zZeroT1
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zZeroT1, "updated_at_ms": zZeroT1
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zZeroPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zZeroT1
+        )
+        let zBoot1 = try await actor.getBootstrap(nowMs: zZeroT1)
+        let openZeroY = try XCTUnwrap(zBoot1.mergedPaygAccounts.first { $0.id == "zmac::auto_codex" })
+        XCTAssertNil(openZeroY.cycleResetMs)
+        XCTAssertEqual(openZeroY.invalidatedCycleResetMs, zResetX)
+
+        // Moving `0%` refresh 30s later preserves `openZeroY`:
+        let zZeroT2 = zZeroT1 + 30_000
+        let zZeroRefreshPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zZeroT2, "next_since_ms": zZeroT2, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zZeroT2, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zZeroT2, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": zZeroT2 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zZeroT2
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zZeroT1, "updated_at_ms": zZeroT2
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zZeroRefreshPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zZeroT2
+        )
+        let zBoot2 = try await actor.getBootstrap(nowMs: zZeroT2)
+        let resolvedZeroRefreshAll = try XCTUnwrap(zBoot2.resolveRemotePaygDetail(openZeroY, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedZeroRefreshAll.totalBalanceMicro, 120_000_000)
+        let resolvedZeroRefreshMac = try XCTUnwrap(zBoot2.resolveRemotePaygDetail(openZeroY, selectedDeviceId: "zmac"))
+        XCTAssertEqual(resolvedZeroRefreshMac.totalBalanceMicro, 120_000_000)
+
+        // Returning `zmac` to confirmed `41%` `zResetX` (760) fails closed (`nil`) in both scopes for `openZeroY`!
+        let zReturnT3 = zZeroT1 + 60_000
+        let zReturnPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zReturnT3, "next_since_ms": zReturnT3, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zReturnT3, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zReturnT3, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 41,
+                    "resets_at_ms": zResetX, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zReturnT3
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 760_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zReturnT3, "updated_at_ms": zReturnT3, "cycle_reset_ms": zResetX
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zReturnPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zReturnT3
+        )
+        let zBoot3 = try await actor.getBootstrap(nowMs: zReturnT3)
+        XCTAssertNil(zBoot3.resolveRemotePaygDetail(openZeroY, selectedDeviceId: nil))
+        XCTAssertNil(zBoot3.resolveRemotePaygDetail(openZeroY, selectedDeviceId: "zmac"))
+
+        // Also verify: if an opened `0%` Y detail first gains positive Y usage (`zResetY`, 118)
+        // and then switches mid-cycle to `0%` Z (`invalidatedCycleResetMs = zResetY`, 90), the
+        // positive Y transition stays open while the subsequent switch to Z fails closed (`nil`).
+        let zZeroT4 = zReturnT3 + 15_000
+        let zZeroAgainPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zZeroT4, "next_since_ms": zZeroT4, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zZeroT4, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zZeroT4, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": zZeroT4 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zZeroT4
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 120_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zZeroT4, "updated_at_ms": zZeroT4
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zZeroAgainPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zZeroT4
+        )
+        let zBoot4 = try await actor.getBootstrap(nowMs: zZeroT4)
+        let openZeroY2 = try XCTUnwrap(zBoot4.mergedPaygAccounts.first { $0.id == "zmac::auto_codex" })
+
+        let zPosT5 = zZeroT4 + 15_000
+        let zCandY = zPosT5 + 6 * 86_400_000 + 2_222_000
+        let zRemY = zCandY % 3_600_000
+        let zResetY = (zRemY <= 15_000 || zRemY >= 3_585_000) ? (zCandY + 37_000) : zCandY
+        let zPosYPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zPosT5, "next_since_ms": zPosT5, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zPosT5, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zPosT5, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 5,
+                    "resets_at_ms": zResetY, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zPosT5
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 118_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zPosT5, "updated_at_ms": zPosT5, "cycle_reset_ms": zResetY
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zPosYPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zPosT5
+        )
+        let zBoot5 = try await actor.getBootstrap(nowMs: zPosT5)
+        let resolvedPosYAll = try XCTUnwrap(zBoot5.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedPosYAll.totalBalanceMicro, 118_000_000)
+        let resolvedPosYMac = try XCTUnwrap(zBoot5.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: "zmac"))
+        XCTAssertEqual(resolvedPosYMac.totalBalanceMicro, 118_000_000)
+
+        let zSwitchZT6 = zPosT5 + 15_000
+        let zSwitchZPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zSwitchZT6, "next_since_ms": zSwitchZT6, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": zSwitchZT6, "device_id": "zmac", "envelope": [
+                "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                "generated_at_ms": zSwitchZT6, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 0,
+                    "resets_at_ms": zSwitchZT6 + 7 * 86_400_000, "source": "official_log_snapshot",
+                    "monthly_fee_micro_usd": 0, "observed_at_ms": zSwitchZT6
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 90_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": zSwitchZT6, "updated_at_ms": zSwitchZT6
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zSwitchZPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zSwitchZT6
+        )
+        let zBoot6 = try await actor.getBootstrap(nowMs: zSwitchZT6)
+        XCTAssertNil(zBoot6.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: nil))
+        XCTAssertNil(zBoot6.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: "zmac"))
+
+        // Even when `zmac` switches to a distinct positive `zResetZ` (90) and merges with a third
+        // device `zwork` on `zResetZ` (clearing the merged group's `invalidatedCycleResetMs`),
+        // `openZeroY2` must still fail closed in all scopes while a fresh tap on `[zmac, zwork]` works.
+        let zPosZT7 = zSwitchZT6 + 15_000
+        let zCandZ = zPosZT7 + 5 * 86_400_000 + 2_777_000
+        let zRemZ = zCandZ % 3_600_000
+        let zResetZ = (zRemZ <= 15_000 || zRemZ >= 3_585_000) ? (zCandZ + 37_000) : zCandZ
+        let zMergedZPull: [String: Any] = [
+            "ok": true, "server_seq_ms": zPosZT7, "next_since_ms": zPosZT7, "has_more": false,
+            "items": [
+                ["mode": "plaintext", "seq_ms": zPosZT7, "device_id": "zmac", "envelope": [
+                    "schema_version": 1, "device_id": "zmac", "device_display_name": "ZMAC",
+                    "generated_at_ms": zPosZT7, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 9,
+                        "resets_at_ms": zResetZ, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": zPosZT7
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 90_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": zPosZT7, "updated_at_ms": zPosZT7, "cycle_reset_ms": zResetZ
+                    ]]
+                ]],
+                ["mode": "plaintext", "seq_ms": zPosZT7, "device_id": "zwork", "envelope": [
+                    "schema_version": 1, "device_id": "zwork", "device_display_name": "ZWORK",
+                    "generated_at_ms": zPosZT7, "since_watermark_ms": 0, "hourly_deltas": [],
+                    "subscription_snapshots": [[
+                        "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                        "window_id": "7d", "window_label": "7d", "used_percent": 9,
+                        "resets_at_ms": zResetZ, "source": "official_log_snapshot",
+                        "monthly_fee_micro_usd": 0, "observed_at_ms": zPosZT7
+                    ]],
+                    "payg_snapshots": [[
+                        "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                        "enabled": true, "currency": "CREDITS", "total_balance_micro": 90_000_000,
+                        "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                        "fetched_at_ms": zPosZT7, "updated_at_ms": zPosZT7, "cycle_reset_ms": zResetZ
+                    ]]
+                ]]
+            ]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: zMergedZPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: zPosZT7
+        )
+        let zBoot7 = try await actor.getBootstrap(nowMs: zPosZT7)
+        let mergedZmacWork = try XCTUnwrap(zBoot7.mergedPaygAccounts.first { $0.memberIds.contains("zmac::auto_codex") })
+        XCTAssertNil(mergedZmacWork.invalidatedCycleResetMs)
+        XCTAssertNil(zBoot7.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: nil))
+        XCTAssertNil(zBoot7.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: "zmac"))
+        XCTAssertNil(zBoot7.resolveRemotePaygDetail(openZeroY2, selectedDeviceId: "zwork"))
+        let resolvedFreshZAll = try XCTUnwrap(zBoot7.resolveRemotePaygDetail(mergedZmacWork, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedFreshZAll.totalBalanceMicro, 90_000_000)
+        let resolvedFreshZZmac = try XCTUnwrap(zBoot7.resolveRemotePaygDetail(mergedZmacWork, selectedDeviceId: "zmac"))
+        XCTAssertEqual(resolvedFreshZZmac.totalBalanceMicro, 90_000_000)
+        let resolvedFreshZZwork = try XCTUnwrap(zBoot7.resolveRemotePaygDetail(mergedZmacWork, selectedDeviceId: "zwork"))
+        XCTAssertEqual(resolvedFreshZZwork.totalBalanceMicro, 90_000_000)
+
+        // Control: natural consecutive weekly rollover (`nextWeekReset >= sharedCodexReset + 7d`) after `sharedCodexReset` expires.
+        let rolloverNow = sharedCodexReset + 600_000
+        let nextWeekReset = rolloverNow + 7 * 86_400_000
+        let codexRolloverPull: [String: Any] = [
+            "ok": true, "server_seq_ms": rolloverNow, "next_since_ms": rolloverNow, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": rolloverNow, "device_id": "pc", "envelope": [
+                "schema_version": 1, "device_id": "pc", "device_display_name": "PC",
+                "generated_at_ms": rolloverNow, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [[
+                    "plan_id": "auto_codex", "provider_id": "codex", "plan_name": "ChatGPT Pro",
+                    "window_id": "7d", "window_label": "7d", "used_percent": 3,
+                    "resets_at_ms": nextWeekReset, "source": "official_cli", "monthly_fee_micro_usd": 200_000_000,
+                    "observed_at_ms": rolloverNow
+                ]],
+                "payg_snapshots": [[
+                    "account_id": "auto_codex", "provider_id": "codex", "account_name": "Codex Credits",
+                    "enabled": true, "currency": "CREDITS", "total_balance_micro": 695_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": rolloverNow, "updated_at_ms": rolloverNow,
+                    "cycle_reset_ms": nextWeekReset
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: codexRolloverPull), encoding: .utf8)!,
+            e2eePassphrase: nil,
+            nowMs: rolloverNow
+        )
+        let codexBootRolled = try await actor.getBootstrap(nowMs: rolloverNow)
+        let resolvedCodexRolled = try XCTUnwrap(codexBootRolled.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedCodexRolled.id, "pc::auto_codex")
+        XCTAssertEqual(resolvedCodexRolled.totalBalanceMicro, 695_000_000)
+        let resolvedCodexRolledPc = try XCTUnwrap(codexBootRolled.resolveRemotePaygDetail(mergedCredits, selectedDeviceId: "pc"))
+        XCTAssertEqual(resolvedCodexRolledPc.totalBalanceMicro, 695_000_000)
+
+        // 3) If anchor `mac` switches from key_X to key_Y while `pc` stays on key_X, an open detail on key_X
+        //    follows `pc` (key_X) in all-devices scope and returns `nil` under `mac` scope.
+        let dsPull1: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 20_000, "next_since_ms": nowMs + 20_000, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": nowMs + 19_000, "device_id": "mac", "envelope": [
+                "schema_version": 1, "device_id": "mac", "device_display_name": "MAC",
+                "generated_at_ms": nowMs + 19_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek", "enabled": true, "currency": "CNY",
+                    "total_balance_micro": 80_000_000, "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": nowMs + 18_000, "updated_at_ms": nowMs + 19_000,
+                    "account_key": "v1:key_x"
+                ]]
+            ]], ["mode": "plaintext", "seq_ms": nowMs + 20_000, "device_id": "pc", "envelope": [
+                "schema_version": 1, "device_id": "pc", "device_display_name": "PC",
+                "generated_at_ms": nowMs + 20_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek", "enabled": true, "currency": "CNY",
+                    "total_balance_micro": 75_000_000, "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": nowMs + 19_500, "updated_at_ms": nowMs + 20_000,
+                    "account_key": "v1:key_x"
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: dsPull1), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let dsBoot1 = try await actor.getBootstrap()
+        let openMergedKeyX = try XCTUnwrap(dsBoot1.mergedPaygAccounts.first { $0.providerId == "deepseek_harness" })
+        XCTAssertEqual(openMergedKeyX.id, "mac::auto_deepseek_harness")
+
+        let dsPull2: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 30_000, "next_since_ms": nowMs + 30_000, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": nowMs + 30_000, "device_id": "mac", "envelope": [
+                "schema_version": 1, "device_id": "mac", "device_display_name": "MAC",
+                "generated_at_ms": nowMs + 30_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek Work", "enabled": true, "currency": "CNY",
+                    "total_balance_micro": 200_000_000, "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": nowMs + 29_000, "updated_at_ms": nowMs + 30_000,
+                    "account_key": "v1:key_y"
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: dsPull2), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let dsBoot2 = try await actor.getBootstrap()
+        let resolvedAfterKeySwitch = try XCTUnwrap(dsBoot2.resolveRemotePaygDetail(openMergedKeyX, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedAfterKeySwitch.id, "pc::auto_deepseek_harness")
+        XCTAssertEqual(resolvedAfterKeySwitch.accountKey, "v1:key_x")
+        XCTAssertEqual(resolvedAfterKeySwitch.totalBalanceMicro, 75_000_000)
+        XCTAssertNil(dsBoot2.resolveRemotePaygDetail(openMergedKeyX, selectedDeviceId: "mac"))
+
+        // 4) If `pc` ALSO switches away from key_X (leaving zero members on key_X), detail resolves to `nil`
+        //    rather than jumping to `mac` or `pc`'s incompatible key_Y/key_Z rows.
+        let dsPull3: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 40_000, "next_since_ms": nowMs + 40_000, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": nowMs + 40_000, "device_id": "pc", "envelope": [
+                "schema_version": 1, "device_id": "pc", "device_display_name": "PC",
+                "generated_at_ms": nowMs + 40_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek Z", "enabled": true, "currency": "CNY",
+                    "total_balance_micro": 10_000_000, "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": nowMs + 39_000, "updated_at_ms": nowMs + 40_000,
+                    "account_key": "v1:key_z"
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: dsPull3), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let dsBoot3 = try await actor.getBootstrap()
+        XCTAssertNil(dsBoot3.resolveRemotePaygDetail(openMergedKeyX, selectedDeviceId: nil))
+
+        // 5) If anchor `mac` keeps its row ID (`auto_deepseek_harness`) on a manual/unverified edit (`account_key: nil`)
+        //    while `pc` still reports proven `v1:key_x`, `resolveRemotePaygDetail` prefers `pc`'s proven `v1:key_x`
+        //    in all-devices scope and fails closed (`nil`) under `mac` scope instead of treating `nil` as a wildcard!
+        let dsPull4: [String: Any] = [
+            "ok": true, "server_seq_ms": nowMs + 50_000, "next_since_ms": nowMs + 50_000, "has_more": false,
+            "items": [["mode": "plaintext", "seq_ms": nowMs + 49_000, "device_id": "mac", "envelope": [
+                "schema_version": 1, "device_id": "mac", "device_display_name": "MAC",
+                "generated_at_ms": nowMs + 49_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek Unverified", "enabled": true,
+                    "monthly_budget_micro_usd": 30_000_000,
+                    "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "updated_at_ms": nowMs + 49_000
+                ]]
+            ]], ["mode": "plaintext", "seq_ms": nowMs + 50_000, "device_id": "pc", "envelope": [
+                "schema_version": 1, "device_id": "pc", "device_display_name": "PC",
+                "generated_at_ms": nowMs + 50_000, "since_watermark_ms": 0, "hourly_deltas": [],
+                "subscription_snapshots": [],
+                "payg_snapshots": [[
+                    "account_id": "auto_deepseek_harness", "provider_id": "deepseek_harness",
+                    "account_name": "DeepSeek Proven X", "enabled": true, "currency": "CNY",
+                    "total_balance_micro": 64_000_000, "today_cost_micro_usd": 0, "month_cost_micro_usd": 0,
+                    "fetched_at_ms": nowMs + 49_500, "updated_at_ms": nowMs + 50_000,
+                    "account_key": "v1:key_x"
+                ]]
+            ]]]
+        ]
+        _ = try await actor.ingestPullResponse(
+            bodyJSON: String(data: try JSONSerialization.data(withJSONObject: dsPull4), encoding: .utf8)!,
+            e2eePassphrase: nil
+        )
+        let dsBoot4 = try await actor.getBootstrap()
+        let resolvedAfterAnchorKeyLoss = try XCTUnwrap(dsBoot4.resolveRemotePaygDetail(openMergedKeyX, selectedDeviceId: nil))
+        XCTAssertEqual(resolvedAfterAnchorKeyLoss.id, "pc::auto_deepseek_harness")
+        XCTAssertEqual(resolvedAfterAnchorKeyLoss.accountKey, "v1:key_x")
+        XCTAssertEqual(resolvedAfterAnchorKeyLoss.totalBalanceMicro, 64_000_000)
+        XCTAssertNil(dsBoot4.resolveRemotePaygDetail(openMergedKeyX, selectedDeviceId: "mac"))
+    }
+
+    @MainActor
+    func testPaygAutoKeyEditPreservesRowAndProviderMovePurgesOldBalance() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let actor = try CoreClientActor(
+            dbPath: tempDir.appendingPathComponent("payg-edit.sqlite").path,
+            localDeviceName: "iPhone-Edit-Test",
+            snapshotURL: tempDir.appendingPathComponent("widget.json")
+        )
+        let nowMs: Int64 = 1_763_265_600_000
+        let keySuite = "tokenvane.payg.edit.\(UUID().uuidString)"
+        let keyDefaults = UserDefaults(suiteName: keySuite)!
+        defer { keyDefaults.removePersistentDomain(forName: keySuite) }
+        let memSecrets = InMemorySecretStore()
+        let editStore = AppStore(
+            core: actor,
+            secrets: memSecrets,
+            syncCoordinator: nil,
+            resetNotifier: QuotaResetNotifier(userDefaults: keyDefaults, installCenterDelegate: false),
+            userDefaults: keyDefaults
+        )
+        _ = try await actor.applyOfficialBalancePayload(
+            providerId: "deepseek_harness",
+            endpoint: "https://api.deepseek.com/user/balance",
+            bodyJSON: #"{"balance_infos":[{"currency":"CNY","total_balance":"42.50"}]}"#,
+            apiKey: "sk-old-ds",
+            nowMs: nowMs + 41_000
+        )
+        await editStore.reloadAllData()
+        let initialAccounts = editStore.paygAccounts
+        let autoDs = try XCTUnwrap(initialAccounts.first { $0.account.accountId == "auto_deepseek_harness" })
+        XCTAssertEqual(autoDs.officialBalance?.totalBalanceMicro, 42_500_000)
+
+        let editedAuto = PaygAccountDTO(
+            accountId: "auto_deepseek_harness",
+            providerId: "deepseek_harness",
+            accountName: "DeepSeek Auto Edited",
+            enabled: true,
+            manualBalanceMicroUsd: nil,
+            balanceAnchorMs: nil,
+            monthlyBudgetMicroUsd: nil,
+            isAuto: false,
+            updatedAtMs: nowMs + 42_000
+        )
+        let savedAuto = await editStore.upsertPaygAccount(editedAuto, apiKey: "sk-new-ds")
+        XCTAssertTrue(savedAuto)
+        let afterAutoList = editStore.paygAccounts
+        let afterAutoKeyEdit = try XCTUnwrap(afterAutoList.first { $0.account.accountId == "auto_deepseek_harness" })
+        XCTAssertNil(afterAutoKeyEdit.officialBalance, "old key balance cleared")
+        XCTAssertEqual(try memSecrets.loadSecret(account: editedAuto.apiKeySlot), "sk-new-ds", "row and key preserved")
+
+        // Replace auto_deepseek_harness with manual_1 on deepseek_harness + new balance, then move manual_1 to kimi_code.
+        let manualOnDs = PaygAccountDTO(
+            accountId: "manual_1",
+            providerId: "deepseek_harness",
+            accountName: "Manual DS",
+            enabled: true,
+            manualBalanceMicroUsd: nil,
+            balanceAnchorMs: nil,
+            monthlyBudgetMicroUsd: nil,
+            isAuto: false,
+            updatedAtMs: nowMs + 43_000
+        )
+        let savedManualDs = await editStore.upsertPaygAccount(manualOnDs, apiKey: "sk-manual-ds")
+        XCTAssertTrue(savedManualDs)
+        _ = try await actor.applyOfficialBalancePayload(
+            providerId: "deepseek_harness",
+            endpoint: "https://api.deepseek.com/user/balance",
+            bodyJSON: #"{"balance_infos":[{"currency":"CNY","total_balance":"66.00"}]}"#,
+            apiKey: "sk-manual-ds",
+            nowMs: nowMs + 44_000
+        )
+        await editStore.reloadAllData()
+        let beforeMoveIds = editStore.paygAccounts.map(\.account.accountId)
+        XCTAssertEqual(beforeMoveIds, ["manual_1"])
+
+        let movedToKimi = PaygAccountDTO(
+            accountId: "manual_1",
+            providerId: "kimi_code",
+            accountName: "Manual Kimi",
+            enabled: true,
+            manualBalanceMicroUsd: nil,
+            balanceAnchorMs: nil,
+            monthlyBudgetMicroUsd: nil,
+            isAuto: false,
+            updatedAtMs: nowMs + 45_000
+        )
+        let savedMoved = await editStore.upsertPaygAccount(movedToKimi, apiKey: "")
+        XCTAssertTrue(savedMoved)
+        let afterMoveAccounts = editStore.paygAccounts
+        XCTAssertEqual(afterMoveAccounts.map(\.account.accountId), ["manual_1"], "auto_deepseek_harness must not resurrect")
+        XCTAssertEqual(afterMoveAccounts.first?.account.providerId, "kimi_code")
+        XCTAssertNil(try memSecrets.loadSecret(account: movedToKimi.apiKeySlot))
+
+        // Even when Keychain `saveSecret` throws AFTER moving `manual_1` from `kimi_code` to `qcode`,
+        // `kimi_code`'s cached balance must still be invalidated so `auto_kimi_code` never resurrects!
+        final class FailOnSaveStore: SecretStoring, @unchecked Sendable {
+            let base = InMemorySecretStore()
+            var failOnSlot: KeychainSecretAccount?
+            func saveSecret(_ value: String, account: KeychainSecretAccount) throws {
+                if account == failOnSlot {
+                    throw KeychainStoreError.encodingFailed
+                }
+                try base.saveSecret(value, account: account)
+            }
+            func loadSecret(account: KeychainSecretAccount) throws -> String? { try base.loadSecret(account: account) }
+            func deleteSecret(account: KeychainSecretAccount) throws { try base.deleteSecret(account: account) }
+        }
+        let flakySecrets = FailOnSaveStore()
+        let flakyStore = AppStore(
+            core: actor,
+            secrets: flakySecrets,
+            syncCoordinator: nil,
+            resetNotifier: QuotaResetNotifier(userDefaults: keyDefaults, installCenterDelegate: false),
+            userDefaults: keyDefaults
+        )
+        let savedKimiKey = await flakyStore.upsertPaygAccount(movedToKimi, apiKey: "sk-kimi-1")
+        XCTAssertTrue(savedKimiKey)
+        _ = try await actor.applyOfficialBalancePayload(
+            providerId: "kimi_code",
+            endpoint: "https://api.moonshot.cn/v1/users/me/balance",
+            bodyJSON: #"{"data":{"available_balance":88.0,"voucher_balance":0,"cash_balance":88.0}}"#,
+            apiKey: "sk-kimi-1",
+            nowMs: nowMs + 46_000
+        )
+        await flakyStore.reloadAllData()
+        let flakyInitial = flakyStore.paygAccounts
+        XCTAssertEqual(flakyInitial.first?.officialBalance?.totalBalanceMicro, 88_000_000)
+
+        let moveToQcode = PaygAccountDTO(
+            accountId: "manual_1",
+            providerId: "qcode",
+            accountName: "Manual QCode",
+            enabled: true,
+            manualBalanceMicroUsd: nil,
+            balanceAnchorMs: nil,
+            monthlyBudgetMicroUsd: nil,
+            isAuto: false,
+            updatedAtMs: nowMs + 47_000
+        )
+        flakySecrets.failOnSlot = moveToQcode.apiKeySlot
+        let failedMoveSave = await flakyStore.upsertPaygAccount(moveToQcode, apiKey: "sk-qcode-fail")
+        XCTAssertFalse(failedMoveSave)
+        let afterFailedMove = flakyStore.paygAccounts
+        XCTAssertEqual(afterFailedMove.map(\.account.accountId), ["manual_1"], "auto_kimi_code must not resurrect after failed save on new provider")
+        XCTAssertEqual(afterFailedMove.first?.account.providerId, "qcode")
+
+        // If `invalidateProviderApiKeyChange` itself throws (e.g. DELETE on `provider_balances` aborted),
+        // `upsertPaygAccount` must report `false` and populate `lastErrorMessage` rather than swallowing it.
+        let triggerDbPath = tempDir.appendingPathComponent("payg-inv-fail.sqlite").path
+        let triggerActor = try CoreClientActor(
+            dbPath: triggerDbPath,
+            localDeviceName: "iPhone-Inv-Test",
+            snapshotURL: tempDir.appendingPathComponent("widget-inv.json")
+        )
+        _ = try await triggerActor.applyOfficialBalancePayload(
+            providerId: "deepseek_harness",
+            endpoint: "https://api.deepseek.com/user/balance",
+            bodyJSON: #"{"balance_infos":[{"currency":"CNY","total_balance":"55.00"}]}"#,
+            apiKey: "sk-trigger-old",
+            nowMs: nowMs + 48_000
+        )
+        var rawDb: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(triggerDbPath, &rawDb), SQLITE_OK)
+        if let rawDb {
+            _ = sqlite3_exec(
+                rawDb,
+                "CREATE TRIGGER block_bal_delete BEFORE DELETE ON provider_balances BEGIN SELECT RAISE(ABORT, 'simulated invalidation failure'); END;",
+                nil,
+                nil,
+                nil
+            )
+            sqlite3_close(rawDb)
+        }
+        let invStore = AppStore(
+            core: triggerActor,
+            secrets: InMemorySecretStore(),
+            syncCoordinator: nil,
+            resetNotifier: QuotaResetNotifier(userDefaults: keyDefaults, installCenterDelegate: false),
+            userDefaults: keyDefaults
+        )
+        await invStore.reloadAllData()
+        let invSucceeded = await invStore.upsertPaygAccount(editedAuto, apiKey: "sk-trigger-new")
+        XCTAssertFalse(invSucceeded, "invalidation failure must not report success")
+        let reportedErr = invStore.lastErrorMessage
+        XCTAssertNotNil(reportedErr)
     }
 
     private func encryptEnvelopeForTest(

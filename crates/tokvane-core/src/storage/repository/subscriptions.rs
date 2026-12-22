@@ -379,167 +379,14 @@ impl Storage {
         tz_offset_minutes: i32,
     ) -> CoreResult<Vec<PaygAccountStatus>> {
         self.with_conn_mut(|conn| {
-            let balances = {
-                let mut stmt = conn.prepare(
-                    r#"
-                    SELECT provider_id, currency, total_balance_micro, granted_balance_micro,
-                           topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
-                           fetched_at_ms
-                    FROM provider_balances
-                    WHERE UPPER(currency) != 'QUOTA'
-                    ORDER BY provider_id ASC
-                    "#,
-                )?;
-                let rows = stmt.query_map([], |row| {
-                    Ok(ProviderBalanceSnapshot {
-                        provider_id: row.get(0)?,
-                        currency: row.get(1)?,
-                        total_balance_micro: row.get(2)?,
-                        granted_balance_micro: row.get(3)?,
-                        topped_up_balance_micro: row.get(4)?,
-                        daily_quota_used_micro: row.get(5)?,
-                        daily_quota_limit_micro: row.get(6)?,
-                        fetched_at_ms: row.get(7)?,
-                    })
-                })?;
-                let mut map: HashMap<String, ProviderBalanceSnapshot> = HashMap::new();
-                for row in rows {
-                    let bal = row?;
-                    sync_auto_payg_for_balance_conn(conn, &bal)?;
-                    map.insert(bal.provider_id.to_ascii_lowercase(), bal);
-                }
-                map
-            };
-
-            let accounts = {
-                let mut stmt = conn.prepare(
-                    r#"
-                    SELECT account_id, provider_id, account_name, enabled,
-                           manual_balance_micro_usd, balance_anchor_ms, monthly_budget_micro_usd,
-                           is_auto, updated_at_ms
-                    FROM payg_accounts
-                    WHERE user_dismissed = 0
-                    ORDER BY enabled DESC, provider_id ASC, updated_at_ms DESC
-                    "#,
-                )?;
-                let rows = stmt.query_map([], |row| {
-                    Ok(PaygAccount {
-                        account_id: row.get(0)?,
-                        provider_id: row.get(1)?,
-                        account_name: row.get(2)?,
-                        enabled: row.get::<_, i64>(3)? != 0,
-                        manual_balance_micro_usd: row.get(4)?,
-                        balance_anchor_ms: row.get(5)?,
-                        monthly_budget_micro_usd: row.get(6)?,
-                        is_auto: row.get::<_, i64>(7)? != 0,
-                        updated_at_ms: row.get(8)?,
-                    })
-                })?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-
-            let (today_start_ms, month_start_ms) =
-                crate::analytics::local_day_bounds_ms(now_ms, tz_offset_minutes);
-            let today_bucket_start = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
-            let month_bucket_start = month_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
-
-            let mut today_costs: HashMap<String, i64> = HashMap::new();
-            {
-                let mut stmt = conn.prepare(
-                    r#"
-                    SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
-                    FROM usage_hourly_rollups
-                    WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2
-                    GROUP BY LOWER(provider_id)
-                    "#,
-                )?;
-                let rows = stmt.query_map(params![today_bucket_start, now_ms], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })?;
-                for row in rows {
-                    let (pid, cost) = row?;
-                    today_costs.insert(pid, cost);
-                }
-            }
-
-            let mut month_costs: HashMap<String, i64> = HashMap::new();
-            {
-                let mut stmt = conn.prepare(
-                    r#"
-                    SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
-                    FROM usage_hourly_rollups
-                    WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2
-                    GROUP BY LOWER(provider_id)
-                    "#,
-                )?;
-                let rows = stmt.query_map(params![month_bucket_start, now_ms], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })?;
-                for row in rows {
-                    let (pid, cost) = row?;
-                    month_costs.insert(pid, cost);
-                }
-            }
-
-            let has_raw_events: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)",
-                [],
-                |r| r.get(0),
+            let mut own = query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false)?;
+            crate::account_quota::apply_shared_account_balances(
+                conn,
+                &mut own,
+                now_ms,
+                tz_offset_minutes,
             )?;
-
-            let mut statuses = Vec::with_capacity(accounts.len());
-            for account in accounts {
-                let key = account.provider_id.to_ascii_lowercase();
-                let official_balance = balances.get(&key).cloned();
-                let today_cost_micro_usd = *today_costs.get(&key).unwrap_or(&0);
-                let month_cost_micro_usd = *month_costs.get(&key).unwrap_or(&0);
-
-                let remaining_manual_balance_micro_usd =
-                    if let Some(initial) = account.manual_balance_micro_usd {
-                        let anchor = account.balance_anchor_ms.unwrap_or(0);
-                        let spent_since: i64 = if has_raw_events {
-                            conn.query_row(
-                                r#"
-                                SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)
-                                FROM usage_events
-                                WHERE LOWER(provider_id) = ?1 AND timestamp_ms >= ?2 AND timestamp_ms <= ?3
-                                "#,
-                                params![key, anchor, now_ms],
-                                |r| r.get(0),
-                            )?
-                        } else {
-                            let aligned_anchor = anchor.div_euclid(HOUR_MS) * HOUR_MS;
-                            conn.query_row(
-                                r#"
-                                SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)
-                                FROM usage_hourly_rollups
-                                WHERE LOWER(provider_id) = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
-                                "#,
-                                params![key, aligned_anchor, now_ms],
-                                |r| r.get(0),
-                            )?
-                        };
-                        Some(initial - spent_since)
-                    } else {
-                        None
-                    };
-
-                let budget_used_percent = account
-                    .monthly_budget_micro_usd
-                    .filter(|&budget| budget > 0)
-                    .map(|budget| (month_cost_micro_usd as f64 / budget as f64) * 100.0);
-
-                statuses.push(PaygAccountStatus {
-                    account,
-                    official_balance,
-                    remaining_manual_balance_micro_usd,
-                    today_cost_micro_usd,
-                    month_cost_micro_usd,
-                    budget_used_percent,
-                });
-            }
-
-            Ok(statuses)
+            Ok(own.into_iter().map(|(status, _, _)| status).collect())
         })
     }
 
@@ -550,7 +397,12 @@ impl Storage {
         if rate_limits.is_empty() {
             return Ok(());
         }
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = rate_limits
+            .iter()
+            .map(|o| o.observed_at_ms)
+            .max()
+            .unwrap_or(0)
+            .max(Utc::now().timestamp_millis());
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut rate_limit_providers: BTreeSet<String> = BTreeSet::new();
@@ -596,7 +448,6 @@ impl Storage {
             if is_outdated {
                 return Ok(false);
             }
-            super::providers::upsert_provider_balance_conn(&tx, balance)?;
             // Keys of the Moonshot platform have a balance in money and no plan. Any plan data stems from another
             // key then, even if it was stored before accounts were tracked.
             let is_platform_key = provider_id == provider_ids::KIMI_CODE
@@ -614,6 +465,9 @@ impl Storage {
                     SELECT EXISTS (
                         SELECT 1 FROM observed_rate_limits
                         WHERE provider_id = ?1 AND (source = 'official_api' OR window_name = 'tier_hint') AND account_key != ?2
+                    ) OR EXISTS (
+                        SELECT 1 FROM provider_balances
+                        WHERE provider_id = ?1 AND account_key != ?2
                     )
                     "#,
                     params![provider_id, account_key],
@@ -629,6 +483,7 @@ impl Storage {
                     params![provider_id, account_key],
                 )?;
             }
+            super::providers::upsert_provider_balance_with_key_conn(&tx, balance, account_key)?;
             if has_changed_account {
                 // The plan and its fee were read off the previous account. If this one has a plan, it is
                 // discovered below.
@@ -671,7 +526,12 @@ impl Storage {
         if trimmed_provider.is_empty() || trimmed_source.is_empty() {
             return Ok(());
         }
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = rate_limits
+            .iter()
+            .map(|o| o.observed_at_ms)
+            .max()
+            .unwrap_or(0)
+            .max(Utc::now().timestamp_millis());
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut incoming_windows: std::collections::HashSet<String> =
@@ -727,6 +587,708 @@ fn prune_vanished_rate_limits_conn(
     Ok(())
 }
 
+fn long_cycle_duration_ms(window_name: &str, window_minutes: Option<i64>) -> i64 {
+    if let Some(m) = window_minutes.filter(|&m| m >= 9_600) {
+        return m.saturating_mul(60_000);
+    }
+    let lower = window_name.to_ascii_lowercase();
+    if lower.contains("month") || lower.contains("30d") {
+        30 * DAY_MS
+    } else {
+        7 * DAY_MS
+    }
+}
+
+fn cycles_overlap_but_disagree(
+    reset_a: i64,
+    dur_a_ms: i64,
+    obs_a_ms: i64,
+    reset_b: i64,
+    dur_b_ms: i64,
+    obs_b_ms: i64,
+) -> bool {
+    if (reset_a - reset_b).abs() <= 5_000 {
+        return false;
+    }
+    let ref_ms = obs_a_ms.max(obs_b_ms);
+    if reset_a > ref_ms.saturating_add(5_000) && reset_b > ref_ms.saturating_add(5_000) {
+        return true;
+    }
+    let start_a = reset_a.saturating_sub(dur_a_ms);
+    let start_b = reset_b.saturating_sub(dur_b_ms);
+    let tol_a = if dur_a_ms <= 8 * DAY_MS { 60_000 } else { 2 * DAY_MS };
+    let tol_b = if dur_b_ms <= 8 * DAY_MS { 60_000 } else { 2 * DAY_MS };
+    // Two long cycles of the same account cannot end strictly inside each other's active span.
+    let b_inside_a =
+        reset_b > start_a.saturating_add(tol_a) && reset_b < reset_a.saturating_sub(5_000);
+    let a_inside_b =
+        reset_a > start_b.saturating_add(tol_b) && reset_a < reset_b.saturating_sub(5_000);
+    b_inside_a || a_inside_b
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProviderCyclePoolState {
+    active_reset_ms: Option<i64>,
+    active_duration_ms: Option<i64>,
+    active_observed_at_ms: Option<i64>,
+    switched_at_ms: Option<i64>,
+}
+
+fn load_provider_cycle_pool_state_conn(
+    conn: &Connection,
+    provider_id: &str,
+    pool_key: &str,
+) -> CoreResult<ProviderCyclePoolState> {
+    let normalized = provider_id.trim().to_ascii_lowercase();
+    if let Some(state) = conn
+        .query_row(
+            r#"
+            SELECT active_reset_ms, active_duration_ms, active_observed_at_ms, switched_at_ms
+            FROM provider_cycle_state
+            WHERE provider_id = ?1 AND pool_key = ?2
+            "#,
+            params![normalized, pool_key],
+            |r| {
+                Ok(ProviderCyclePoolState {
+                    active_reset_ms: r.get(0)?,
+                    active_duration_ms: r.get(1)?,
+                    active_observed_at_ms: r.get(2)?,
+                    switched_at_ms: r.get(3)?,
+                })
+            },
+        )
+        .optional()?
+    {
+        if state.active_reset_ms.is_some()
+            || state.active_observed_at_ms.is_some()
+            || state.switched_at_ms.is_some()
+        {
+            return Ok(state);
+        }
+    }
+
+    // Fallback to any informative (`used_percent > 0`, `resets_at_ms > observed_at_ms`) row in
+    // `observed_rate_limits` if `provider_cycle_state` has not been populated yet.
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT window_name, window_minutes, used_percent, observed_at_ms, resets_at_ms
+        FROM observed_rate_limits
+        WHERE LOWER(provider_id) = ?1 AND account_key IS NULL
+        "#,
+    )?;
+    let rows = stmt.query_map(params![normalized], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, f64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    let mut best: Option<(i64, i64, i64)> = None;
+    for row in rows {
+        let (wname, wmins, used_pct, obs_ms, reset_opt) = row?;
+        if !used_pct.is_finite() || used_pct <= 0.0 {
+            continue;
+        }
+        if crate::account_quota::long_cycle_pool_key(&wname, wmins).as_deref() != Some(pool_key) {
+            continue;
+        }
+        let Some(reset_ms) = reset_opt.filter(|&ts| ts > obs_ms) else {
+            continue;
+        };
+        if best.is_none_or(|(_, _, prev_obs)| obs_ms >= prev_obs) {
+            best = Some((reset_ms, long_cycle_duration_ms(&wname, wmins), obs_ms));
+        }
+    }
+    Ok(match best {
+        Some((reset_ms, dur_ms, obs_ms)) => ProviderCyclePoolState {
+            active_reset_ms: Some(reset_ms),
+            active_duration_ms: Some(dur_ms),
+            active_observed_at_ms: Some(obs_ms),
+            switched_at_ms: None,
+        },
+        None => ProviderCyclePoolState::default(),
+    })
+}
+
+fn save_provider_cycle_pool_state_conn(
+    conn: &Connection,
+    provider_id: &str,
+    pool_key: &str,
+    state: &ProviderCyclePoolState,
+) -> CoreResult<()> {
+    let normalized = provider_id.trim().to_ascii_lowercase();
+    conn.execute(
+        r#"
+        INSERT INTO provider_cycle_state
+            (provider_id, pool_key, active_reset_ms, active_duration_ms, active_observed_at_ms, switched_at_ms)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(provider_id, pool_key) DO UPDATE SET
+            active_reset_ms = excluded.active_reset_ms,
+            active_duration_ms = excluded.active_duration_ms,
+            active_observed_at_ms = excluded.active_observed_at_ms,
+            switched_at_ms = excluded.switched_at_ms
+        "#,
+        params![
+            normalized,
+            pool_key,
+            state.active_reset_ms,
+            state.active_duration_ms,
+            state.active_observed_at_ms,
+            state.switched_at_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Returns true when an unkeyed cycle-matched balance/clear at `fetched_at_ms` (optionally tagged
+/// with its `cycle_reset_ms`) conflicts with the authoritative running cycle in `provider_cycle_state`
+/// or predates a detected account switch / newer observed cycle without positive cycle proof.
+pub(super) fn unkeyed_balance_conflicts_with_newer_cycle_conn(
+    conn: &Connection,
+    provider_id: &str,
+    fetched_at_ms: i64,
+    cycle_reset_ms: Option<i64>,
+) -> CoreResult<bool> {
+    let state = load_provider_cycle_pool_state_conn(conn, provider_id, "long")?;
+
+    // Positive match with the authoritative active long cycle always succeeds, including across
+    // incomplete window updates (`resets_at = NULL`), `0%` rollover placeholders, and prior reverse switches.
+    if let (Some(bal_reset), Some(sr)) = (cycle_reset_ms, state.active_reset_ms) {
+        if (sr - bal_reset).abs() <= 5_000 {
+            return Ok(false);
+        }
+    }
+
+    if state.switched_at_ms.is_some_and(|sw| fetched_at_ms < sw) {
+        return Ok(true);
+    }
+
+    // When the current account switched into an untouched `0%` state (`active_reset_ms` cleared),
+    // any reading still tagged with a `> 0%` cycle comes from a superseded active-account file.
+    if state.active_reset_ms.is_none() && state.switched_at_ms.is_some() && cycle_reset_ms.is_some()
+    {
+        return Ok(true);
+    }
+
+    if let (Some(sr), Some(obs_ms)) = (state.active_reset_ms, state.active_observed_at_ms) {
+        let dur_ms = state.active_duration_ms.unwrap_or(7 * DAY_MS);
+        match cycle_reset_ms {
+            Some(bal_reset) => {
+                let superseded_conflict = obs_ms >= fetched_at_ms
+                    && bal_reset > obs_ms.saturating_add(5_000)
+                    && (sr - bal_reset).abs() > 5_000;
+                if superseded_conflict
+                    || cycles_overlap_but_disagree(
+                        sr,
+                        dur_ms,
+                        obs_ms,
+                        bal_reset,
+                        dur_ms,
+                        fetched_at_ms,
+                    )
+                {
+                    return Ok(true);
+                }
+            }
+            None => {
+                // An older un-cycled balance cannot be proven to belong to a newer informative cycle.
+                if obs_ms > fetched_at_ms {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn purge_incompatible_cycle_balance_conn(
+    conn: &Connection,
+    provider_id: &str,
+    switch_obs_ms: i64,
+    active_reset_ms: i64,
+) -> CoreResult<()> {
+    let removed = conn.execute(
+        r#"
+        DELETE FROM provider_balances
+        WHERE LOWER(provider_id) = LOWER(?1)
+          AND account_key IS NULL
+          AND fetched_at_ms < ?2
+          AND (
+              cycle_reset_ms IS NULL
+              OR ABS(cycle_reset_ms - ?3) > 5000
+          )
+        "#,
+        params![provider_id, switch_obs_ms, active_reset_ms],
+    )?;
+    if removed > 0 {
+        conn.execute(
+            r#"
+            DELETE FROM payg_accounts
+            WHERE LOWER(provider_id) = LOWER(?1)
+              AND is_auto = 1
+              AND user_dismissed = 0
+              AND manual_balance_micro_usd IS NULL
+              AND monthly_budget_micro_usd IS NULL
+            "#,
+            params![provider_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn maybe_tombstone_balance_on_cycle_switch(
+    conn: &Connection,
+    obs: &ObservedRateLimitWindow,
+) -> CoreResult<()> {
+    if obs.account_key.is_none() && is_matched_by_cycle(&obs.provider_id) {
+        let Some(obs_pool) =
+            crate::account_quota::long_cycle_pool_key(&obs.window_name, obs.window_minutes)
+        else {
+            return Ok(());
+        };
+        // Ignore moving `0%` placeholders and incomplete (`resets_at = NULL`) updates so reliable
+        // cycle state is never erased or falsely treated as an account switch — except when an
+        // active `> 0%` cycle has NOT ended yet and a newer reading either drops to `0%` (without a
+        // matching reset) or drops significantly in usage (`40% -> 5%` with `resets_at = NULL`).
+        let Some(new_reset) = crate::account_quota::informative_long_cycle_reset_ms(obs) else {
+            let is_zero = !obs.used_percent.is_finite() || obs.used_percent <= 0.0;
+            let non_informative_reset = obs.resets_at_ms.is_none_or(|r| r <= obs.observed_at_ms);
+            if is_zero || non_informative_reset {
+                let mut state =
+                    load_provider_cycle_pool_state_conn(conn, &obs.provider_id, &obs_pool)?;
+                let is_newer_or_equal = state
+                    .active_observed_at_ms
+                    .is_none_or(|prev_obs| obs.observed_at_ms >= prev_obs);
+                if is_newer_or_equal {
+                    if let (Some(prev_reset), Some(prev_obs_ms)) =
+                        (state.active_reset_ms, state.active_observed_at_ms)
+                    {
+                        if obs.observed_at_ms >= prev_obs_ms
+                            && prev_reset > obs.observed_at_ms.saturating_add(5_000)
+                        {
+                            let mid_cycle_zero = is_zero
+                                && obs.resets_at_ms.is_none_or(|zero_r| {
+                                    zero_r <= obs.observed_at_ms
+                                        || (prev_reset - zero_r).abs() > 5_000
+                                });
+                            let mid_cycle_drop = if !is_zero && non_informative_reset {
+                                let mut stmt = conn.prepare_cached(
+                                    r#"
+                                    SELECT window_name, window_minutes, used_percent, observed_at_ms
+                                    FROM observed_rate_limits
+                                    WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL
+                                    "#,
+                                )?;
+                                let rows = stmt.query_map(params![obs.provider_id], |r| {
+                                    Ok((
+                                        r.get::<_, String>(0)?,
+                                        r.get::<_, Option<i64>>(1)?,
+                                        r.get::<_, f64>(2)?,
+                                        r.get::<_, i64>(3)?,
+                                    ))
+                                })?;
+                                let mut best: Option<(f64, i64)> = None;
+                                for row in rows {
+                                    let (wname, wmins, upct, oms) = row?;
+                                    if crate::account_quota::long_cycle_pool_key(&wname, wmins)
+                                        .as_deref()
+                                        == Some(obs_pool.as_str())
+                                        && oms <= obs.observed_at_ms
+                                        && best.is_none_or(|(_, b_ms)| oms >= b_ms)
+                                    {
+                                        best = Some((upct, oms));
+                                    }
+                                }
+                                best.is_some_and(|(pu, _)| {
+                                    pu.is_finite() && pu > 0.0 && obs.used_percent + 0.5 < pu
+                                })
+                            } else {
+                                false
+                            };
+                            if mid_cycle_zero || mid_cycle_drop {
+                                state.switched_at_ms = Some(
+                                    state
+                                        .switched_at_ms
+                                        .map_or(obs.observed_at_ms, |s| s.max(obs.observed_at_ms)),
+                                );
+                                purge_incompatible_cycle_balance_conn(
+                                    conn,
+                                    &obs.provider_id,
+                                    obs.observed_at_ms,
+                                    i64::MIN / 2,
+                                )?;
+                                if let Ok(local_dev) = super::query_local_device(conn) {
+                                    conn.execute(
+                                        "DELETE FROM inferred_account_links WHERE LOWER(provider_id) = LOWER(?1) AND (device_a = ?2 OR device_b = ?2)",
+                                        params![obs.provider_id.trim(), local_dev.device_id],
+                                    )?;
+                                }
+                                state.active_reset_ms = None;
+                                state.active_duration_ms = None;
+                                state.active_observed_at_ms = Some(obs.observed_at_ms);
+                                save_provider_cycle_pool_state_conn(
+                                    conn,
+                                    &obs.provider_id,
+                                    &obs_pool,
+                                    &state,
+                                )?;
+                            }
+                        }
+                    } else if is_zero && state.active_reset_ms.is_none() {
+                        state.active_observed_at_ms = Some(obs.observed_at_ms);
+                        save_provider_cycle_pool_state_conn(
+                            conn,
+                            &obs.provider_id,
+                            &obs_pool,
+                            &state,
+                        )?;
+                    }
+                }
+            }
+            return Ok(());
+        };
+        let new_dur_ms = long_cycle_duration_ms(&obs.window_name, obs.window_minutes);
+        let mut state = load_provider_cycle_pool_state_conn(conn, &obs.provider_id, &obs_pool)?;
+
+        // Never let a replayed pre-switch observation evict or alter post-switch pool state.
+        if state
+            .switched_at_ms
+            .is_some_and(|sw| obs.observed_at_ms < sw)
+        {
+            return Ok(());
+        }
+
+        // Check whether a newer observation for this pool was already ingested out-of-order.
+        // If that newer stored row has no informative reset (`resets_at = NULL` / `<= oms` or `0%`),
+        // compare its usage against this older running cycle before installing or advancing `state`
+        // — unless `state` already holds a newer informative cycle from a different account (`Y` at
+        // `t + 60s` followed by `6%` NULL `Y` at `t + 120s`, when `X` at `t` is scanned later).
+        let superseded_by_newer_other_cycle = match (state.active_reset_ms, state.active_observed_at_ms)
+        {
+            (Some(prev_reset), Some(prev_obs_ms)) => {
+                prev_obs_ms > obs.observed_at_ms && (prev_reset - new_reset).abs() > 5_000
+            }
+            _ => false,
+        };
+        type NewerPoolRow = (f64, Option<i64>, i64);
+        let newer_pool_reading: Option<NewerPoolRow> = if superseded_by_newer_other_cycle {
+            None
+        } else {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT window_name, window_minutes, used_percent, resets_at_ms, observed_at_ms
+                FROM observed_rate_limits
+                WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL AND observed_at_ms > ?2
+                "#,
+            )?;
+            let rows = stmt.query_map(params![obs.provider_id, obs.observed_at_ms], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            let mut best: Option<NewerPoolRow> = None;
+            for row in rows {
+                let (wname, wmins, upct, r_opt, oms) = row?;
+                if crate::account_quota::long_cycle_pool_key(&wname, wmins).as_deref()
+                    == Some(obs_pool.as_str())
+                    && best.is_none_or(|(_, _, b_ms)| oms >= b_ms)
+                {
+                    best = Some((upct, r_opt, oms));
+                }
+            }
+            best
+        };
+        let newer_incomplete_obs_ms = if let Some((newer_used, newer_reset, newer_obs_ms)) =
+            newer_pool_reading
+        {
+            let newer_has_informative_reset =
+                newer_used.is_finite() && newer_used > 0.0 && newer_reset.is_some_and(|r| r > newer_obs_ms);
+            if !newer_has_informative_reset {
+                if new_reset <= newer_obs_ms {
+                    if state.active_reset_ms.is_some_and(|pr| pr <= newer_obs_ms) {
+                        state.active_reset_ms = None;
+                        state.active_duration_ms = None;
+                        save_provider_cycle_pool_state_conn(
+                            conn,
+                            &obs.provider_id,
+                            &obs_pool,
+                            &state,
+                        )?;
+                    }
+                    return Ok(());
+                }
+                let newer_contradicts = !newer_used.is_finite()
+                    || newer_used <= 0.0
+                    || newer_used + 0.5 < obs.used_percent;
+                if new_reset > newer_obs_ms.saturating_add(5_000) && newer_contradicts {
+                    let boundary_ms = obs.observed_at_ms.saturating_add(1);
+                    state.switched_at_ms = Some(
+                        state
+                            .switched_at_ms
+                            .map_or(boundary_ms, |s| s.max(boundary_ms)),
+                    );
+                    state.active_reset_ms = None;
+                    state.active_duration_ms = None;
+                    state.active_observed_at_ms = Some(
+                        state
+                            .active_observed_at_ms
+                            .map_or(newer_obs_ms, |o| o.max(newer_obs_ms)),
+                    );
+                    purge_incompatible_cycle_balance_conn(
+                        conn,
+                        &obs.provider_id,
+                        boundary_ms,
+                        i64::MIN / 2,
+                    )?;
+                    if let Ok(local_dev) = super::query_local_device(conn) {
+                        conn.execute(
+                            "DELETE FROM inferred_account_links WHERE LOWER(provider_id) = LOWER(?1) AND (device_a = ?2 OR device_b = ?2)",
+                            params![obs.provider_id.trim(), local_dev.device_id],
+                        )?;
+                    }
+                    save_provider_cycle_pool_state_conn(
+                        conn,
+                        &obs.provider_id,
+                        &obs_pool,
+                        &state,
+                    )?;
+                    return Ok(());
+                }
+                Some(newer_obs_ms)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        match (state.active_reset_ms, state.active_observed_at_ms) {
+            (None, Some(prev_obs_ms)) if obs.observed_at_ms < prev_obs_ms => {
+                // Current state is a newer `0%` account (observed at `prev_obs_ms > obs.observed_at_ms`).
+                // Never overwrite the zero-state boundary or advance an already-established switch
+                // boundary past post-switch `0%` balances when an older X window is replayed.
+                if state
+                    .switched_at_ms
+                    .is_some_and(|sw| obs.observed_at_ms < sw)
+                {
+                    return Ok(());
+                }
+                if new_reset > prev_obs_ms.saturating_add(5_000) {
+                    let boundary_ms = obs.observed_at_ms.saturating_add(1);
+                    state.switched_at_ms = Some(
+                        state
+                            .switched_at_ms
+                            .map_or(boundary_ms, |s| s.max(boundary_ms)),
+                    );
+                    purge_incompatible_cycle_balance_conn(
+                        conn,
+                        &obs.provider_id,
+                        boundary_ms,
+                        i64::MIN / 2,
+                    )?;
+                    save_provider_cycle_pool_state_conn(
+                        conn,
+                        &obs.provider_id,
+                        &obs_pool,
+                        &state,
+                    )?;
+                }
+            }
+            (None, _) => {
+                if state
+                    .switched_at_ms
+                    .is_some_and(|sw| obs.observed_at_ms < sw)
+                {
+                    return Ok(());
+                }
+                let max_adopt_obs_ms = newer_incomplete_obs_ms.unwrap_or(obs.observed_at_ms);
+                // First informative cycle observed for this pool (at or after any `0%` boundary):
+                // check whether an untagged balance belongs to or predates the start of this cycle.
+                if obs_pool == "long" {
+                    let untagged_fetched: Option<i64> = conn
+                        .query_row(
+                            "SELECT fetched_at_ms FROM provider_balances WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL AND cycle_reset_ms IS NULL",
+                            params![obs.provider_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(bal_fetched_ms) = untagged_fetched {
+                        if bal_fetched_ms <= max_adopt_obs_ms && bal_fetched_ms < new_reset {
+                            let new_start_ms = new_reset.saturating_sub(new_dur_ms);
+                            let tol_ms = if new_dur_ms <= 8 * DAY_MS { 60_000 } else { 2 * DAY_MS };
+                            if bal_fetched_ms <= obs.observed_at_ms
+                                && new_start_ms.saturating_add(tol_ms) < bal_fetched_ms
+                            {
+                                state.switched_at_ms = Some(
+                                    state
+                                        .switched_at_ms
+                                        .map_or(obs.observed_at_ms, |s| s.max(obs.observed_at_ms)),
+                                );
+                                purge_incompatible_cycle_balance_conn(
+                                    conn,
+                                    &obs.provider_id,
+                                    obs.observed_at_ms,
+                                    new_reset,
+                                )?;
+                                if let Ok(local_dev) = super::query_local_device(conn) {
+                                    conn.execute(
+                                        "DELETE FROM inferred_account_links WHERE LOWER(provider_id) = LOWER(?1) AND (device_a = ?2 OR device_b = ?2)",
+                                        params![obs.provider_id.trim(), local_dev.device_id],
+                                    )?;
+                                }
+                            } else {
+                                conn.execute(
+                                    "UPDATE provider_balances SET cycle_reset_ms = ?2 WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL AND cycle_reset_ms IS NULL AND fetched_at_ms <= ?3",
+                                    params![obs.provider_id, new_reset, max_adopt_obs_ms],
+                                )?;
+                            }
+                        }
+                    }
+                }
+                state.active_reset_ms = Some(new_reset);
+                state.active_duration_ms = Some(new_dur_ms);
+                state.active_observed_at_ms = Some(max_adopt_obs_ms);
+                save_provider_cycle_pool_state_conn(conn, &obs.provider_id, &obs_pool, &state)?;
+            }
+            (Some(prev_reset), Some(prev_obs_ms)) => {
+                let prev_dur_ms = state.active_duration_ms.unwrap_or(7 * DAY_MS);
+                let same_cycle = (prev_reset - new_reset).abs() <= 5_000;
+                if obs.observed_at_ms >= prev_obs_ms {
+                    let max_adopt_obs_ms =
+                        newer_incomplete_obs_ms.unwrap_or(obs.observed_at_ms);
+                    let conflicts = !same_cycle
+                        && (prev_reset > obs.observed_at_ms.saturating_add(5_000)
+                            || cycles_overlap_but_disagree(
+                                prev_reset,
+                                prev_dur_ms,
+                                prev_obs_ms,
+                                new_reset,
+                                new_dur_ms,
+                                obs.observed_at_ms,
+                            ));
+                    if conflicts {
+                        state.switched_at_ms = Some(
+                            state
+                                .switched_at_ms
+                                .map_or(obs.observed_at_ms, |s| s.max(obs.observed_at_ms)),
+                        );
+                        purge_incompatible_cycle_balance_conn(
+                            conn,
+                            &obs.provider_id,
+                            obs.observed_at_ms,
+                            new_reset,
+                        )?;
+                        if let Ok(local_dev) = super::query_local_device(conn) {
+                            conn.execute(
+                                "DELETE FROM inferred_account_links WHERE LOWER(provider_id) = LOWER(?1) AND (device_a = ?2 OR device_b = ?2)",
+                                params![obs.provider_id.trim(), local_dev.device_id],
+                            )?;
+                        }
+                    } else if same_cycle && obs_pool == "long" {
+                        conn.execute(
+                            r#"
+                            UPDATE provider_balances
+                            SET cycle_reset_ms = ?2
+                            WHERE LOWER(provider_id) = LOWER(?1)
+                              AND account_key IS NULL
+                              AND cycle_reset_ms IS NULL
+                              AND fetched_at_ms >= ?3
+                              AND fetched_at_ms <= ?4
+                              AND fetched_at_ms < ?2
+                            "#,
+                            params![
+                                obs.provider_id,
+                                new_reset,
+                                prev_obs_ms,
+                                max_adopt_obs_ms,
+                            ],
+                        )?;
+                    } else if !same_cycle && obs_pool == "long" {
+                        // Natural consecutive rollover of the active cycle: advance the accepted
+                        // balance's cycle lineage (and adopt any fresh untagged `0%` balance
+                        // fetched during the rollover window) so prior switch boundaries or newer
+                        // window timestamps never hide valid Credits.
+                        let new_start_ms = new_reset.saturating_sub(new_dur_ms);
+                        let tol_ms = if new_dur_ms <= 8 * DAY_MS { 60_000 } else { 2 * DAY_MS };
+                        conn.execute(
+                            r#"
+                            UPDATE provider_balances
+                            SET cycle_reset_ms = ?2
+                            WHERE LOWER(provider_id) = LOWER(?1)
+                              AND account_key IS NULL
+                              AND (
+                                  (cycle_reset_ms IS NOT NULL AND ABS(cycle_reset_ms - ?3) <= 5000)
+                                  OR (
+                                      cycle_reset_ms IS NULL
+                                      AND fetched_at_ms <= ?4
+                                      AND fetched_at_ms + 5000 >= ?3
+                                      AND ?5 >= fetched_at_ms
+                                  )
+                              )
+                            "#,
+                            params![
+                                obs.provider_id,
+                                new_reset,
+                                prev_reset,
+                                max_adopt_obs_ms,
+                                new_start_ms.saturating_add(tol_ms),
+                            ],
+                        )?;
+                    }
+                    state.active_reset_ms = Some(new_reset);
+                    state.active_duration_ms = Some(new_dur_ms);
+                    state.active_observed_at_ms = Some(max_adopt_obs_ms);
+                    save_provider_cycle_pool_state_conn(conn, &obs.provider_id, &obs_pool, &state)?;
+                } else {
+                    let conflicts = !same_cycle
+                        && (new_reset > prev_obs_ms.saturating_add(5_000)
+                            || cycles_overlap_but_disagree(
+                                prev_reset,
+                                prev_dur_ms,
+                                prev_obs_ms,
+                                new_reset,
+                                new_dur_ms,
+                                obs.observed_at_ms,
+                            ));
+                    if conflicts {
+                        state.switched_at_ms = Some(
+                            state
+                                .switched_at_ms
+                                .map_or(prev_obs_ms, |s| s.max(prev_obs_ms)),
+                        );
+                        purge_incompatible_cycle_balance_conn(
+                            conn,
+                            &obs.provider_id,
+                            prev_obs_ms,
+                            prev_reset,
+                        )?;
+                        if let Ok(local_dev) = super::query_local_device(conn) {
+                            conn.execute(
+                                "DELETE FROM inferred_account_links WHERE LOWER(provider_id) = LOWER(?1) AND (device_a = ?2 OR device_b = ?2)",
+                                params![obs.provider_id.trim(), local_dev.device_id],
+                            )?;
+                        }
+                        save_provider_cycle_pool_state_conn(
+                            conn,
+                            &obs.provider_id,
+                            &obs_pool,
+                            &state,
+                        )?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Store one observed window unless a newer reading is already there.
 pub(super) fn upsert_rate_limit_conn(
     conn: &Connection,
@@ -747,6 +1309,48 @@ pub(super) fn upsert_rate_limit_conn(
         )?;
     if account_changed_since {
         return Ok(());
+    }
+    maybe_tombstone_balance_on_cycle_switch(conn, obs)?;
+
+    // Prevent stale unkeyed weekly/monthly window aliases (`secondary/10080` vs `primary/10080` vs `7d`)
+    // of the same logical pool from coexisting in `observed_rate_limits` across either forward
+    // switches or reverse-order scans, while keeping distinct pool-qualified windows separate.
+    if obs.account_key.is_none() && is_matched_by_cycle(&obs.provider_id) {
+        if let Some(obs_pool) =
+            crate::account_quota::long_cycle_pool_key(&obs.window_name, obs.window_minutes)
+        {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT window_name, window_minutes, observed_at_ms
+                FROM observed_rate_limits
+                WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL
+                "#,
+            )?;
+            let existing_long: Vec<(String, Option<i64>, i64)> = stmt
+                .query_map(params![obs.provider_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            if existing_long.iter().any(|(wname, wmins, prev_ms)| {
+                crate::account_quota::long_cycle_pool_key(wname, *wmins).as_deref()
+                    == Some(obs_pool.as_str())
+                    && *prev_ms > obs.observed_at_ms
+            }) {
+                return Ok(());
+            }
+            for (wname, wmins, prev_ms) in existing_long {
+                if wname != obs.window_name
+                    && crate::account_quota::long_cycle_pool_key(&wname, wmins).as_deref()
+                        == Some(obs_pool.as_str())
+                    && prev_ms <= obs.observed_at_ms
+                {
+                    conn.execute(
+                        "DELETE FROM observed_rate_limits WHERE LOWER(provider_id) = LOWER(?1) AND window_name = ?2 AND account_key IS NULL",
+                        params![obs.provider_id, wname],
+                    )?;
+                }
+            }
+        }
     }
     // After signing in to another account, windows only the old account has would otherwise linger and
     // pass for windows of the new one.
@@ -1486,7 +2090,7 @@ pub(crate) fn load_subscription_catalog_templates(
     Ok(synced)
 }
 
-pub(super) fn default_payg_account_name(provider_id: &str, currency: &str) -> String {
+pub(crate) fn default_payg_account_name(provider_id: &str, currency: &str) -> String {
     match (provider_id, currency) {
         (provider_ids::CODEX, c) if c.starts_with("CREDITS") => "Codex Credits".to_string(),
         (provider_ids::CODEX, _) => "Codex 按量余额".to_string(),
@@ -1503,7 +2107,10 @@ pub(crate) fn sync_auto_payg_for_balance_conn(
     balance: &ProviderBalanceSnapshot,
 ) -> CoreResult<()> {
     let provider_id = balance.provider_id.trim();
-    if provider_id.is_empty() || balance.currency.eq_ignore_ascii_case("QUOTA") {
+    if provider_id.is_empty()
+        || balance.currency.eq_ignore_ascii_case("QUOTA")
+        || balance.currency.eq_ignore_ascii_case("CREDITS_NONE")
+    {
         return Ok(());
     }
     let has_manual: Option<i64> = conn
@@ -1545,6 +2152,275 @@ pub(crate) fn sync_auto_payg_for_balance_conn(
         params![auto_id, provider_id, account_name, balance.fetched_at_ms],
     )?;
     Ok(())
+}
+
+pub(crate) type OwnPaygAccountRow = (PaygAccountStatus, Option<String>, Option<i64>);
+
+/// Own PAYG accounts of this device with their local `account_key` and `cycle_reset_ms`
+/// (before borrowing any shared reading).
+/// When `local_spend_only` is `true` (sync export), `today_cost_micro_usd` and `month_cost_micro_usd`
+/// count only `local_device.device_id` so foreign-account rollups are never exported as this device's spend.
+pub(crate) fn query_own_payg_accounts_conn(
+    conn: &Connection,
+    now_ms: i64,
+    tz_offset_minutes: i32,
+    local_spend_only: bool,
+) -> CoreResult<Vec<OwnPaygAccountRow>> {
+    let local_device_id = query_local_device(conn)?.device_id;
+    let balances = {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT provider_id, currency, total_balance_micro, granted_balance_micro,
+                   topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
+                   fetched_at_ms, account_key, cycle_reset_ms
+            FROM provider_balances
+            WHERE UPPER(currency) NOT IN ('QUOTA', 'CREDITS_NONE')
+            ORDER BY provider_id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                ProviderBalanceSnapshot {
+                    provider_id: row.get(0)?,
+                    currency: row.get(1)?,
+                    total_balance_micro: row.get(2)?,
+                    granted_balance_micro: row.get(3)?,
+                    topped_up_balance_micro: row.get(4)?,
+                    daily_quota_used_micro: row.get(5)?,
+                    daily_quota_limit_micro: row.get(6)?,
+                    fetched_at_ms: row.get(7)?,
+                },
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+            ))
+        })?;
+        let raw_rows: Vec<(ProviderBalanceSnapshot, Option<String>, Option<i64>)> =
+            rows.collect::<rusqlite::Result<_>>()?;
+        let mut map: HashMap<String, (ProviderBalanceSnapshot, Option<String>, Option<i64>)> =
+            HashMap::new();
+        for (bal, account_key, cycle_reset_ms) in raw_rows {
+            if account_key.is_none()
+                && is_matched_by_cycle(&bal.provider_id)
+                && unkeyed_balance_conflicts_with_newer_cycle_conn(
+                    conn,
+                    &bal.provider_id,
+                    bal.fetched_at_ms,
+                    cycle_reset_ms,
+                )?
+            {
+                continue;
+            }
+            sync_auto_payg_for_balance_conn(conn, &bal)?;
+            map.insert(
+                bal.provider_id.to_ascii_lowercase(),
+                (bal, account_key, cycle_reset_ms),
+            );
+        }
+        map
+    };
+
+    let accounts = {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT account_id, provider_id, account_name, enabled,
+                   manual_balance_micro_usd, balance_anchor_ms, monthly_budget_micro_usd,
+                   is_auto, updated_at_ms
+            FROM payg_accounts
+            WHERE user_dismissed = 0
+            ORDER BY enabled DESC, provider_id ASC, updated_at_ms DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PaygAccount {
+                account_id: row.get(0)?,
+                provider_id: row.get(1)?,
+                account_name: row.get(2)?,
+                enabled: row.get::<_, i64>(3)? != 0,
+                manual_balance_micro_usd: row.get(4)?,
+                balance_anchor_ms: row.get(5)?,
+                monthly_budget_micro_usd: row.get(6)?,
+                is_auto: row.get::<_, i64>(7)? != 0,
+                updated_at_ms: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut accounts_per_provider: HashMap<String, usize> = HashMap::new();
+    for acc in &accounts {
+        *accounts_per_provider
+            .entry(acc.provider_id.to_ascii_lowercase())
+            .or_default() += 1;
+    }
+
+    let (today_start_ms, month_start_ms) =
+        crate::analytics::local_day_bounds_ms(now_ms, tz_offset_minutes);
+    let today_bucket_start = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let month_bucket_start = month_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+
+    let mut local_today_costs: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
+            FROM usage_hourly_rollups
+            WHERE device_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+            GROUP BY LOWER(provider_id)
+            "#,
+        )?;
+        let rows = stmt.query_map(params![local_device_id, today_bucket_start, now_ms], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (pid, cost) = row?;
+            local_today_costs.insert(pid, cost);
+        }
+    }
+
+    let mut local_month_costs: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
+            FROM usage_hourly_rollups
+            WHERE device_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+            GROUP BY LOWER(provider_id)
+            "#,
+        )?;
+        let rows = stmt.query_map(params![local_device_id, month_bucket_start, now_ms], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (pid, cost) = row?;
+            local_month_costs.insert(pid, cost);
+        }
+    }
+
+    let has_raw_events: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_events LIMIT 1)", [], |r| {
+            r.get(0)
+        })?;
+
+    let (all_today_costs, all_month_costs) = if !local_spend_only && !has_raw_events {
+        let mut t_map: HashMap<String, i64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
+                FROM usage_hourly_rollups
+                WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2
+                GROUP BY LOWER(provider_id)
+                "#,
+            )?;
+            let rows = stmt.query_map(params![today_bucket_start, now_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (pid, cost) = row?;
+                t_map.insert(pid, cost);
+            }
+        }
+        let mut m_map: HashMap<String, i64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT LOWER(provider_id), COALESCE(SUM(estimated_cost_micro_usd), 0)
+                FROM usage_hourly_rollups
+                WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2
+                GROUP BY LOWER(provider_id)
+                "#,
+            )?;
+            let rows = stmt.query_map(params![month_bucket_start, now_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (pid, cost) = row?;
+                m_map.insert(pid, cost);
+            }
+        }
+        (t_map, m_map)
+    } else {
+        (HashMap::new(), HashMap::new())
+    };
+
+    let mut statuses = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let key = account.provider_id.to_ascii_lowercase();
+        let single_provider_row = accounts_per_provider.get(&key).copied().unwrap_or(0) == 1;
+        let (official_balance, account_key, cycle_reset_ms) = if single_provider_row {
+            match balances.get(&key) {
+                Some((bal, k, c)) => (Some(bal.clone()), k.clone(), *c),
+                None => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+
+        let use_mobile_provider_rollup =
+            !local_spend_only && !has_raw_events && official_balance.is_none();
+        let today_cost_micro_usd = if use_mobile_provider_rollup {
+            *all_today_costs.get(&key).unwrap_or(&0)
+        } else {
+            *local_today_costs.get(&key).unwrap_or(&0)
+        };
+        let month_cost_micro_usd = if use_mobile_provider_rollup {
+            *all_month_costs.get(&key).unwrap_or(&0)
+        } else {
+            *local_month_costs.get(&key).unwrap_or(&0)
+        };
+
+        let remaining_manual_balance_micro_usd =
+            if let Some(initial) = account.manual_balance_micro_usd {
+                let anchor = account.balance_anchor_ms.unwrap_or(0);
+                let spent_since: i64 = if has_raw_events {
+                    conn.query_row(
+                        r#"
+                        SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)
+                        FROM usage_events
+                        WHERE LOWER(provider_id) = ?1 AND timestamp_ms >= ?2 AND timestamp_ms <= ?3
+                        "#,
+                        params![key, anchor, now_ms],
+                        |r| r.get(0),
+                    )?
+                } else {
+                    let aligned_anchor = anchor.div_euclid(HOUR_MS) * HOUR_MS;
+                    conn.query_row(
+                        r#"
+                        SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)
+                        FROM usage_hourly_rollups
+                        WHERE LOWER(provider_id) = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+                        "#,
+                        params![key, aligned_anchor, now_ms],
+                        |r| r.get(0),
+                    )?
+                };
+                Some(initial - spent_since)
+            } else {
+                None
+            };
+
+        let budget_used_percent = account
+            .monthly_budget_micro_usd
+            .filter(|&budget| budget > 0)
+            .map(|budget| (month_cost_micro_usd as f64 / budget as f64) * 100.0);
+
+        statuses.push((
+            PaygAccountStatus {
+                account,
+                official_balance,
+                remaining_manual_balance_micro_usd,
+                today_cost_micro_usd,
+                month_cost_micro_usd,
+                budget_used_percent,
+                shared_devices: Vec::new(),
+                shared_device_ids: Vec::new(),
+            },
+            account_key,
+            cycle_reset_ms,
+        ));
+    }
+
+    Ok(statuses)
 }
 
 pub(crate) fn load_window_samples_map_for_plans(

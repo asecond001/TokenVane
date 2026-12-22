@@ -1705,7 +1705,18 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
             let since: i64 = params
                 .get("since")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0);
+            let history_since: i64 = params
+                .get("history_since")
+                .and_then(|s| s.parse::<i64>().ok())
+                .map(|h| h.max(0).min(since))
+                .unwrap_or(since);
+            let limit: usize = params
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .map(|n| n.clamp(1, 200))
+                .unwrap_or(100);
             let exclude = params.get("exclude_device").map(String::as_str).unwrap_or("");
             let is_legacy = self.state.legacy_worker.load(Ordering::SeqCst);
 
@@ -1721,19 +1732,21 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                     if dev.last_seq_ms <= since || dev_id == exclude {
                         continue;
                     }
-                    let should_replace = !is_legacy && dev.full_replace_seq_ms > since;
-                    let hourly_deltas: Vec<serde_json::Value> = dev
+                    let should_replace = !is_legacy && dev.full_replace_seq_ms > history_since;
+                    let read_whole_history = should_replace || history_since == 0;
+                    let mut hourly_deltas: Vec<serde_json::Value> = dev
                         .hourly
                         .values()
-                        .filter(|(row_seq, _)| should_replace || *row_seq > since)
+                        .filter(|(row_seq, _)| read_whole_history || *row_seq > history_since)
                         .map(|(_, val)| val.clone())
                         .collect();
+                    hourly_deltas.sort_by_key(|v| v["bucket_start_ms"].as_i64().unwrap_or(0));
                     let deleted_buckets: Vec<serde_json::Value> = if should_replace || is_legacy {
                         Vec::new()
                     } else {
                         dev.deleted
                             .values()
-                            .filter(|(row_seq, _)| *row_seq > since)
+                            .filter(|(row_seq, _)| *row_seq > history_since)
                             .map(|(_, val)| val.clone())
                             .collect()
                     };
@@ -1742,7 +1755,7 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                         "device_id": dev_id,
                         "device_display_name": dev.display_name,
                         "generated_at_ms": dev.generated_at_ms,
-                        "since_watermark_ms": since,
+                        "since_watermark_ms": history_since,
                         "hourly_deltas": hourly_deltas,
                         "subscription_snapshots": dev.subs,
                         "payg_snapshots": dev.payg,
@@ -1775,6 +1788,18 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
             }
 
             items.sort_by_key(|v| v["seq_ms"].as_i64().unwrap_or(0));
+            let has_more = items.len() > limit;
+            if has_more {
+                items.truncate(limit);
+            }
+            let next_since = if has_more {
+                items
+                    .last()
+                    .and_then(|v| v["seq_ms"].as_i64())
+                    .unwrap_or(since)
+            } else {
+                max_seq.max(since)
+            };
             let delay = self.state.pull_delay_secs.load(Ordering::SeqCst) as u64;
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
@@ -1785,8 +1810,8 @@ impl tokvane_collectors::SyncHttpTransport for MockWorkerTransport {
                 serde_json::json!({
                     "ok": true,
                     "server_seq_ms": max_seq,
-                    "next_since_ms": max_seq.max(since),
-                    "has_more": false,
+                    "next_since_ms": next_since,
+                    "has_more": has_more,
                     "items": items
                 })
                 .to_string(),
@@ -2129,6 +2154,219 @@ async fn cloud_sync_client_supports_plaintext_e2ee_and_realtime_sse() {
         .expect("SSE sync_update must trigger remote pull within 5s");
 
     sse_handle.shutdown();
+
+    // 4. Multi-run pagination across Desktop's 10-page cap (`10 * 100 = 1,000` encrypted items)
+    //    must persist `pull_history_since_ms = Some(0)` so Run 2 (Page 11) passes `history_since=0`
+    //    and rehydrates plaintext `Mac`'s full `[10, 2]` history without rewinding to 0.
+    {
+        use tokvane_core::domain::{SyncEnvelopeV1, SyncHourlyDelta};
+        use tokvane_core::sync_crypto::encrypt_sync_envelope_v1;
+
+        let cap_hub_state = Arc::new(MockWorkerTransportState {
+            expected_token: "sync-test-secret".to_string(),
+            ..Default::default()
+        });
+        let cap_transport: Arc<dyn SyncHttpTransport> = Arc::new(MockWorkerTransport {
+            state: Arc::clone(&cap_hub_state),
+        });
+        let bucket_1 = (now_ms / 3_600_000) * 3_600_000 - 7_200_000;
+        let bucket_2 = bucket_1 + 3_600_000;
+        let make_delta = |bucket_ms: i64, reqs: i64, updated_ms: i64| SyncHourlyDelta {
+            provider_id: "antigravity".to_string(),
+            model_id: "gemini-4-neon".to_string(),
+            bucket_start_ms: bucket_ms,
+            request_count: reqs,
+            observable_step_count: 0,
+            input_tokens: reqs * 1_000,
+            output_tokens: reqs * 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            estimated_cost_micro_usd: reqs * 4_500,
+            cache_saved_micro_usd: 0,
+            total_duration_ms: reqs * 100,
+            tps_sample_count: reqs,
+            tps_sum: reqs as f64 * 80.0,
+            max_output_tps: 80.0,
+            updated_at_ms: updated_ms,
+        };
+
+        // Step A: Plaintext Mac pushes full baseline of `10` in `bucket_1`.
+        let mac_full = serde_json::json!({
+            "mode": "plaintext",
+            "envelope": SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "mac-plain".to_string(),
+                device_display_name: "MacPlain".to_string(),
+                generated_at_ms: bucket_1 + 1_000,
+                since_watermark_ms: 0,
+                hourly_deltas: vec![make_delta(bucket_1, 10, bucket_1 + 500)],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: true,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            },
+            "replace_device_rollups": false,
+            "refresh_snapshots": true,
+        });
+        cap_transport
+            .post_json(
+                &format!("{worker_url}/v1/sync/push"),
+                "sync-test-secret",
+                &mac_full.to_string(),
+            )
+            .await
+            .expect("push mac full");
+
+        // Step B: Two encrypted peers push 500 envelopes each (`1,000` E2EE items total).
+        let pass = "cap-pass-123";
+        let salt = "0123456789abcdef0123456789abcdef";
+        let empty_enc_1 = encrypt_sync_envelope_v1(
+            &SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "enc-peer-1".to_string(),
+                device_display_name: "EncPeer1".to_string(),
+                generated_at_ms: bucket_1 + 2_000,
+                since_watermark_ms: 100,
+                hourly_deltas: Vec::new(),
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            },
+            pass,
+            Some(salt),
+            1,
+        )
+        .expect("encrypt peer 1");
+        let empty_enc_2 = encrypt_sync_envelope_v1(
+            &SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "enc-peer-2".to_string(),
+                device_display_name: "EncPeer2".to_string(),
+                generated_at_ms: bucket_1 + 2_000,
+                since_watermark_ms: 100,
+                hourly_deltas: Vec::new(),
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            },
+            pass,
+            Some(salt),
+            1,
+        )
+        .expect("encrypt peer 2");
+        for peer_enc in [&empty_enc_1, &empty_enc_2] {
+            let body = serde_json::json!({
+                "mode": "e2ee",
+                "encrypted_envelope": peer_enc,
+                "replace_device_rollups": false,
+                "refresh_snapshots": false,
+            })
+            .to_string();
+            for _ in 0..500 {
+                cap_transport
+                    .post_json(&format!("{worker_url}/v1/sync/push"), "sync-test-secret", &body)
+                    .await
+                    .expect("push e2ee filler");
+            }
+        }
+
+        // Step C: Plaintext Mac pushes an incremental `2` in `bucket_2` (`last_seq_ms` is now after all 1,000 E2EE items).
+        let mac_inc = serde_json::json!({
+            "mode": "plaintext",
+            "envelope": SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "mac-plain".to_string(),
+                device_display_name: "MacPlain".to_string(),
+                generated_at_ms: bucket_2 + 1_000,
+                since_watermark_ms: bucket_1 + 1_000,
+                hourly_deltas: vec![make_delta(bucket_2, 2, bucket_2 + 500)],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            },
+            "replace_device_rollups": false,
+            "refresh_snapshots": false,
+        });
+        cap_transport
+            .post_json(
+                &format!("{worker_url}/v1/sync/push"),
+                "sync-test-secret",
+                &mac_inc.to_string(),
+            )
+            .await
+            .expect("push mac inc");
+
+        // Viewer starts with `mac-plain` pending v26 rehydration at `last_pull_watermark_ms = 0`.
+        let viewer_db = tempfile::tempdir().expect("tempdir");
+        let viewer = Storage::open_file(&viewer_db.path().join("viewer.db")).expect("viewer db");
+        let viewer_creds = MemoryCredentialStore::new();
+        set_sync_credentials(&viewer_creds, Some("sync-test-secret"), Some(pass))
+            .expect("viewer creds");
+        viewer
+            .update_sync_config_state(true, Some(worker_url), false, None)
+            .expect("viewer cfg");
+        {
+            let raw_conn = rusqlite::Connection::open(viewer_db.path().join("viewer.db"))
+                .expect("raw viewer conn");
+            raw_conn
+                .execute(
+                    "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('mac-plain', 'MacPlain', 'remote', ?1)",
+                    rusqlite::params![bucket_1],
+                )
+                .expect("seed remote mac-plain");
+            raw_conn
+                .execute(
+                    "INSERT INTO remote_devices_pending_rehydration (device_id, deferred_pull) VALUES ('mac-plain', 0)",
+                    [],
+                )
+                .expect("seed pending mac-plain");
+        }
+
+        // Run 1 consumes 10 * 100 = 1,000 encrypted items and stops at Desktop's 10-page cap.
+        let run1 =
+            run_sync_cycle_with_transport(&viewer, &viewer_creds, cap_transport.as_ref(), false)
+                .await
+                .expect("run 1");
+        assert_eq!(run1.pulled_items, 1_000);
+        let cfg_after_run1 = viewer.get_sync_config_state().expect("cfg after run 1");
+        assert!(cfg_after_run1.last_pull_watermark_ms > 0);
+        assert_eq!(
+            cfg_after_run1.pull_history_since_ms,
+            Some(0),
+            "unfinished 10-page walk must persist pull_history_since_ms = Some(0)"
+        );
+
+        // Run 2 (Page 11) must send `history_since=0`, receive `[10, 2]`, rehydrate `mac-plain`,
+        // advance watermark past `mac-plain`, and clear `pull_history_since_ms` without rewinding!
+        let run2 =
+            run_sync_cycle_with_transport(&viewer, &viewer_creds, cap_transport.as_ref(), false)
+                .await
+                .expect("run 2");
+        assert_eq!(run2.pulled_items, 1);
+        assert_eq!(run2.applied_hourly_buckets, 2);
+        let cfg_after_run2 = viewer.get_sync_config_state().expect("cfg after run 2");
+        assert!(cfg_after_run2.last_pull_watermark_ms > cfg_after_run1.last_pull_watermark_ms);
+        assert_eq!(cfg_after_run2.pull_history_since_ms, None);
+
+        let raw_conn =
+            rusqlite::Connection::open(viewer_db.path().join("viewer.db")).expect("verify conn");
+        let mac_buckets: Vec<i64> = raw_conn
+            .prepare("SELECT request_count FROM usage_hourly_rollups WHERE device_id = 'mac-plain' ORDER BY bucket_start_ms ASC")
+            .expect("prep")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("collect");
+        assert_eq!(mac_buckets, vec![10, 2]);
+        let pending_left: i64 = raw_conn
+            .query_row("SELECT COUNT(*) FROM remote_devices_pending_rehydration", [], |r| r.get(0))
+            .expect("pending count");
+        assert_eq!(pending_left, 0);
+    }
 }
 
 fn observe_quota(storage: &Storage, used_percent: f64, resets_at_ms: i64, observed_at_ms: i64) {
@@ -5050,5 +5288,754 @@ async fn a_token_is_only_ever_sent_to_its_own_worker() {
         }
         let bodies = hub.raw_push_bodies.lock().expect("raw bodies");
         assert!(bodies.iter().all(|b| b.contains("\"mode\":\"e2ee\"")), "case {index}");
+    }
+}
+
+#[test]
+fn codex_same_batch_switch_without_credits_object_does_not_leak_previous_account_credits() {
+    let dir = tempdir().expect("tempdir");
+    let storage = Storage::open_in_memory().expect("open");
+    let rollout = dir.path().join("rollout-switch.jsonl");
+    // Line 1 (account X, 04:00:05Z): 766.76 Credits + running 7d reset 1795000000.
+    // Line 2 (account Y, 04:00:15Z): different running 7d reset 1795300000 and NO credits field.
+    let contents = concat!(
+        r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+        "\n",
+        r#"{"timestamp":"2026-11-16T04:00:15.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000}},"info":null}}"#,
+        "\n",
+    );
+    std::fs::write(&rollout, contents).expect("write rollout");
+
+    let parser = CodexParser::new();
+    tail_file_incremental(&storage, &parser, &rollout, "dev-local").expect("tail switch batch");
+
+    assert!(
+        storage.get_provider_balance("codex").expect("bal").is_none(),
+        "stale X credits from earlier in the same batch must not survive switch to Y"
+    );
+    assert!(
+        storage
+            .query_payg_accounts(1_795_000_000_000, 480)
+            .expect("payg")
+            .is_empty(),
+        "auto_codex row must not be created from pre-switch X credits"
+    );
+
+    // 2. Single-batch X + 766.76 @ t, Y + 120.00 @ t+1s, then Y window-only @ t+2s must RETAIN Y's 120.00 Credits.
+    let storage_batch = Storage::open_in_memory().expect("open batch");
+    let rollout_3 = dir.path().join("rollout-x-y-y.jsonl");
+    let contents_3 = concat!(
+        r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+        "\n",
+        r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+        "\n",
+        r#"{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":13.0,"window_minutes":10080,"resets_at":1795300000}},"info":null}}"#,
+        "\n",
+    );
+    std::fs::write(&rollout_3, contents_3).expect("write rollout 3");
+    tail_file_incremental(&storage_batch, &parser, &rollout_3, "dev-local")
+        .expect("tail x-y-y batch");
+    assert_eq!(
+        storage_batch
+            .get_provider_balance("codex")
+            .expect("bal y")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "post-switch Y credits must survive subsequent window-only Y line in the same batch"
+    );
+
+    // 3. Reverse-order file scan: ingest newer Y window-only file first, then older X file with 766.76 Credits.
+    //    Stale X credits must NOT be accepted or exported under Y's window.
+    let storage_rev = Storage::open_in_memory().expect("open rev");
+    let file_y = dir.path().join("rollout-newer-y.jsonl");
+    let file_x = dir.path().join("rollout-older-x.jsonl");
+    std::fs::write(
+        &file_y,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:10.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":15.0,"window_minutes":10080,"resets_at":1795300000}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write file y");
+    std::fs::write(
+        &file_x,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:08.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write file x");
+    tail_file_incremental(&storage_rev, &parser, &file_y, "dev-local").expect("tail newer y first");
+    tail_file_incremental(&storage_rev, &parser, &file_x, "dev-local").expect("tail older x second");
+    assert!(
+        storage_rev.get_provider_balance("codex").expect("rev bal").is_none(),
+        "reverse-order scan of older X file must not attach X credits to newer Y cycle"
+    );
+    assert!(
+        storage_rev
+            .build_sync_envelope_v1(0, 1_794_801_620_000)
+            .expect("export rev")
+            .payg_snapshots
+            .is_empty(),
+        "sync export must not pair X credits with Y window"
+    );
+
+    // 4. Reverse-order scan on the SAME account Y (`file_y` window-only at 04:00:10Z first, then older
+    //    `file_y_older` with 120.00 Credits + matching reset 1795300000 at 04:00:08Z) DOES retain Y's 120.00 Credits.
+    let file_y_older = dir.path().join("rollout-older-same-y.jsonl");
+    std::fs::write(
+        &file_y_older,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:08.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":14.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write file y older");
+    tail_file_incremental(&storage_rev, &parser, &file_y_older, "dev-local")
+        .expect("tail older same-y file");
+    assert_eq!(
+        storage_rev
+            .get_provider_balance("codex")
+            .expect("same-y rev bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000)
+    );
+
+    // 5. Cross-file newer credits-only line on an older account X file must NOT attach X's balance to Y!
+    //    File X logs reset 1795000000 at t (04:00:05Z), File Y logs reset 1795300000 + 120.00 Credits at t+1s (04:00:06Z),
+    //    then File X appends a credits-only line (760.00 Credits, no window) at t+2s (04:00:07Z).
+    let storage_cross = Storage::open_in_memory().expect("open cross");
+    let mut cache = tokvane_collectors::watcher::TailCache::default();
+    let cross_x = dir.path().join("rollout-cross-x.jsonl");
+    let cross_y = dir.path().join("rollout-cross-y.jsonl");
+    std::fs::write(
+        &cross_x,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write cross x");
+    std::fs::write(
+        &cross_y,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write cross y");
+    tokvane_collectors::watcher::tail_file_incremental_cached(
+        &storage_cross,
+        &parser,
+        &cross_x,
+        "dev-local",
+        tokvane_collectors::watcher::CursorLookup::QueryStorage,
+        Some(&mut cache),
+    )
+    .expect("tail cross x initial");
+    tokvane_collectors::watcher::tail_file_incremental_cached(
+        &storage_cross,
+        &parser,
+        &cross_y,
+        "dev-local",
+        tokvane_collectors::watcher::CursorLookup::QueryStorage,
+        Some(&mut cache),
+    )
+    .expect("tail cross y");
+    {
+        let mut f = OpenOptions::new().append(true).open(&cross_x).expect("append cross x");
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"credits":{{"has_credits":true,"unlimited":false,"balance":"760.00"}}}},"info":null}}}}"#
+        )
+        .expect("write appended x");
+    }
+    tokvane_collectors::watcher::tail_file_incremental_cached(
+        &storage_cross,
+        &parser,
+        &cross_x,
+        "dev-local",
+        tokvane_collectors::watcher::CursorLookup::QueryStorage,
+        Some(&mut cache),
+    )
+    .expect("tail cross x appended");
+    assert_eq!(
+        storage_cross
+            .get_provider_balance("codex")
+            .expect("cross bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "credits-only line appended to older X session must not overwrite active Y credits"
+    );
+    let cross_export = storage_cross
+        .build_sync_envelope_v1(0, 1_794_801_620_000)
+        .expect("cross export");
+    assert_eq!(cross_export.payg_snapshots[0].total_balance_micro, Some(120_000_000));
+    assert_eq!(cross_export.payg_snapshots[0].cycle_reset_ms, Some(1_795_300_000_000));
+
+    // 6. Duration-based weekly windows (`primary` with `window_minutes: 10080` instead of `secondary`)
+    //    must also trigger X -> Y switch detection!
+    let storage_dur = Storage::open_in_memory().expect("open dur");
+    let rollout_dur = dir.path().join("rollout-duration-primary-7d.jsonl");
+    std::fs::write(
+        &rollout_dur,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write rollout dur");
+    tail_file_incremental(&storage_dur, &parser, &rollout_dur, "dev-local").expect("tail dur");
+    assert!(
+        storage_dur.get_provider_balance("codex").expect("dur bal").is_none(),
+        "duration-based 10080-minute primary window must trigger switch purge"
+    );
+
+    // 7. Out-of-order `CREDITS_NONE` sentinel (`has_credits: false`) from another account X at `t + 1s`
+    //    after Y window-only at `t + 2s` and Y 120.00 Credits at `t` must NOT erase Y's 120.00 Credits!
+    let storage_clear = Storage::open_in_memory().expect("open clear");
+    let y_win_t2 = dir.path().join("rollout-y-t2.jsonl");
+    let y_bal_t0 = dir.path().join("rollout-y-t0.jsonl");
+    let x_none_t1 = dir.path().join("rollout-x-none-t1.jsonl");
+    std::fs::write(
+        &y_win_t2,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":15.0,"window_minutes":10080,"resets_at":1795300000}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write y t2");
+    std::fs::write(
+        &y_bal_t0,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":14.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write y t0");
+    std::fs::write(
+        &x_none_t1,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":false,"unlimited":false,"balance":"0"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write x none t1");
+    tail_file_incremental(&storage_clear, &parser, &y_win_t2, "dev-local").expect("tail y t2");
+    tail_file_incremental(&storage_clear, &parser, &y_bal_t0, "dev-local").expect("tail y t0");
+    tail_file_incremental(&storage_clear, &parser, &x_none_t1, "dev-local").expect("tail x none t1");
+    assert_eq!(
+        storage_clear
+            .get_provider_balance("codex")
+            .expect("clear bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "out-of-order CREDITS_NONE from conflicting account X must not erase Y's 120.00 Credits"
+    );
+
+    // 7b. Reordered clear scan: X `has_credits: false` at t+1s scanned FIRST, Y window-only at t+2s
+    //     scanned SECOND (must purge X's CREDITS_NONE!), and Y 120.00 Credits at t scanned THIRD.
+    let storage_clear_reordered = Storage::open_in_memory().expect("open clear reordered");
+    tail_file_incremental(&storage_clear_reordered, &parser, &x_none_t1, "dev-local")
+        .expect("tail x none t1 first");
+    tail_file_incremental(&storage_clear_reordered, &parser, &y_win_t2, "dev-local")
+        .expect("tail y t2 second");
+    tail_file_incremental(&storage_clear_reordered, &parser, &y_bal_t0, "dev-local")
+        .expect("tail y t0 third");
+    assert_eq!(
+        storage_clear_reordered
+            .get_provider_balance("codex")
+            .expect("reordered clear bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "incompatible CREDITS_NONE clear scanned before Y switch must be purged so Y's 120.00 Credits lands"
+    );
+
+    // 8. Cold-resume tailing (discarded TailCache across >64 KiB gap after 256+ header lines,
+    //    where X's token_count has no model/title) must reconstruct `last_long_cycle_reset_ms`
+    //    and block an appended credits-only line on X from overwriting Y!
+    let storage_cold = Storage::open_in_memory().expect("open cold");
+    let cold_x = dir.path().join("rollout-cold-x.jsonl");
+    let cold_y = dir.path().join("rollout-cold-y.jsonl");
+    {
+        let mut f = std::fs::File::create(&cold_x).expect("create cold x");
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-11-16T04:00:00.000Z","type":"session_meta","payload":{{"id":"sess-cold-x","cwd":"/tmp/proj","model":"gpt-5.3-codex","title":"Cold X Session"}}}}"#
+        )
+        .expect("meta");
+        for i in 0..260 {
+            writeln!(
+                f,
+                r#"{{"timestamp":"2026-11-16T04:00:01.000Z","type":"event_msg","payload":{{"type":"other_note","seq":{i}}}}}"#
+            )
+            .expect("pre-256 filler");
+        }
+        // Line 262 (>256): X's only weekly reset, with NO model/title fields!
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"secondary":{{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000}},"credits":{{"has_credits":true,"unlimited":false,"balance":"766.76"}}}},"info":null}}}}"#
+        )
+        .expect("x cycle line");
+        // >70 KiB of unrelated lines before the cursor so [header_pos, warmup_start) spans line 262.
+        let pad = "p".repeat(120);
+        for i in 0..600 {
+            writeln!(
+                f,
+                r#"{{"timestamp":"2026-11-16T04:00:05.500Z","type":"event_msg","payload":{{"type":"other_note","seq":{i},"pad":"{pad}"}}}}"#
+            )
+            .expect("70kb filler");
+        }
+    }
+    std::fs::write(
+        &cold_y,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write cold y");
+    tail_file_incremental(&storage_cold, &parser, &cold_x, "dev-local").expect("cold x initial");
+    tail_file_incremental(&storage_cold, &parser, &cold_y, "dev-local").expect("cold y");
+    {
+        let mut f = OpenOptions::new().append(true).open(&cold_x).expect("append cold x");
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"credits":{{"has_credits":true,"unlimited":false,"balance":"760.00"}}}},"info":null}}}}"#
+        )
+        .expect("append cold x 760");
+    }
+    // Resume WITHOUT TailCache (`tail_file_incremental` passes `cache: None`, simulating restart/eviction).
+    tail_file_incremental(&storage_cold, &parser, &cold_x, "dev-local")
+        .expect("cold x resume without cache");
+    assert_eq!(
+        storage_cold
+            .get_provider_balance("codex")
+            .expect("cold bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "cold-resume reconstruction across >64 KiB gap must restore X's cycle and protect Y's 120.00 Credits"
+    );
+    let cold_export = storage_cold
+        .build_sync_envelope_v1(0, 1_794_801_620_000)
+        .expect("cold export");
+    assert_eq!(cold_export.payg_snapshots[0].total_balance_micro, Some(120_000_000));
+    assert_eq!(cold_export.payg_snapshots[0].cycle_reset_ms, Some(1_795_300_000_000));
+
+    // 9. Weekly window changing raw names across accounts (`secondary/10080` on X vs `primary/10080` on Y,
+    //    omitting `secondary` on Y) must store AND export Y's 120.00 Credits in BOTH scan orders!
+    let alias_x = dir.path().join("rollout-alias-x-secondary.jsonl");
+    let alias_y = dir.path().join("rollout-alias-y-primary.jsonl");
+    std::fs::write(
+        &alias_x,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write alias x");
+    std::fs::write(
+        &alias_y,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write alias y");
+
+    for (label, first, second) in [
+        ("forward", &alias_x, &alias_y),
+        ("reverse", &alias_y, &alias_x),
+    ] {
+        let storage_alias = Storage::open_in_memory().expect("open alias");
+        tail_file_incremental(&storage_alias, &parser, first, "dev-local").expect("tail first");
+        tail_file_incremental(&storage_alias, &parser, second, "dev-local").expect("tail second");
+        assert_eq!(
+            storage_alias
+                .get_provider_balance("codex")
+                .expect("alias bal")
+                .and_then(|b| b.total_balance_micro),
+            Some(120_000_000),
+            "{label}: weekly window alias change secondary/10080 -> primary/10080 must store Y's 120.00 Credits"
+        );
+        let env = storage_alias
+            .build_sync_envelope_v1(0, 1_794_801_620_000)
+            .expect("alias export");
+        assert_eq!(
+            env.payg_snapshots.len(),
+            1,
+            "{label}: Y's 120.00 Credits must be exported"
+        );
+        assert_eq!(env.payg_snapshots[0].total_balance_micro, Some(120_000_000));
+        assert_eq!(env.payg_snapshots[0].cycle_reset_ms, Some(1_795_300_000_000));
+    }
+
+    // 10. Incomplete window update on Y (`used_percent` present, NO `resets_at` / `resets_in_seconds`)
+    //     must NOT wipe Y's reliable cycle evidence or allow an appended credits-only line on X to win!
+    let storage_no_reset = Storage::open_in_memory().expect("open no reset");
+    let nr_x = dir.path().join("rollout-noreset-x.jsonl");
+    let nr_y = dir.path().join("rollout-noreset-y.jsonl");
+    std::fs::write(
+        &nr_x,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write nr x");
+    std::fs::write(
+        &nr_y,
+        concat!(
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1795300000},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":14.0,"window_minutes":10080}},"info":null}}"#,
+            "\n"
+        ),
+    )
+    .expect("write nr y");
+    tail_file_incremental(&storage_no_reset, &parser, &nr_x, "dev-local").expect("tail nr x");
+    tail_file_incremental(&storage_no_reset, &parser, &nr_y, "dev-local").expect("tail nr y");
+    {
+        let mut f = OpenOptions::new().append(true).open(&nr_x).expect("append nr x");
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-11-16T04:00:08.000Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"credits":{{"has_credits":true,"unlimited":false,"balance":"760.00"}}}},"info":null}}}}"#
+        )
+        .expect("write nr x 760");
+    }
+    tail_file_incremental(&storage_no_reset, &parser, &nr_x, "dev-local")
+        .expect("tail nr x appended");
+    assert_eq!(
+        storage_no_reset
+            .get_provider_balance("codex")
+            .expect("noreset bal")
+            .and_then(|b| b.total_balance_micro),
+        Some(120_000_000),
+        "incomplete Y window missing resets_at must not allow X's 760 Credits to overwrite Y's 120"
+    );
+    let nr_env = storage_no_reset
+        .build_sync_envelope_v1(0, 1_794_801_620_000)
+        .expect("noreset export");
+    assert_eq!(nr_env.payg_snapshots.len(), 1);
+    assert_eq!(nr_env.payg_snapshots[0].total_balance_micro, Some(120_000_000));
+
+    // 11. Untouched `0%` weekly windows (`resets_at = now + 7d` moving by +60s without Credits)
+    //     must NOT falsely trigger a switch or drop valid 120.00 Credits / auto_codex row!
+    for same_batch in [true, false] {
+        let storage_zero = Storage::open_in_memory().expect("open zero");
+        let zero_path = dir.path().join(format!("rollout-zero-{same_batch}.jsonl"));
+        let l1 = r#"{"timestamp":"2026-11-16T04:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_at":1795406400},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#;
+        let l2 = r#"{"timestamp":"2026-11-16T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_at":1795406460}},"info":null}}"#;
+        let l3 = r#"{"timestamp":"2026-11-16T04:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":2.0,"window_minutes":10080,"resets_at":1795406520}},"info":null}}"#;
+        if same_batch {
+            std::fs::write(&zero_path, format!("{l1}\n{l2}\n{l3}\n")).expect("write zero batch");
+            tail_file_incremental(&storage_zero, &parser, &zero_path, "dev-local")
+                .expect("tail zero batch");
+        } else {
+            std::fs::write(&zero_path, format!("{l1}\n")).expect("write zero l1");
+            tail_file_incremental(&storage_zero, &parser, &zero_path, "dev-local")
+                .expect("tail zero l1");
+            let mut f = OpenOptions::new().append(true).open(&zero_path).expect("append zero");
+            writeln!(f, "{l2}").expect("write zero l2");
+            drop(f);
+            tail_file_incremental(&storage_zero, &parser, &zero_path, "dev-local")
+                .expect("tail zero l2");
+            let mut f = OpenOptions::new().append(true).open(&zero_path).expect("append zero l3");
+            writeln!(f, "{l3}").expect("write zero l3");
+            drop(f);
+            tail_file_incremental(&storage_zero, &parser, &zero_path, "dev-local")
+                .expect("tail zero l3");
+        }
+        assert_eq!(
+            storage_zero
+                .get_provider_balance("codex")
+                .expect("zero bal")
+                .and_then(|b| b.total_balance_micro),
+            Some(120_000_000),
+            "same_batch={same_batch}: moving 0% weekly placeholder must not delete valid 120.00 Credits"
+        );
+        let zero_payg = storage_zero
+            .query_payg_accounts(1_794_801_800_000, 480)
+            .expect("zero payg");
+        assert_eq!(zero_payg.len(), 1, "same_batch={same_batch}: auto_codex row preserved");
+        assert_eq!(
+            zero_payg[0]
+                .official_balance
+                .as_ref()
+                .and_then(|b| b.total_balance_micro),
+            Some(120_000_000),
+            "same_batch={same_batch}: official_balance must surface 120.00 Credits after 0%->2% adoption"
+        );
+        let zero_env = storage_zero
+            .build_sync_envelope_v1(0, 1_794_801_800_000)
+            .expect("zero export");
+        assert_eq!(zero_env.payg_snapshots.len(), 1);
+        assert_eq!(
+            zero_env.payg_snapshots[0].total_balance_micro,
+            Some(120_000_000),
+            "same_batch={same_batch}: exported total must retain 120.00 Credits"
+        );
+        assert_eq!(
+            zero_env.payg_snapshots[0].cycle_reset_ms,
+            Some(1_795_406_520_000),
+            "same_batch={same_batch}: exported PAYG row must carry adopted 2% cycle reset"
+        );
+    }
+
+    // 12. Switching within a single rollout file from an active `> 0%` account X to an untouched
+    //     `0%` account Y (`now + 7d` reset + 120.00 Credits) must clear X's inherited file reset
+    //     and store Y's 120.00 Credits!
+    for same_batch in [true, false] {
+        let storage_x_to_zero_y = Storage::open_in_memory().expect("open x->0% y");
+        let x_to_zero_path = dir
+            .path()
+            .join(format!("rollout-x-to-zero-y-{same_batch}.jsonl"));
+        let x_line = r#"{"timestamp":"2026-11-16T04:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#;
+        let y_zero_line = r#"{"timestamp":"2026-11-16T04:00:05.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_at":1795406405},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#;
+        if same_batch {
+            std::fs::write(&x_to_zero_path, format!("{x_line}\n{y_zero_line}\n"))
+                .expect("write x->0% y batch");
+            tail_file_incremental(&storage_x_to_zero_y, &parser, &x_to_zero_path, "dev-local")
+                .expect("tail x->0% y batch");
+        } else {
+            let mut cache = tokvane_collectors::watcher::TailCache::default();
+            std::fs::write(&x_to_zero_path, format!("{x_line}\n")).expect("write x line");
+            tokvane_collectors::watcher::tail_file_incremental_cached(
+                &storage_x_to_zero_y,
+                &parser,
+                &x_to_zero_path,
+                "dev-local",
+                tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                Some(&mut cache),
+            )
+            .expect("tail x line");
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(&x_to_zero_path)
+                .expect("append y zero line");
+            writeln!(f, "{y_zero_line}").expect("write y zero line");
+            drop(f);
+            tokvane_collectors::watcher::tail_file_incremental_cached(
+                &storage_x_to_zero_y,
+                &parser,
+                &x_to_zero_path,
+                "dev-local",
+                tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                Some(&mut cache),
+            )
+            .expect("tail y zero line");
+        }
+        assert_eq!(
+            storage_x_to_zero_y
+                .get_provider_balance("codex")
+                .expect("x->0% y bal")
+                .and_then(|b| b.total_balance_micro),
+            Some(120_000_000),
+            "same_batch={same_batch}: switching from active X to untouched 0% Y in one file must store Y's 120.00 Credits"
+        );
+    }
+
+    // 13. Switching within a single rollout file from active `40%` X (`resets_at = 1795000000`) to
+    //     `5%` Y missing `resets_at` (120.00 Credits) must invalidate the inherited X cycle tag across
+    //     same-batch, cached incremental, and cold-resume replays while allowing a later new cycle Z!
+    for same_batch in [true, false] {
+        let storage_drop = Storage::open_in_memory().expect("open x->5% null y");
+        let drop_path = dir
+            .path()
+            .join(format!("rollout-x-to-drop-null-{same_batch}.jsonl"));
+        let x_line = r#"{"timestamp":"2026-11-16T04:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#;
+        let y_drop_line = r#"{"timestamp":"2026-11-16T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":5.0,"window_minutes":10080},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#;
+        let y_next_null = r#"{"timestamp":"2026-11-16T04:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":6.0,"window_minutes":10080},"credits":{"has_credits":true,"unlimited":false,"balance":"119.00"}},"info":null}}"#;
+        if same_batch {
+            std::fs::write(&drop_path, format!("{x_line}\n{y_drop_line}\n{y_next_null}\n"))
+                .expect("write drop batch");
+            tail_file_incremental(&storage_drop, &parser, &drop_path, "dev-local")
+                .expect("tail drop batch");
+        } else {
+            let mut cache = tokvane_collectors::watcher::TailCache::default();
+            std::fs::write(&drop_path, format!("{x_line}\n")).expect("write x");
+            tokvane_collectors::watcher::tail_file_incremental_cached(
+                &storage_drop,
+                &parser,
+                &drop_path,
+                "dev-local",
+                tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                Some(&mut cache),
+            )
+            .expect("tail x");
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(&drop_path)
+                .expect("append y drop");
+            writeln!(f, "{y_drop_line}").expect("write y drop");
+            drop(f);
+            tokvane_collectors::watcher::tail_file_incremental_cached(
+                &storage_drop,
+                &parser,
+                &drop_path,
+                "dev-local",
+                tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                Some(&mut cache),
+            )
+            .expect("tail y drop");
+            // Cold-resume (no cache) on follow-up `6%` NULL-reset line must STILL keep X invalidated!
+            let mut f2 = OpenOptions::new()
+                .append(true)
+                .open(&drop_path)
+                .expect("append y next");
+            writeln!(f2, "{y_next_null}").expect("write y next");
+            drop(f2);
+            tail_file_incremental(&storage_drop, &parser, &drop_path, "dev-local")
+                .expect("cold tail y next");
+        }
+        let env_after_drop = storage_drop
+            .build_sync_envelope_v1(0, 1_794_801_800_000)
+            .expect("export after drop");
+        assert_eq!(env_after_drop.payg_snapshots.len(), 1);
+        assert_eq!(
+            env_after_drop.payg_snapshots[0].total_balance_micro,
+            Some(119_000_000)
+        );
+        assert_eq!(
+            env_after_drop.payg_snapshots[0].cycle_reset_ms,
+            None,
+            "same_batch={same_batch}: mid-cycle 40%->5% NULL-reset drop must invalidate inherited X cycle tag"
+        );
+    }
+
+    // 14. Switching from active `40%` X (with a surviving `5h` primary) to `0%` Y with
+    //     `resets_at: 0` or `resets_in_seconds: 0` must clear inherited X in parser and storage
+    //     across both batch boundaries, preserve Y's 120 Credits, and split Mac from PC on a viewer!
+    for (label, y_zero_expired_line) in [
+        (
+            "resets_at_zero",
+            r#"{"timestamp":"2026-11-16T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0,"window_minutes":300,"resets_at":1794819600},"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_at":0},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+        ),
+        (
+            "resets_in_seconds_zero",
+            r#"{"timestamp":"2026-11-16T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0,"window_minutes":300,"resets_at":1794819600},"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_in_seconds":0},"credits":{"has_credits":true,"unlimited":false,"balance":"120.00"}},"info":null}}"#,
+        ),
+    ] {
+        for same_batch in [true, false] {
+            let storage_zero_exp = Storage::open_in_memory().expect("open zero expired");
+            let storage_pc = Storage::open_in_memory().expect("open pc");
+            let storage_viewer = Storage::open_in_memory().expect("open viewer");
+            let path = dir
+                .path()
+                .join(format!("rollout-x-to-{label}-{same_batch}.jsonl"));
+            let pc_path = dir
+                .path()
+                .join(format!("rollout-pc-{label}-{same_batch}.jsonl"));
+            let x_line = r#"{"timestamp":"2026-11-16T04:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":15.0,"window_minutes":300,"resets_at":1794816000},"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1795000000},"credits":{"has_credits":true,"unlimited":false,"balance":"766.76"}},"info":null}}"#;
+            std::fs::write(&pc_path, format!("{x_line}\n")).expect("write pc x");
+            tail_file_incremental(&storage_pc, &parser, &pc_path, "dev-pc").expect("tail pc x");
+            let mut pc_env = storage_pc
+                .build_sync_envelope_v1(0, 1_794_801_610_000)
+                .expect("export pc");
+            pc_env.device_id = "pc".to_string();
+            pc_env.device_display_name = "PC".to_string();
+            storage_viewer
+                .apply_remote_sync_envelope_v1(&pc_env, 1_794_801_610_000)
+                .expect("viewer ingests pc");
+
+            if same_batch {
+                // Pre-link Mac on X before Mac's combined X->Y batch arrives on the viewer.
+                let mut mac_initial = pc_env.clone();
+                mac_initial.device_id = "mac".to_string();
+                mac_initial.device_display_name = "MAC".to_string();
+                storage_viewer
+                    .apply_remote_sync_envelope_v1(&mac_initial, 1_794_801_610_000)
+                    .expect("viewer pre-links mac");
+                assert_eq!(
+                    storage_viewer
+                        .list_merged_remote_payg_snapshots(1_794_801_610_000, 480)
+                        .expect("pre-linked")
+                        .len(),
+                    1
+                );
+
+                std::fs::write(&path, format!("{x_line}\n{y_zero_expired_line}\n"))
+                    .expect("write zero expired batch");
+                tail_file_incremental(&storage_zero_exp, &parser, &path, "dev-local")
+                    .expect("tail zero expired batch");
+            } else {
+                let mut cache = tokvane_collectors::watcher::TailCache::default();
+                std::fs::write(&path, format!("{x_line}\n")).expect("write x");
+                tokvane_collectors::watcher::tail_file_incremental_cached(
+                    &storage_zero_exp,
+                    &parser,
+                    &path,
+                    "dev-local",
+                    tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                    Some(&mut cache),
+                )
+                .expect("tail x");
+                let mut mac_x_env = storage_zero_exp
+                    .build_sync_envelope_v1(0, 1_794_801_610_000)
+                    .expect("export mac x");
+                mac_x_env.device_id = "mac".to_string();
+                mac_x_env.device_display_name = "MAC".to_string();
+                storage_viewer
+                    .apply_remote_sync_envelope_v1(&mac_x_env, 1_794_801_610_000)
+                    .expect("viewer links mac x");
+                assert_eq!(
+                    storage_viewer
+                        .list_merged_remote_payg_snapshots(1_794_801_610_000, 480)
+                        .expect("linked on x")
+                        .len(),
+                    1
+                );
+
+                let mut f = OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .expect("append y zero expired");
+                writeln!(f, "{y_zero_expired_line}").expect("write y zero expired");
+                drop(f);
+                tokvane_collectors::watcher::tail_file_incremental_cached(
+                    &storage_zero_exp,
+                    &parser,
+                    &path,
+                    "dev-local",
+                    tokvane_collectors::watcher::CursorLookup::QueryStorage,
+                    Some(&mut cache),
+                )
+                .expect("tail y zero expired");
+            }
+            assert_eq!(
+                storage_zero_exp
+                    .get_provider_balance("codex")
+                    .expect("zero expired bal")
+                    .and_then(|b| b.total_balance_micro),
+                Some(120_000_000),
+                "{label} same_batch={same_batch}: Y's 120.00 Credits must be retained"
+            );
+            let mut env = storage_zero_exp
+                .build_sync_envelope_v1(0, 1_794_801_800_000)
+                .expect("export zero expired");
+            assert_eq!(env.payg_snapshots.len(), 1);
+            assert_eq!(env.payg_snapshots[0].total_balance_micro, Some(120_000_000));
+            assert_eq!(env.payg_snapshots[0].cycle_reset_ms, None);
+
+            env.device_id = "mac".to_string();
+            env.device_display_name = "MAC".to_string();
+            storage_viewer
+                .apply_remote_sync_envelope_v1(&env, 1_794_801_800_000)
+                .expect("viewer ingests mac y");
+            let viewer_rows = storage_viewer
+                .list_merged_remote_payg_snapshots(1_794_801_800_000, 480)
+                .expect("viewer rows after y switch");
+            assert_eq!(
+                viewer_rows.len(),
+                2,
+                "{label} same_batch={same_batch}: surviving 5h primary must not keep Mac Y merged with PC X"
+            );
+            let widget = storage_viewer
+                .build_mobile_widget_snapshot(1_794_801_800_000, 480)
+                .expect("viewer widget after y switch");
+            assert_eq!(widget.payg_accounts.len(), 2);
+        }
     }
 }

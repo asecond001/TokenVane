@@ -701,6 +701,53 @@ impl CodexParser {
                     } else {
                         Default::default()
                     };
+                if let Some((reset_ms, used_pct)) = rate_limits.iter().find_map(|rl| {
+                    tokvane_core::account_quota::informative_long_cycle_reset_ms(rl)
+                        .map(|r| (r, rl.used_percent))
+                }) {
+                    ctx.last_long_cycle_reset_ms = Some(reset_ms);
+                    ctx.last_long_cycle_used_percent = Some(used_pct);
+                } else {
+                    for rl in &rate_limits {
+                        if !tokvane_core::account_quota::is_long_cycle_observed_window(
+                            &rl.window_name,
+                            rl.window_minutes,
+                        ) {
+                            continue;
+                        }
+                        let is_zero = !rl.used_percent.is_finite() || rl.used_percent <= 0.0;
+                        if is_zero {
+                            let contradicts_or_expired =
+                                ctx.last_long_cycle_reset_ms.is_some_and(|prev| {
+                                    prev <= rl.observed_at_ms
+                                        || rl.resets_at_ms.is_none_or(|zero_r| {
+                                            zero_r <= rl.observed_at_ms
+                                                || (prev - zero_r).abs() > 5_000
+                                        })
+                                });
+                            if contradicts_or_expired {
+                                ctx.last_long_cycle_reset_ms = None;
+                                ctx.last_long_cycle_used_percent = None;
+                            }
+                        } else if rl.resets_at_ms.is_none_or(|r| r <= rl.observed_at_ms) {
+                            let expired_or_dropped =
+                                ctx.last_long_cycle_reset_ms.is_some_and(|prev| {
+                                    prev <= rl.observed_at_ms
+                                        || ctx.last_long_cycle_used_percent.is_some_and(|prev_u| {
+                                            prev_u.is_finite()
+                                                && prev_u > 0.0
+                                                && rl.used_percent + 0.5 < prev_u
+                                        })
+                                });
+                            if expired_or_dropped {
+                                ctx.last_long_cycle_reset_ms = None;
+                                ctx.last_long_cycle_used_percent = None;
+                            } else if ctx.last_long_cycle_reset_ms.is_some() {
+                                ctx.last_long_cycle_used_percent = Some(rl.used_percent);
+                            }
+                        }
+                    }
+                }
 
                 let Some(info) = payload.get("info").filter(|i| !i.is_null()) else {
                     return if rate_limits.is_empty() && balance.is_none() {
@@ -997,12 +1044,16 @@ fn extract_rate_limits(payload: &Value, observed_at_ms: i64) -> Vec<ObservedRate
             continue;
         };
         let window_minutes = win_val.get("window_minutes").and_then(|v| v.as_i64());
-        let resets_at_ms = parse_timestamp_ms(win_val.get("resets_at")).or_else(|| {
-            win_val
-                .get("resets_in_seconds")
-                .and_then(|v| v.as_i64())
-                .map(|secs| observed_at_ms + secs.max(0) * 1000)
-        });
+        let is_zero_pct = !used_percent.is_finite() || used_percent <= 0.0;
+        let resets_at_ms = parse_timestamp_ms(win_val.get("resets_at"))
+            .filter(|&ts| ts > 0)
+            .or_else(|| {
+                win_val
+                    .get("resets_in_seconds")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&secs| secs > 0 || !is_zero_pct)
+                    .map(|secs| observed_at_ms + secs.max(0) * 1000)
+            });
         out.push(ObservedRateLimitWindow {
             provider_id: provider_ids::CODEX.to_string(),
             window_name: window_name.clone(),
@@ -1066,10 +1117,21 @@ fn extract_codex_credits(payload: &Value, observed_at_ms: i64) -> Option<Provide
         });
     }
 
-    if let Some((micro, is_usd)) = credits.get("balance").and_then(parse_credit_amount_micro) {
-        if has_credits == Some(false) && micro == 0 {
-            return None;
-        }
+    let parsed_balance = credits.get("balance").and_then(parse_credit_amount_micro);
+    if has_credits == Some(false) && parsed_balance.is_none_or(|(micro, _)| micro == 0) {
+        return Some(ProviderBalanceSnapshot {
+            provider_id: provider_ids::CODEX.to_string(),
+            currency: "CREDITS_NONE".to_string(),
+            total_balance_micro: None,
+            granted_balance_micro: None,
+            topped_up_balance_micro: None,
+            daily_quota_used_micro: None,
+            daily_quota_limit_micro: None,
+            fetched_at_ms: observed_at_ms,
+        });
+    }
+
+    if let Some((micro, is_usd)) = parsed_balance {
         let currency = if is_usd { "USD" } else { "CREDITS" };
         return Some(ProviderBalanceSnapshot {
             provider_id: provider_ids::CODEX.to_string(),
@@ -1255,6 +1317,18 @@ mod tests {
         let bal = parsed.balance.expect("balance snapshot");
         assert_eq!(bal.currency, "CREDITS");
         assert_eq!(bal.total_balance_micro, Some(766_760_000));
+
+        for no_credits in [
+            r#"{"timestamp":"2026-11-16T04:00:06.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","credits":{"has_credits":false,"unlimited":false,"balance":"0"}},"info":null}}"#,
+            r#"{"timestamp":"2026-11-16T04:00:07.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","credits":{"has_credits":false,"unlimited":false,"balance":null}},"info":null}}"#,
+        ] {
+            let cleared = parser
+                .parse_line(no_credits, &mut ctx)
+                .and_then(|r| r.balance)
+                .expect("clear sentinel");
+            assert_eq!(cleared.currency, "CREDITS_NONE");
+            assert_eq!(cleared.total_balance_micro, None);
+        }
     }
 
     #[test]

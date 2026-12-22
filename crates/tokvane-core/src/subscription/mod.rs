@@ -977,15 +977,11 @@ pub fn evaluate_window(
             Some("official_cli") => "official_cli".to_string(),
             _ => "official_log_snapshot".to_string(),
         };
-        let obs_reset = obs.resets_at_ms.filter(|&ts| ts > 0);
-        if matches!(source.as_str(), "official_cli" | "official_api") {
-            // Authoritative CLI / API snapshots represent the whole window state; when idle (e.g.
-            // Claude 0% or Antigravity 100% remaining with epoch-0 reset), never leak local sample
-            // timestamps into `resets_at_ms`.
-            resets_at_ms = obs_reset;
-        } else if let Some(ts) = obs_reset {
-            resets_at_ms = Some(ts);
-        }
+        // Authoritative observed snapshots (`official_api`, `official_cli`, `official_log_snapshot`)
+        // represent the observed window state; never leak usage-derived sample estimates
+        // (`oldest_sample_ts + duration_ms`) into `resets_at_ms` when an observed reading omits
+        // its reset timestamp.
+        resets_at_ms = obs.resets_at_ms.filter(|&ts| ts > 0);
         used_value = ((used_percent / 100.0) * safe_limit as f64).round() as i64;
     }
 

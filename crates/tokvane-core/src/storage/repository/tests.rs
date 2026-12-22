@@ -3088,6 +3088,9 @@ fn split_sync_envelope_batches_chunks_deltas_and_tombstones_preserving_snapshots
             month_cost_micro_usd: 0,
             fetched_at_ms: None,
             updated_at_ms: 1_797_300_001_000,
+            account_key: None,
+            device_scoped_spend: false,
+            cycle_reset_ms: None,
         }],
     };
 
@@ -3748,6 +3751,7 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
                     "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-columbula', 'Columbula', 'remote', 0)",
                     [],
                 )?;
+                // `gemini-neon`: 37,447 in + 8,725 out + 445,612 cache_read, old fallback cost 189,760, saved 501,314
                 conn.execute(
                     r#"
                     INSERT INTO usage_hourly_rollups (
@@ -3797,6 +3801,8 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
                     params![day_bucket, bucket + 3_200_000],
                 )?;
 
+                // `remote_activity`: `gemini-4-neon` has newer_bucket, `gemini-neon` has older bucket;
+                // plus a second remote device where both rows share the same bucket.
                 conn.execute(
                     "INSERT INTO remote_activity (device_id, provider_id, model_id, bucket_start_ms, usage_total, updated_at_ms, last_active_at_ms) VALUES ('remote-columbula', 'antigravity', 'gemini-neon', ?1, 491786, ?2, ?2)",
                     params![bucket, bucket + 3_394_295],
@@ -3824,14 +3830,21 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
             .expect("rewind to v24");
     }
 
-    let storage = Storage::open_file(&db_path).expect("migrate v24 -> v25");
+    let storage = Storage::open_file(&db_path).expect("migrate v24 -> latest");
     storage
         .with_conn(|conn| {
             let ver: i64 =
                 conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
             assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
-            assert_eq!(ver, 25);
+            assert_eq!(ver, 26);
+            let v25_applied: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 25",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(v25_applied, 1);
 
+            // 1. Local usage_events merged into gemini-4-*, while gemini-helium stays gemini-helium.
             let local_models: Vec<String> = conn
                 .prepare("SELECT DISTINCT model_id FROM usage_events ORDER BY model_id")?
                 .query_map([], |r| r.get(0))?
@@ -3846,6 +3859,7 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
                 ]
             );
 
+            // Local `ev-neon-vless` repriced at gemini-4-neon ($3.00 in + $1.50 out = $4.50 = 4,500,000 micro-USD).
             let repriced_local_neon: i64 = conn.query_row(
                 "SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-neon-vless'",
                 [],
@@ -3853,6 +3867,7 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
             )?;
             assert_eq!(repriced_local_neon, 4_500_000);
 
+            // 2. No `gemini-neon` remains in rollups or `remote_activity`.
             for table in ["usage_hourly_rollups", "usage_daily_rollups", "remote_activity"] {
                 let leftover: i64 = conn.query_row(
                     &format!("SELECT COUNT(*) FROM {table} WHERE model_id = 'gemini-neon'"),
@@ -3862,6 +3877,11 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
                 assert_eq!(leftover, 0, "leftover gemini-neon in {table}");
             }
 
+            // 3. Remote `Columbula` bucket merged AND repriced at gemini-4-neon ($3/$15/$0.15):
+            //    repriced gemini-neon cost = round((37447*3 + 8725*15 + 445612*0.15)) = 310,058 micro-USD
+            //    repriced gemini-neon saved = round(445612 * 2.85) = 1,269,994 micro-USD
+            //    merged cost = 480,000 + 310,058 = 790,058; merged saved = 570,000 + 1,269,994 = 1,839,994
+            //    remote updated_at_ms preserved at MAX(bucket+3_200_000, bucket+3_394_295) = bucket+3_394_295.
             let remote_h: (i64, i64, i64, i64, i64) = conn.query_row(
                 r#"
                 SELECT request_count, input_tokens, estimated_cost_micro_usd, cache_saved_micro_usd, updated_at_ms
@@ -3887,6 +3907,7 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
             )?;
             assert_eq!(remote_d, (12, 790_058, 1_839_994));
 
+            // 4. `remote_activity` kept newer bucket for `remote-columbula` and summed same-bucket usage for `remote-same-bucket`.
             let act_columbula: (i64, i64) = conn.query_row(
                 "SELECT bucket_start_ms, usage_total FROM remote_activity WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon'",
                 [],
@@ -3912,4 +3933,1427 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
             .full_rollup_push_state,
         1
     );
+}
+
+#[test]
+fn v25_to_v26_migration_repairs_interrupted_v25_reprice_and_rehydrates_folded_remote_rollups() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v25_to_v26.sqlite");
+    let now_ms = Utc::now().timestamp_millis();
+    let updated_ms = now_ms - 60_000;
+    let future_fetched_ms = now_ms + 365 * DAY_MS;
+    let bucket = updated_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let day_bucket = bucket.div_euclid(DAY_MS) * DAY_MS;
+    {
+        let storage = Storage::open_file(&db_path).expect("seed base db");
+        storage
+            .with_conn(|conn| {
+                let local_dev: String =
+                    conn.query_row("SELECT device_id FROM devices LIMIT 1", [], |r| r.get(0))?;
+                // Reconstruct exact v0.5.28 (v25) schemas without `account_key`, `device_scoped_spend`,
+                // `raw_fetched_at_ms`, `remote_raw_hourly_rollups`, or `remote_devices_pending_rehydration`.
+                conn.execute_batch(
+                    r#"
+                    DELETE FROM schema_migrations WHERE version >= 26;
+                    DROP TABLE IF EXISTS provider_cycle_switches;
+                    DROP TABLE IF EXISTS provider_cycle_state;
+                    DROP TABLE IF EXISTS remote_raw_hourly_rollups;
+                    DROP TABLE IF EXISTS remote_raw_hourly_tombstones;
+                    DROP TABLE IF EXISTS remote_devices_pending_rehydration;
+                    DROP TABLE provider_balances;
+                    CREATE TABLE provider_balances (
+                        provider_id TEXT PRIMARY KEY,
+                        currency TEXT NOT NULL DEFAULT 'USD',
+                        total_balance_micro INTEGER,
+                        granted_balance_micro INTEGER,
+                        topped_up_balance_micro INTEGER,
+                        daily_quota_used_micro INTEGER,
+                        daily_quota_limit_micro INTEGER,
+                        fetched_at_ms INTEGER NOT NULL
+                    );
+                    DROP TABLE remote_payg_snapshots;
+                    CREATE TABLE remote_payg_snapshots (
+                        device_id TEXT NOT NULL,
+                        device_display_name TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        provider_id TEXT NOT NULL,
+                        account_name TEXT NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        currency TEXT,
+                        total_balance_micro INTEGER,
+                        granted_balance_micro INTEGER,
+                        topped_up_balance_micro INTEGER,
+                        remaining_manual_balance_micro_usd INTEGER,
+                        monthly_budget_micro_usd INTEGER,
+                        today_cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+                        month_cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+                        fetched_at_ms INTEGER,
+                        updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY (device_id, account_id)
+                    );
+                    "#,
+                )?;
+                // Simulate an interrupted v25 upgrade after `tx.commit()` before `recompute`:
+                // canonical `gemini-4-neon` local event still holds fallback cost ($2.25) and
+                // `full_rollup_push_state` is still 0 despite `last_push_watermark_ms > 0`.
+                conn.execute(
+                    r#"
+                    UPDATE sync_state
+                    SET last_push_watermark_ms = ?1,
+                        last_pull_watermark_ms = ?2,
+                        full_rollup_push_state = 0
+                    WHERE id = 1
+                    "#,
+                    params![updated_ms - 5_000, updated_ms],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_events (
+                        event_id, device_id, provider_id, session_id, project_label, model_id,
+                        timestamp_ms, input_tokens, output_tokens, cache_read_tokens,
+                        cache_write_tokens, reasoning_tokens, observable_only,
+                        duration_ms, ttft_ms, output_tps, estimated_cost_micro_usd, cache_saved_micro_usd
+                    ) VALUES ('ev-interrupted-v25', ?1, 'antigravity', 's-v25', 'p', 'gemini-4-neon', ?2, 1000000, 100000, 0, 0, 0, 0, 1000, NULL, NULL, 2250000, 0)
+                    "#,
+                    params![local_dev, bucket + 1_000],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO provider_balances (provider_id, currency, total_balance_micro, fetched_at_ms)
+                    VALUES ('deepseek_harness', 'CNY', 42000000, ?1)
+                    "#,
+                    params![updated_ms],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO provider_balances (provider_id, currency, total_balance_micro, fetched_at_ms)
+                    VALUES ('codex', 'CREDITS', 766760000, ?1)
+                    "#,
+                    params![updated_ms],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO observed_rate_limits
+                        (provider_id, window_name, used_percent, window_minutes, resets_at_ms, observed_at_ms, source, plan_hint, account_key)
+                    VALUES
+                        ('codex', 'secondary', 40.0, 10080, ?1, ?3, 'local_log', NULL, NULL),
+                        ('codex', 'primary', 12.0, 10080, ?2, ?4, 'local_log', NULL, NULL)
+                    "#,
+                    params![
+                        updated_ms + 86_400_000,
+                        updated_ms + 3 * 86_400_000,
+                        updated_ms,
+                        updated_ms + 2_000,
+                    ],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO remote_payg_snapshots (
+                        device_id, device_display_name, account_id, provider_id, account_name,
+                        enabled, currency, total_balance_micro, today_cost_micro_usd,
+                        month_cost_micro_usd, fetched_at_ms, updated_at_ms
+                    ) VALUES (
+                        'fast-mac', 'FAST_MAC', 'auto_deepseek_harness', 'deepseek_harness',
+                        'DeepSeek 官方账户余额', 1, 'CNY', 99000000, 0, 0, ?1, ?2
+                    )
+                    "#,
+                    params![future_fetched_ms, updated_ms],
+                )?;
+                // Shipped v25 already folded `10 gemini-4-neon (480_000) + 2 gemini-neon (96_000)`
+                // into `12 gemini-4-neon (576_000)` in `usage_hourly_rollups` / `usage_daily_rollups`.
+                conn.execute(
+                    "INSERT OR REPLACE INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('v25-remote', 'V25Remote', 'remote', ?1)",
+                    params![bucket],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_hourly_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('v25-remote', 'antigravity', 'gemini-4-neon', ?1, 12, 0, 120000, 12000, 240000, 0, 0, 576000, 684000, 6000, 12, 960.0, 120.0, ?2)
+                    "#,
+                    params![bucket, bucket + 2_000],
+                )?;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_daily_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('v25-remote', 'antigravity', 'gemini-4-neon', ?1, 12, 0, 120000, 12000, 240000, 0, 0, 576000, 684000, 6000, 12, 960.0, 120.0, ?2)
+                    "#,
+                    params![day_bucket, bucket + 2_000],
+                )?;
+                Ok(())
+            })
+            .expect("rewind to real v25 schema");
+    }
+
+    let storage = Storage::open_file(&db_path).expect("migrate v25 -> v26");
+    storage
+        .with_conn(|conn| {
+            let ver: i64 =
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
+            assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
+            for col in ["account_key", "cycle_reset_ms"] {
+                let has_col: i64 = conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_table_info('provider_balances') WHERE name = '{col}'"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(has_col, 1, "provider_balances missing {col}");
+            }
+            for col in [
+                "account_key",
+                "device_scoped_spend",
+                "raw_fetched_at_ms",
+                "cycle_reset_ms",
+            ] {
+                let has_col: i64 = conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_table_info('remote_payg_snapshots') WHERE name = '{col}'"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(has_col, 1, "remote_payg_snapshots missing {col}");
+            }
+            let has_raw_obs: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('remote_subscription_snapshots') WHERE name = 'raw_observed_at_ms'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(has_raw_obs, 1, "remote_subscription_snapshots missing raw_observed_at_ms");
+            let has_reliable_reset: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('remote_subscription_snapshots') WHERE name = 'last_reliable_reset_ms'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(has_reliable_reset, 1, "remote_subscription_snapshots missing last_reliable_reset_ms");
+            let has_invalidated_reset: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('remote_subscription_snapshots') WHERE name = 'invalidated_reset_ms'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(has_invalidated_reset, 1, "remote_subscription_snapshots missing invalidated_reset_ms");
+            let has_switches_table: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'provider_cycle_state'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(has_switches_table, 1, "provider_cycle_state table missing");
+            let has_tombstones_table: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'remote_raw_hourly_tombstones'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(has_tombstones_table, 1, "remote_raw_hourly_tombstones table missing");
+
+            // Interrupted v25 local event cost ($2.25 -> $4.50) and local rollups are repaired:
+            let repaired_ev_cost: i64 = conn.query_row(
+                "SELECT estimated_cost_micro_usd FROM usage_events WHERE event_id = 'ev-interrupted-v25'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(repaired_ev_cost, 4_500_000);
+            let local_dev: String =
+                conn.query_row("SELECT device_id FROM devices WHERE platform != 'remote' LIMIT 1", [], |r| r.get(0))?;
+            let repaired_local_rollup: i64 = conn.query_row(
+                "SELECT estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = ?1 AND model_id = 'gemini-4-neon'",
+                params![local_dev],
+                |r| r.get(0),
+            )?;
+            assert_eq!(repaired_local_rollup, 4_500_000);
+
+            // Folded v25 remote totals remain visible offline (12, 576_000) without synthetic raw seeding:
+            let raw_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM remote_raw_hourly_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(raw_count, 0, "folded v25 totals must not be seeded as synthetic raw rows");
+            let offline_remote: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(offline_remote, (12, 576_000));
+
+            let (clamped_fetched, raw_fetched, scoped_flag): (i64, i64, i64) = conn.query_row(
+                "SELECT fetched_at_ms, raw_fetched_at_ms, device_scoped_spend FROM remote_payg_snapshots WHERE device_id = 'fast-mac'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(clamped_fetched, updated_ms, "pre-v26 future fetched_at_ms must be clamped");
+            assert_eq!(raw_fetched, future_fetched_ms, "raw_fetched_at_ms preserves original observation");
+            assert_eq!(scoped_flag, 0, "legacy rows default device_scoped_spend to 0");
+
+            let codex_bal_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM provider_balances WHERE provider_id = 'codex'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                codex_bal_count, 0,
+                "v25 -> v26 migration must purge pre-switch X Codex Credits instead of tagging it with Y"
+            );
+            let codex_windows: Vec<String> = conn
+                .prepare("SELECT window_name FROM observed_rate_limits WHERE provider_id = 'codex'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(codex_windows, vec!["primary".to_string()]);
+            Ok(())
+        })
+        .expect("verify v26");
+
+    let cfg_after_mig = storage.get_sync_config_state().expect("sync cfg");
+    assert_eq!(cfg_after_mig.full_rollup_push_state, 1, "interrupted v25 must queue full rollup push");
+    assert_eq!(cfg_after_mig.last_pull_watermark_ms, 0, "folded remote v25 rows must schedule since=0 pull");
+
+    let make_delta = |model: &str, req: i64, inp: i64, out: i64, cr: i64, cost: i64, saved: i64, upd: i64| {
+        SyncHourlyDelta {
+            provider_id: "antigravity".to_string(),
+            model_id: model.to_string(),
+            bucket_start_ms: bucket,
+            request_count: req,
+            observable_step_count: 0,
+            input_tokens: inp,
+            output_tokens: out,
+            cache_read_tokens: cr,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            estimated_cost_micro_usd: cost,
+            cache_saved_micro_usd: saved,
+            total_duration_ms: req * 500,
+            tps_sample_count: req,
+            tps_sum: req as f64 * 80.0,
+            max_output_tps: 120.0,
+            updated_at_ms: upd,
+        }
+    };
+
+    // 1. A partial pull (`since_watermark_ms > 0`, `!replace_all_rollups`, even with `has_more = true`)
+    //    arriving before `since = 0` must NOT double-count `gemini-neon = 3` onto folded `12`
+    //    (stays `12 / 576_000`), keeps DB watermark at `0`, and returns guarded `next_since_ms = 0, has_more = false`.
+    let partial_pull = crate::sync_mobile::SyncPullResponseV1 {
+        ok: true,
+        error: None,
+        server_seq_ms: updated_ms + 1_000,
+        next_since_ms: updated_ms + 1_001,
+        has_more: true,
+        items: vec![crate::sync_mobile::SyncPullItemV1 {
+            mode: "plaintext".to_string(),
+            seq_ms: updated_ms + 1_000,
+            device_id: "v25-remote".to_string(),
+            envelope: Some(SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "v25-remote".to_string(),
+                device_display_name: "V25Remote".to_string(),
+                generated_at_ms: updated_ms + 1_000,
+                since_watermark_ms: updated_ms,
+                hourly_deltas: vec![make_delta("gemini-neon", 3, 30_000, 3_000, 60_000, 75_000, 67_500, bucket + 3_000)],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            }),
+            encrypted_envelope: None,
+        }],
+    };
+    let partial_report = storage
+        .ingest_sync_pull_payload(
+            &serde_json::to_string(&partial_pull).expect("json"),
+            None,
+            updated_ms + 1_500,
+        )
+        .expect("partial pull deferred");
+    assert_eq!(partial_report.next_since_ms, 0, "rewound report must return guarded cursor 0");
+    assert!(!partial_report.has_more, "rewound report must stop pagination immediately");
+    assert_eq!(
+        storage.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
+        0,
+        "partial pull before rehydration must keep watermark at 0"
+    );
+
+    // 2. Authoritative `since = 0` Worker pull (`replace_all_rollups = false`, `since_watermark_ms = 0`)
+    //    replaces the folded row with raw `gemini-4-neon = 10` (480_000) + `gemini-neon = 2` (repriced 96_000) -> 12 / 576_000.
+    let rehydrate_pull = crate::sync_mobile::SyncPullResponseV1 {
+        ok: true,
+        error: None,
+        server_seq_ms: updated_ms + 2_000,
+        next_since_ms: updated_ms + 2_001,
+        has_more: false,
+        items: vec![crate::sync_mobile::SyncPullItemV1 {
+            mode: "plaintext".to_string(),
+            seq_ms: updated_ms + 2_000,
+            device_id: "v25-remote".to_string(),
+            envelope: Some(SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "v25-remote".to_string(),
+                device_display_name: "V25Remote".to_string(),
+                generated_at_ms: updated_ms + 2_000,
+                since_watermark_ms: 0,
+                hourly_deltas: vec![
+                    make_delta("gemini-4-neon", 10, 100_000, 10_000, 200_000, 480_000, 570_000, bucket + 1_000),
+                    make_delta("gemini-neon", 2, 20_000, 2_000, 40_000, 50_000, 45_000, bucket + 2_000),
+                ],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            }),
+            encrypted_envelope: None,
+        }],
+    };
+    storage
+        .ingest_sync_pull_payload(
+            &serde_json::to_string(&rehydrate_pull).expect("json"),
+            None,
+            updated_ms + 2_500,
+        )
+        .expect("rehydrate pull");
+    assert_eq!(
+        storage.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
+        updated_ms + 2_001
+    );
+
+    // 3. Legacy peer's next incremental `gemini-neon = 3` updates 12 -> 13 (576_000 -> 624_000),
+    //    and subsequent tombstone `DELETE gemini-neon` leaves 10 (480_000).
+    let inc_pull = crate::sync_mobile::SyncPullResponseV1 {
+        ok: true,
+        error: None,
+        server_seq_ms: updated_ms + 3_000,
+        next_since_ms: updated_ms + 3_001,
+        has_more: false,
+        items: vec![crate::sync_mobile::SyncPullItemV1 {
+            mode: "plaintext".to_string(),
+            seq_ms: updated_ms + 3_000,
+            device_id: "v25-remote".to_string(),
+            envelope: Some(SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "v25-remote".to_string(),
+                device_display_name: "V25Remote".to_string(),
+                generated_at_ms: updated_ms + 3_000,
+                since_watermark_ms: updated_ms + 2_001,
+                hourly_deltas: vec![make_delta("gemini-neon", 3, 30_000, 3_000, 60_000, 75_000, 67_500, bucket + 3_000)],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            }),
+            encrypted_envelope: None,
+        }],
+    };
+    storage
+        .ingest_sync_pull_payload(
+            &serde_json::to_string(&inc_pull).expect("json"),
+            None,
+            updated_ms + 3_500,
+        )
+        .expect("inc pull");
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let d: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_daily_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(h, (13, 624_000));
+            assert_eq!(d, (13, 624_000));
+            Ok(())
+        })
+        .expect("verify 13 / 624000");
+
+    let tomb_pull = crate::sync_mobile::SyncPullResponseV1 {
+        ok: true,
+        error: None,
+        server_seq_ms: updated_ms + 4_000,
+        next_since_ms: updated_ms + 4_001,
+        has_more: false,
+        items: vec![crate::sync_mobile::SyncPullItemV1 {
+            mode: "plaintext".to_string(),
+            seq_ms: updated_ms + 4_000,
+            device_id: "v25-remote".to_string(),
+            envelope: Some(SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "v25-remote".to_string(),
+                device_display_name: "V25Remote".to_string(),
+                generated_at_ms: updated_ms + 4_000,
+                since_watermark_ms: updated_ms + 3_001,
+                hourly_deltas: Vec::new(),
+                deleted_hourly_buckets: vec![SyncDeletedHourlyBucket {
+                    provider_id: "antigravity".to_string(),
+                    model_id: "gemini-neon".to_string(),
+                    bucket_start_ms: bucket,
+                    deleted_at_ms: bucket + 4_000,
+                }],
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            }),
+            encrypted_envelope: None,
+        }],
+    };
+    storage
+        .ingest_sync_pull_payload(
+            &serde_json::to_string(&tomb_pull).expect("json"),
+            None,
+            updated_ms + 4_500,
+        )
+        .expect("tomb pull");
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let d: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_daily_rollups WHERE device_id = 'v25-remote'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(h, (10, 480_000));
+            assert_eq!(d, (10, 480_000));
+            Ok(())
+        })
+        .expect("verify 10 / 480000");
+
+    // 4. A `since = 0, replace_all_rollups = false` plaintext baseline carrying `deleted_hourly_buckets`
+    //    must record those raw tombstones so a delayed older raw delta cannot resurrect deleted usage.
+    storage
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('v25-tomb-peer', 'TombPeer', 'remote', ?1)",
+                params![bucket],
+            )?;
+            conn.execute(
+                "INSERT INTO remote_devices_pending_rehydration (device_id, deferred_pull) VALUES ('v25-tomb-peer', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed v25-tomb-peer");
+    let baseline_with_tomb = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-tomb-peer".to_string(),
+        device_display_name: "TombPeer".to_string(),
+        generated_at_ms: updated_ms + 5_000,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![make_delta(
+            "gemini-4-neon",
+            10,
+            100_000,
+            10_000,
+            200_000,
+            480_000,
+            570_000,
+            bucket + 5_000,
+        )],
+        deleted_hourly_buckets: vec![SyncDeletedHourlyBucket {
+            provider_id: "antigravity".to_string(),
+            model_id: "gemini-neon".to_string(),
+            bucket_start_ms: bucket,
+            deleted_at_ms: bucket + 5_000,
+        }],
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&baseline_with_tomb, updated_ms + 5_100)
+        .expect("apply baseline with tomb");
+    let delayed_raw_replay = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-tomb-peer".to_string(),
+        device_display_name: "TombPeer".to_string(),
+        generated_at_ms: updated_ms + 5_200,
+        since_watermark_ms: updated_ms + 5_000,
+        hourly_deltas: vec![make_delta(
+            "gemini-neon",
+            2,
+            20_000,
+            2_000,
+            40_000,
+            50_000,
+            45_000,
+            bucket + 4_999,
+        )],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&delayed_raw_replay, updated_ms + 5_300)
+        .expect("delayed replay ignored by tombstone");
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64) = conn.query_row(
+                "SELECT request_count, estimated_cost_micro_usd FROM usage_hourly_rollups WHERE device_id = 'v25-tomb-peer'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(h, (10, 480_000), "baseline tombstone must block delayed raw replay");
+            Ok(())
+        })
+        .expect("verify baseline tombstone");
+
+    // 5. Truncated E2EE history (`since_watermark_ms > 0`, `!replace_all_rollups` after Worker 500-item
+    //    eviction) and retained encrypted continuation chunks (`since_watermark_ms == 0`,
+    //    `!replace_all_rollups` after chunk 0 eviction) must preserve ambiguous cached v25 buckets
+    //    without wiping history or rewinding pagination, while accepting all new unambiguous buckets
+    //    across incremental and live envelopes until a genuine `replace_all_rollups = true` arrives.
+    let jan_bucket = bucket - 30 * DAY_MS;
+    let jan_day = jan_bucket.div_euclid(DAY_MS) * DAY_MS;
+    let feb_bucket = bucket - 2 * DAY_MS;
+    let feb_day = feb_bucket.div_euclid(DAY_MS) * DAY_MS;
+    storage
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('v25-e2ee-jan', 'EncJan', 'remote', ?1)",
+                params![jan_bucket],
+            )?;
+            conn.execute(
+                r#"
+                INSERT INTO usage_hourly_rollups (
+                    device_id, provider_id, model_id, bucket_start_ms,
+                    request_count, observable_step_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    estimated_cost_micro_usd, cache_saved_micro_usd,
+                    total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                ) VALUES ('v25-e2ee-jan', 'antigravity', 'gemini-4-neon', ?1, 42, 0, 420000, 42000, 0, 0, 0, 1890000, 0, 4200, 42, 3360.0, 110.0, ?2)
+                "#,
+                params![jan_bucket, jan_bucket + 1_000],
+            )?;
+            conn.execute(
+                r#"
+                INSERT INTO usage_daily_rollups (
+                    device_id, provider_id, model_id, bucket_start_ms,
+                    request_count, observable_step_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    estimated_cost_micro_usd, cache_saved_micro_usd,
+                    total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                ) VALUES ('v25-e2ee-jan', 'antigravity', 'gemini-4-neon', ?1, 42, 0, 420000, 42000, 0, 0, 0, 1890000, 0, 4200, 42, 3360.0, 110.0, ?2)
+                "#,
+                params![jan_day, jan_bucket + 1_000],
+            )?;
+            conn.execute(
+                "INSERT INTO remote_devices_pending_rehydration (device_id, deferred_pull) VALUES ('v25-e2ee-jan', 0)",
+                [],
+            )?;
+            conn.execute("UPDATE sync_state SET last_pull_watermark_ms = 0 WHERE id = 1", [])?;
+            Ok(())
+        })
+        .expect("seed v25-e2ee-jan");
+    let mut feb_delta_7 = make_delta(
+        "gemini-4-neon",
+        7,
+        70_000,
+        7_000,
+        140_000,
+        336_000,
+        399_000,
+        feb_bucket + 1_000,
+    );
+    feb_delta_7.bucket_start_ms = feb_bucket;
+    let mut jan_ambiguous_inc = make_delta(
+        "gemini-neon",
+        3,
+        30_000,
+        3_000,
+        60_000,
+        75_000,
+        67_500,
+        jan_bucket + 5_000,
+    );
+    jan_ambiguous_inc.bucket_start_ms = jan_bucket;
+    let truncated_e2ee_delta = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-e2ee-jan".to_string(),
+        device_display_name: "EncJan".to_string(),
+        generated_at_ms: updated_ms + 6_000,
+        since_watermark_ms: 900,
+        hourly_deltas: vec![jan_ambiguous_inc, feb_delta_7],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_pull_item_v1("e2ee", &truncated_e2ee_delta, updated_ms + 6_100)
+        .expect("apply truncated e2ee");
+    storage
+        .record_sync_pull_success(updated_ms + 6_001, updated_ms + 6_100)
+        .expect("advance e2ee watermark");
+    assert_eq!(
+        storage.get_sync_config_state().expect("cfg").last_pull_watermark_ms,
+        updated_ms + 6_001,
+        "truncated E2EE stream must advance watermark without looping"
+    );
+
+    // Follow-up incremental + live update on the new February bucket must also apply cleanly.
+    let mut feb_delta_9 = make_delta(
+        "gemini-4-neon",
+        9,
+        90_000,
+        9_000,
+        180_000,
+        432_000,
+        513_000,
+        feb_bucket + 2_000,
+    );
+    feb_delta_9.bucket_start_ms = feb_bucket;
+    let later_e2ee_inc = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-e2ee-jan".to_string(),
+        device_display_name: "EncJan".to_string(),
+        generated_at_ms: updated_ms + 6_200,
+        since_watermark_ms: updated_ms + 6_000,
+        hourly_deltas: vec![feb_delta_9],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_pull_item_v1("e2ee", &later_e2ee_inc, updated_ms + 6_250)
+        .expect("apply later e2ee inc");
+
+    let mut feb_live_11 = make_delta(
+        "gemini-4-neon",
+        11,
+        110_000,
+        11_000,
+        220_000,
+        528_000,
+        627_000,
+        feb_bucket + 3_000,
+    );
+    feb_live_11.bucket_start_ms = feb_bucket;
+    let live_e2ee_inc = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-e2ee-jan".to_string(),
+        device_display_name: "EncJan".to_string(),
+        generated_at_ms: updated_ms + 6_300,
+        since_watermark_ms: updated_ms + 6_200,
+        hourly_deltas: vec![feb_live_11],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_live_envelope_v1(live_e2ee_inc, updated_ms + 6_350)
+        .expect("apply live e2ee inc");
+
+    storage
+        .with_conn(|conn| {
+            let jan_reqs: i64 = conn.query_row(
+                "SELECT request_count FROM usage_hourly_rollups WHERE device_id = 'v25-e2ee-jan' AND bucket_start_ms = ?1",
+                params![jan_bucket],
+                |r| r.get(0),
+            )?;
+            let jan_daily: i64 = conn.query_row(
+                "SELECT request_count FROM usage_daily_rollups WHERE device_id = 'v25-e2ee-jan' AND bucket_start_ms = ?1",
+                params![jan_day],
+                |r| r.get(0),
+            )?;
+            let feb_reqs: i64 = conn.query_row(
+                "SELECT request_count FROM usage_hourly_rollups WHERE device_id = 'v25-e2ee-jan' AND bucket_start_ms = ?1",
+                params![feb_bucket],
+                |r| r.get(0),
+            )?;
+            let feb_daily: i64 = conn.query_row(
+                "SELECT request_count FROM usage_daily_rollups WHERE device_id = 'v25-e2ee-jan' AND bucket_start_ms = ?1",
+                params![feb_day],
+                |r| r.get(0),
+            )?;
+            assert_eq!(jan_reqs, 42, "truncated E2EE stream must preserve cached January hourly usage without double-counting");
+            assert_eq!(jan_daily, 42, "truncated E2EE stream must preserve cached January daily usage");
+            assert_eq!(feb_reqs, 11, "truncated E2EE stream must accept and update new unambiguous February hourly usage");
+            assert_eq!(feb_daily, 11, "truncated E2EE stream must rebuild February daily usage");
+            Ok(())
+        })
+        .expect("verify preserved January + ingested February E2EE usage");
+
+    // 6. A retained encrypted continuation chunk (`since_watermark_ms == 0, replace_all_rollups == false`
+    //    left first after 499 incrementals evicted chunk 0 of a 1,201-bucket full upload) must NOT be
+    //    mistaken for a full baseline, preserving all 1,200 older cached v25 buckets while accepting
+    //    the continuation's 1,201st bucket; whereas a full 2-chunk E2EE replacement (`chunk 0` with
+    //    `replace_all_rollups = true` + `chunk 1` with `replace_all_rollups = false`) replaces cleanly.
+    let cont_base = bucket - 2_000 * HOUR_MS;
+    storage
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('v25-e2ee-cont', 'EncCont', 'remote', ?1)",
+                params![cont_base],
+            )?;
+            for idx in 0..1_200i64 {
+                let b_ms = cont_base + idx * HOUR_MS;
+                conn.execute(
+                    r#"
+                    INSERT INTO usage_hourly_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms,
+                        request_count, observable_step_count, input_tokens, output_tokens,
+                        cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                        estimated_cost_micro_usd, cache_saved_micro_usd,
+                        total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                    ) VALUES ('v25-e2ee-cont', 'antigravity', 'gemini-4-neon', ?1, 1, 0, 1000, 100, 0, 0, 0, 4500, 0, 100, 1, 80.0, 80.0, ?2)
+                    "#,
+                    params![b_ms, b_ms + 500],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO remote_devices_pending_rehydration (device_id, deferred_pull) VALUES ('v25-e2ee-cont', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed 1200 v25 buckets");
+
+    let mut bucket_1201 = make_delta(
+        "gemini-4-neon",
+        5,
+        50_000,
+        5_000,
+        0,
+        225_000,
+        0,
+        cont_base + 1_200 * HOUR_MS + 500,
+    );
+    bucket_1201.bucket_start_ms = cont_base + 1_200 * HOUR_MS;
+    let retained_continuation_chunk = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-e2ee-cont".to_string(),
+        device_display_name: "EncCont".to_string(),
+        generated_at_ms: updated_ms + 7_000,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![bucket_1201.clone()],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_pull_item_v1("e2ee", &retained_continuation_chunk, updated_ms + 7_100)
+        .expect("apply retained continuation chunk");
+    storage
+        .with_conn(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM usage_hourly_rollups WHERE device_id = 'v25-e2ee-cont'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                count, 1_201,
+                "retained E2EE continuation chunk must preserve all 1,200 cached v25 buckets and add bucket #1,201"
+            );
+            Ok(())
+        })
+        .expect("verify 1201 buckets preserved");
+
+    // Genuine 2-chunk E2EE full replacement (`replace_all_rollups = true` on chunk 0, `false` on chunk 1)
+    let full_e2ee_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "v25-e2ee-cont".to_string(),
+        device_display_name: "EncCont".to_string(),
+        generated_at_ms: updated_ms + 8_000,
+        since_watermark_ms: 0,
+        hourly_deltas: (0..2i64)
+            .map(|idx| {
+                let mut d = make_delta(
+                    "gemini-4-neon",
+                    2,
+                    20_000,
+                    2_000,
+                    0,
+                    90_000,
+                    0,
+                    cont_base + idx * HOUR_MS + 900,
+                );
+                d.bucket_start_ms = cont_base + idx * HOUR_MS;
+                d
+            })
+            .collect(),
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: true,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    let chunks = crate::storage::repository::split_sync_envelope_batches(full_e2ee_env, true, 1);
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks[0].replace_all_rollups);
+    assert!(!chunks[1].replace_all_rollups);
+    for chunk in &chunks {
+        storage
+            .apply_remote_sync_pull_item_v1("e2ee", chunk, updated_ms + 8_100)
+            .expect("apply full e2ee replacement chunk");
+    }
+    storage
+        .with_conn(|conn| {
+            let (count, total_reqs): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(request_count), 0) FROM usage_hourly_rollups WHERE device_id = 'v25-e2ee-cont'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let still_pending: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM remote_devices_pending_rehydration WHERE device_id = 'v25-e2ee-cont')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!((count, total_reqs), (2, 4));
+            assert!(!still_pending);
+            Ok(())
+        })
+        .expect("verify 2-chunk full e2ee replacement");
+}
+
+#[test]
+fn payg_hint_mid_cycle_switch_clears_changed_at_and_invalidates_independently_of_window_order() {
+    let t = 1_795_000_000_000i64;
+    let reset_x = t + 4 * DAY_MS + 123_000;
+    let reset_y = t + 2 * DAY_MS + 456_000;
+
+    for five_h_first in [true, false] {
+        let viewer = Storage::open_in_memory().expect("open");
+        let init_env = SyncEnvelopeV1 {
+            schema_version: 1,
+            device_id: "mac".to_string(),
+            device_display_name: "MAC".to_string(),
+            generated_at_ms: t,
+            since_watermark_ms: 0,
+            hourly_deltas: Vec::new(),
+            deleted_hourly_buckets: Vec::new(),
+            replace_all_rollups: false,
+            subscription_snapshots: vec![
+                SyncSubscriptionSnapshot {
+                    plan_id: "auto_codex".to_string(),
+                    provider_id: "codex".to_string(),
+                    plan_name: "ChatGPT Pro".to_string(),
+                    window_id: "5h".to_string(),
+                    window_label: "5h".to_string(),
+                    used_percent: 7.0,
+                    resets_at_ms: Some(t + 3 * HOUR_MS),
+                    source: "official_log_snapshot".to_string(),
+                    monthly_fee_micro_usd: 0,
+                    account_key: None,
+                    observed_at_ms: Some(t),
+                    changed_at_ms: Some(t - 60_000),
+                },
+                SyncSubscriptionSnapshot {
+                    plan_id: "auto_codex".to_string(),
+                    provider_id: "codex".to_string(),
+                    plan_name: "ChatGPT Pro".to_string(),
+                    window_id: "7d".to_string(),
+                    window_label: "7d".to_string(),
+                    used_percent: 40.0,
+                    resets_at_ms: Some(reset_x),
+                    source: "official_log_snapshot".to_string(),
+                    monthly_fee_micro_usd: 0,
+                    account_key: None,
+                    observed_at_ms: Some(t),
+                    changed_at_ms: Some(t - 60_000),
+                },
+            ],
+            payg_snapshots: vec![SyncPaygSnapshot {
+                account_id: "auto_codex".to_string(),
+                provider_id: "codex".to_string(),
+                account_name: "Codex Credits".to_string(),
+                enabled: true,
+                currency: Some("CREDITS".to_string()),
+                total_balance_micro: Some(766_000_000),
+                granted_balance_micro: None,
+                topped_up_balance_micro: None,
+                remaining_manual_balance_micro_usd: None,
+                monthly_budget_micro_usd: None,
+                today_cost_micro_usd: 0,
+                month_cost_micro_usd: 0,
+                fetched_at_ms: Some(t),
+                updated_at_ms: t,
+                account_key: None,
+                device_scoped_spend: false,
+                cycle_reset_ms: Some(reset_x),
+            }],
+        };
+        viewer
+            .apply_remote_sync_envelope_v1(&init_env, t)
+            .expect("apply init");
+
+        let sub_5h = SyncSubscriptionSnapshot {
+            plan_id: "auto_codex".to_string(),
+            provider_id: "codex".to_string(),
+            plan_name: "ChatGPT Pro".to_string(),
+            window_id: "5h".to_string(),
+            window_label: "5h".to_string(),
+            used_percent: 7.0,
+            resets_at_ms: Some(t + 3 * HOUR_MS),
+            source: "official_log_snapshot".to_string(),
+            monthly_fee_micro_usd: 0,
+            account_key: None,
+            observed_at_ms: Some(t + 60_000),
+            changed_at_ms: None,
+        };
+        let sub_7d = SyncSubscriptionSnapshot {
+            plan_id: "auto_codex".to_string(),
+            provider_id: "codex".to_string(),
+            plan_name: "ChatGPT Pro".to_string(),
+            window_id: "7d".to_string(),
+            window_label: "7d".to_string(),
+            used_percent: 41.0,
+            resets_at_ms: None,
+            source: "official_log_snapshot".to_string(),
+            monthly_fee_micro_usd: 0,
+            account_key: None,
+            observed_at_ms: Some(t + 60_000),
+            changed_at_ms: None,
+        };
+        let subs = if five_h_first {
+            vec![sub_5h, sub_7d]
+        } else {
+            vec![sub_7d, sub_5h]
+        };
+        let switch_env = SyncEnvelopeV1 {
+            schema_version: 1,
+            device_id: "mac".to_string(),
+            device_display_name: "MAC".to_string(),
+            generated_at_ms: t + 60_000,
+            since_watermark_ms: 0,
+            hourly_deltas: Vec::new(),
+            deleted_hourly_buckets: Vec::new(),
+            replace_all_rollups: false,
+            subscription_snapshots: subs,
+            payg_snapshots: vec![SyncPaygSnapshot {
+                account_id: "auto_codex".to_string(),
+                provider_id: "codex".to_string(),
+                account_name: "Codex Credits".to_string(),
+                enabled: true,
+                currency: Some("CREDITS".to_string()),
+                total_balance_micro: Some(120_000_000),
+                granted_balance_micro: None,
+                topped_up_balance_micro: None,
+                remaining_manual_balance_micro_usd: None,
+                monthly_budget_micro_usd: None,
+                today_cost_micro_usd: 0,
+                month_cost_micro_usd: 0,
+                fetched_at_ms: Some(t + 60_000),
+                updated_at_ms: t + 60_000,
+                account_key: None,
+                device_scoped_spend: false,
+                cycle_reset_ms: Some(reset_y),
+            }],
+        };
+        viewer
+            .apply_remote_sync_envelope_v1(&switch_env, t + 60_000)
+            .expect("apply switch");
+        viewer
+            .with_conn(|conn| {
+                let rows: Vec<(String, Option<i64>, Option<i64>)> = conn
+                    .prepare("SELECT window_id, changed_at_ms, invalidated_reset_ms FROM remote_subscription_snapshots WHERE device_id = 'mac' ORDER BY window_id ASC")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                assert_eq!(
+                    rows,
+                    vec![
+                        ("5h".to_string(), None, Some(reset_x)),
+                        ("7d".to_string(), None, Some(reset_x)),
+                    ],
+                    "five_h_first={five_h_first} must clear changed_at_ms and record invalidated_reset_ms identically"
+                );
+                Ok(())
+            })
+            .expect("verify rows");
+    }
+}
+
+#[test]
+fn v19_to_v25_migration_preserves_raw_remote_contributions_for_incremental_updates() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("v19_to_v25.sqlite");
+    let bucket = 1_797_778_800_000i64;
+    let day_bucket = bucket.div_euclid(DAY_MS) * DAY_MS;
+
+    {
+        let storage = Storage::open_file(&db_path).expect("seed base db");
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    r#"
+                    DELETE FROM schema_migrations WHERE version >= 20;
+                    DROP TABLE IF EXISTS remote_raw_hourly_rollups;
+                    "#,
+                )?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO devices (device_id, device_name, platform, created_at_ms) VALUES ('remote-columbula', 'Columbula', 'remote', ?1)",
+                    params![bucket],
+                )?;
+                // Seed pre-v20 DB with 10 canonical `gemini-4-neon` + 2 legacy `gemini-neon` requests.
+                for (model_id, req, inp, out, cr, cost, saved) in [
+                    ("gemini-4-neon", 10i64, 100_000i64, 10_000i64, 200_000i64, 480_000i64, 570_000i64),
+                    ("gemini-neon", 2, 20_000, 2_000, 40_000, 50_000, 45_000),
+                ] {
+                    conn.execute(
+                        r#"
+                        INSERT INTO usage_hourly_rollups (
+                            device_id, provider_id, model_id, bucket_start_ms,
+                            request_count, observable_step_count, input_tokens, output_tokens,
+                            cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                            estimated_cost_micro_usd, cache_saved_micro_usd,
+                            total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                        ) VALUES ('remote-columbula', 'antigravity', ?1, ?2, ?3, 0, ?4, ?5, ?6, 0, 0, ?7, ?8, 0, 0, 0.0, 0.0, ?9)
+                        "#,
+                        params![model_id, bucket, req, inp, out, cr, cost, saved, bucket + 5_000],
+                    )?;
+                    conn.execute(
+                        r#"
+                        INSERT INTO usage_daily_rollups (
+                            device_id, provider_id, model_id, bucket_start_ms,
+                            request_count, observable_step_count, input_tokens, output_tokens,
+                            cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                            estimated_cost_micro_usd, cache_saved_micro_usd,
+                            total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+                        ) VALUES ('remote-columbula', 'antigravity', ?1, ?2, ?3, 0, ?4, ?5, ?6, 0, 0, ?7, ?8, 0, 0, 0.0, 0.0, ?9)
+                        "#,
+                        params![model_id, day_bucket, req, inp, out, cr, cost, saved, bucket + 5_000],
+                    )?;
+                }
+                Ok(())
+            })
+            .expect("rewind to v19 with both raw variants");
+    }
+
+    // Reopen to run v19 -> v20 -> ... -> v25. `v20` folds `usage_hourly_rollups`, so raw ledger
+    // must be seeded BEFORE `v20` folds, otherwise `v24` would seed `12` and incremental `2 -> 3`
+    // would double-count to `15` instead of `13`!
+    let storage = Storage::open_file(&db_path).expect("migrate v19 -> v25");
+    storage
+        .apply_remote_sync_envelope_v1(
+            &SyncEnvelopeV1 {
+                schema_version: 1,
+                device_id: "remote-columbula".to_string(),
+                device_display_name: "Columbula".to_string(),
+                generated_at_ms: bucket + 20_000,
+                since_watermark_ms: bucket + 5_000,
+                hourly_deltas: vec![SyncHourlyDelta {
+                    provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                    model_id: "gemini-neon".to_string(),
+                    bucket_start_ms: bucket,
+                    request_count: 3,
+                    observable_step_count: 0,
+                    input_tokens: 30_000,
+                    output_tokens: 3_000,
+                    cache_read_tokens: 60_000,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    estimated_cost_micro_usd: 75_000,
+                    cache_saved_micro_usd: 67_500,
+                    total_duration_ms: 0,
+                    tps_sample_count: 0,
+                    tps_sum: 0.0,
+                    max_output_tps: 0.0,
+                    updated_at_ms: bucket + 15_000,
+                }],
+                deleted_hourly_buckets: Vec::new(),
+                replace_all_rollups: false,
+                subscription_snapshots: Vec::new(),
+                payg_snapshots: Vec::new(),
+            },
+            bucket + 20_000,
+        )
+        .expect("incremental gemini-neon 2 -> 3");
+
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, estimated_cost_micro_usd, cache_saved_micro_usd
+                FROM usage_hourly_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![bucket],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(h, (13, 624_000, 741_000));
+            Ok(())
+        })
+        .expect("verify 13 requests after v19 -> v25 upgrade");
+}
+
+#[test]
+fn incremental_legacy_gemini_neon_updates_and_tombstones_preserve_canonical_sibling() {
+    let storage = Storage::open_in_memory().expect("open");
+    let bucket = 1_797_778_800_000i64; // 2026-12-20T15:00:00Z
+    let day_bucket = bucket.div_euclid(DAY_MS) * DAY_MS;
+
+    // 1. Peer `columbula` initially synced 10 `gemini-4-neon` + 2 legacy `gemini-neon` requests.
+    let initial_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-columbula".to_string(),
+        device_display_name: "Columbula".to_string(),
+        generated_at_ms: bucket + 10_000,
+        since_watermark_ms: 0,
+        hourly_deltas: vec![
+            SyncHourlyDelta {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                model_id: "gemini-4-neon".to_string(),
+                bucket_start_ms: bucket,
+                request_count: 10,
+                observable_step_count: 0,
+                input_tokens: 100_000,
+                output_tokens: 10_000,
+                cache_read_tokens: 200_000,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 480_000,
+                cache_saved_micro_usd: 570_000,
+                total_duration_ms: 0,
+                tps_sample_count: 0,
+                tps_sum: 0.0,
+                max_output_tps: 0.0,
+                updated_at_ms: bucket + 5_000,
+            },
+            SyncHourlyDelta {
+                provider_id: provider_ids::ANTIGRAVITY.to_string(),
+                model_id: "gemini-neon".to_string(),
+                bucket_start_ms: bucket,
+                request_count: 2,
+                observable_step_count: 0,
+                input_tokens: 20_000,
+                output_tokens: 2_000,
+                cache_read_tokens: 40_000,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                // Old sender priced `gemini-neon` at fallback $1.25/$10/$0.125 -> 50,000 micro-USD.
+                estimated_cost_micro_usd: 50_000,
+                cache_saved_micro_usd: 45_000,
+                total_duration_ms: 0,
+                tps_sample_count: 0,
+                tps_sum: 0.0,
+                max_output_tps: 0.0,
+                updated_at_ms: bucket + 6_000,
+            },
+        ],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&initial_env, bucket + 10_000)
+        .expect("apply initial");
+
+    // 2. Un-upgraded peer now sends an incremental delta updating ONLY `gemini-neon` from 2 -> 3
+    //    with legacy fallback pricing. Canonical `gemini-4-neon` must become 10 + 3 = 13 (not 3!)
+    //    and reprice the 3-request delta at `gemini-4-neon` ($3/$15/$0.15 -> 144,000 cost, 171,000 saved).
+    let inc_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-columbula".to_string(),
+        device_display_name: "Columbula".to_string(),
+        generated_at_ms: bucket + 20_000,
+        since_watermark_ms: bucket + 6_000,
+        hourly_deltas: vec![SyncHourlyDelta {
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            model_id: "gemini-neon".to_string(),
+            bucket_start_ms: bucket,
+            request_count: 3,
+            observable_step_count: 0,
+            input_tokens: 30_000,
+            output_tokens: 3_000,
+            cache_read_tokens: 60_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            estimated_cost_micro_usd: 75_000,
+            cache_saved_micro_usd: 67_500,
+            total_duration_ms: 0,
+            tps_sample_count: 0,
+            tps_sum: 0.0,
+            max_output_tps: 0.0,
+            updated_at_ms: bucket + 15_000,
+        }],
+        deleted_hourly_buckets: Vec::new(),
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&inc_env, bucket + 20_000)
+        .expect("apply incremental");
+    // Equal-timestamp replay must stay idempotent and never revert repricing.
+    storage
+        .apply_remote_sync_envelope_v1(&inc_env, bucket + 25_000)
+        .expect("replay incremental");
+
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64, i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, input_tokens, estimated_cost_micro_usd, cache_saved_micro_usd
+                FROM usage_hourly_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![bucket],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!(h, (13, 130_000, 624_000, 741_000));
+
+            let d: (i64, i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, estimated_cost_micro_usd, cache_saved_micro_usd
+                FROM usage_daily_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![day_bucket],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(d, (13, 624_000, 741_000));
+            Ok(())
+        })
+        .expect("verify 13 requests");
+
+    // 3. Raw tombstone for `gemini-neon` removes only the 3-request contribution, leaving 10 `gemini-4-neon`.
+    let tomb_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-columbula".to_string(),
+        device_display_name: "Columbula".to_string(),
+        generated_at_ms: bucket + 30_000,
+        since_watermark_ms: bucket + 15_000,
+        hourly_deltas: Vec::new(),
+        deleted_hourly_buckets: vec![SyncDeletedHourlyBucket {
+            provider_id: provider_ids::ANTIGRAVITY.to_string(),
+            model_id: "gemini-neon".to_string(),
+            bucket_start_ms: bucket,
+            deleted_at_ms: bucket + 28_000,
+        }],
+        replace_all_rollups: false,
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&tomb_env, bucket + 30_000)
+        .expect("apply raw tombstone");
+
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, estimated_cost_micro_usd
+                FROM usage_hourly_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![bucket],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(h, (10, 480_000));
+            Ok(())
+        })
+        .expect("verify sibling preserved after raw tombstone");
+
+    // 4. Delayed replay of `inc_env` (`updated_at_ms = bucket + 15_000 <= deleted_at_ms = bucket + 28_000`)
+    //    must NOT resurrect the deleted legacy `gemini-neon` contribution!
+    storage
+        .apply_remote_sync_envelope_v1(&inc_env, bucket + 32_000)
+        .expect("delayed older replay after tombstone");
+    storage
+        .with_conn(|conn| {
+            let h: (i64, i64) = conn.query_row(
+                r#"
+                SELECT request_count, estimated_cost_micro_usd
+                FROM usage_hourly_rollups
+                WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1
+                "#,
+                params![bucket],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(h, (10, 480_000), "older replay must not resurrect deleted legacy raw key");
+            Ok(())
+        })
+        .expect("verify delayed replay rejected");
+
+    // 5. Genuine newer resurrection (`updated_at_ms = bucket + 35_000 > deleted_at_ms`) DOES apply (10 + 4 = 14).
+    let mut resur_env = inc_env.clone();
+    resur_env.generated_at_ms = bucket + 36_000;
+    resur_env.hourly_deltas[0].request_count = 4;
+    resur_env.hourly_deltas[0].input_tokens = 40_000;
+    resur_env.hourly_deltas[0].output_tokens = 4_000;
+    resur_env.hourly_deltas[0].cache_read_tokens = 80_000;
+    resur_env.hourly_deltas[0].updated_at_ms = bucket + 35_000;
+    storage
+        .apply_remote_sync_envelope_v1(&resur_env, bucket + 36_000)
+        .expect("genuine newer resurrection");
+    storage
+        .with_conn(|conn| {
+            let reqs: i64 = conn.query_row(
+                "SELECT request_count FROM usage_hourly_rollups WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1",
+                params![bucket],
+                |r| r.get(0),
+            )?;
+            assert_eq!(reqs, 14, "newer resurrection after tombstone must apply");
+            Ok(())
+        })
+        .expect("verify resurrection");
+
+    // 6. Re-tombstone the resurrected row (`deleted_at_ms = bucket + 38_000`), verify a live tombstone
+    //    exists in `remote_raw_hourly_tombstones`, then verify `reset_remote_sync_cache` clears it so
+    //    historical `inc_env` (`updated_at_ms = bucket + 15_000 <= bucket + 38_000`) rebuilds 13!
+    let mut tomb_env_2 = tomb_env.clone();
+    tomb_env_2.generated_at_ms = bucket + 39_000;
+    tomb_env_2.deleted_hourly_buckets[0].deleted_at_ms = bucket + 38_000;
+    storage
+        .apply_remote_sync_envelope_v1(&tomb_env_2, bucket + 39_000)
+        .expect("re-tombstone resurrected row");
+    storage
+        .with_conn(|conn| {
+            let tomb_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM remote_raw_hourly_tombstones",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(tomb_count, 1, "tombstone must exist before reset_remote_sync_cache");
+            Ok(())
+        })
+        .expect("verify tombstone before reset");
+
+    storage
+        .reset_remote_sync_cache(bucket + 40_000)
+        .expect("reset sync cache");
+    storage
+        .with_conn(|conn| {
+            let tomb_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM remote_raw_hourly_tombstones",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(tomb_count, 0, "reset_remote_sync_cache must clear raw tombstones");
+            Ok(())
+        })
+        .expect("verify tombstone cleared");
+    storage
+        .apply_remote_sync_envelope_v1(&initial_env, bucket + 41_000)
+        .expect("replay initial after reset");
+    storage
+        .apply_remote_sync_envelope_v1(&inc_env, bucket + 42_000)
+        .expect("replay inc after reset");
+    storage
+        .with_conn(|conn| {
+            let reqs: i64 = conn.query_row(
+                "SELECT request_count FROM usage_hourly_rollups WHERE device_id = 'remote-columbula' AND model_id = 'gemini-4-neon' AND bucket_start_ms = ?1",
+                params![bucket],
+                |r| r.get(0),
+            )?;
+            assert_eq!(reqs, 13, "cache reset must clear raw tombstones");
+            Ok(())
+        })
+        .expect("verify rebuild after cache reset");
 }

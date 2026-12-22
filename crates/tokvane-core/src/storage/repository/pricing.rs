@@ -259,7 +259,16 @@ pub(crate) fn recompute_all_costs_and_rollups_with_conn(conn: &mut Connection) -
     let now_ms = Utc::now().timestamp_millis();
     let catalog = load_pricing_catalog(conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let count = recompute_all_costs_and_rollups_tx(&tx, &catalog, now_ms)?;
+    tx.commit()?;
+    Ok(count)
+}
 
+pub(crate) fn recompute_all_costs_and_rollups_tx(
+    tx: &rusqlite::Transaction<'_>,
+    catalog: &[ModelPricingEntry],
+    now_ms: i64,
+) -> CoreResult<usize> {
     let mut updates: Vec<(String, i64, i64)> = Vec::new();
     {
         let mut stmt = tx.prepare(
@@ -322,7 +331,7 @@ pub(crate) fn recompute_all_costs_and_rollups_with_conn(conn: &mut Connection) -
                 estimated_cost_micro_usd: 0,
                 cache_saved_micro_usd: 0,
             };
-            apply_pricing_to_event(&mut ev, &catalog)?;
+            apply_pricing_to_event(&mut ev, catalog)?;
             if ev.estimated_cost_micro_usd != old_cost || ev.cache_saved_micro_usd != old_saved {
                 updates.push((
                     event_id,
@@ -346,9 +355,7 @@ pub(crate) fn recompute_all_costs_and_rollups_with_conn(conn: &mut Connection) -
         }
     }
 
-    rebuild_local_rollups_conn(&tx, now_ms)?;
-
-    tx.commit()?;
+    rebuild_local_rollups_conn(tx, now_ms)?;
     Ok(updates.len())
 }
 

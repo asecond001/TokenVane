@@ -529,70 +529,72 @@ fileprivate struct FfiConverterString: FfiConverter {
 
 
 public protocol MobileCoreEngineProtocol : AnyObject {
-    
+
     func applyExchangeRatePayload(source: String, bodyJson: String, nowMs: Int64) throws  -> Double
-    
+
     func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, apiKey: String?, nowMs: Int64) throws  -> String
-    
+
     func applyPricingCatalogPayload(source: String, bodyJson: String, effectiveDate: String, nowMs: Int64) throws  -> UInt64
-    
+
     func applySubscriptionCatalogPayload(bodyJson: String, nowMs: Int64) throws  -> UInt64
-    
+
     func buildWidgetSnapshotJson(nowMs: Int64, tzOffsetMinutes: Int32) throws  -> String
-    
+
     func buildWorkerUploadBundleJson(workerName: String?, bearerToken: String?, e2eeEnabled: Bool, e2eePassphrase: String?, includeMigration: Bool) throws  -> String
-    
-    func checkpointForSuspend() throws 
-    
-    func deleteModelPricingOverride(modelPattern: String) throws 
-    
-    func deletePaygAccount(accountId: String) throws 
-    
-    func deleteSubscriptionPlan(planId: String) throws 
-    
+
+    func checkpointForSuspend() throws
+
+    func deleteModelPricingOverride(modelPattern: String) throws
+
+    func deletePaygAccount(accountId: String) throws
+
+    func deleteSubscriptionPlan(planId: String) throws
+
     func exportMonthlyReport(queryJson: String, format: String) throws  -> String
-    
+
     func getBootstrapJson(nowMs: Int64, tzOffsetMinutes: Int32) throws  -> String
-    
+
     /**
      * Merge one item of the live channel. `false` if newer numbers of that device are known.
      */
     func ingestLiveItemJson(itemJson: String, e2eePassphrase: String?, nowMs: Int64) throws  -> Bool
-    
+
     func ingestPullResponseJson(pullBodyJson: String, e2eePassphrase: String?, nowMs: Int64) throws  -> FfiSyncIngestOutcome
-    
+
+    func invalidateProviderApiKeyChange(providerId: String, newApiKey: String?, purgeAutoPayg: Bool) throws
+
     func listSubscriptionTemplatesJson(nowMs: Int64) throws  -> String
-    
+
     func queryLocalSubscriptionsJson(nowMs: Int64, tzOffsetMinutes: Int32) throws  -> String
-    
+
     func queryModelsPricingJson(filterJson: String) throws  -> String
-    
+
     func queryMonthlyJson(queryJson: String) throws  -> String
-    
+
     func queryOverviewJson(filterJson: String, nowMs: Int64) throws  -> String
-    
+
     func queryPaygAccountsJson(nowMs: Int64, tzOffsetMinutes: Int32) throws  -> String
-    
+
     func queryRemoteSubscriptionsJson() throws  -> String
-    
+
     func querySpeedLatencyJson(filterJson: String) throws  -> String
-    
+
     func queryTrendsJson(queryJson: String) throws  -> String
-    
+
     func resetSyncWatermark(nowMs: Int64) throws  -> String
-    
-    func setSubscriptionPlanEnabled(planId: String, enabled: Bool) throws 
-    
+
+    func setSubscriptionPlanEnabled(planId: String, enabled: Bool) throws
+
     func updateMobilePreferencesJson(patchJson: String, nowMs: Int64) throws  -> String
-    
+
     func updateSyncConfig(enabled: Bool, workerUrl: String?, e2eeEnabled: Bool, nowMs: Int64) throws  -> String
-    
-    func upsertModelPricingJson(entryJson: String) throws 
-    
-    func upsertPaygAccountJson(accountJson: String) throws 
-    
-    func upsertSubscriptionPlanJson(planJson: String) throws 
-    
+
+    func upsertModelPricingJson(entryJson: String) throws
+
+    func upsertPaygAccountJson(accountJson: String) throws
+
+    func upsertSubscriptionPlanJson(planJson: String) throws
+
 }
 
 open class MobileCoreEngine:
@@ -642,7 +644,7 @@ open class MobileCoreEngine:
         try! rustCall { uniffi_tokvane_ffi_fn_free_mobilecoreengine(pointer, $0) }
     }
 
-    
+
 public static func `open`(dbPath: String, localDeviceName: String)throws  -> MobileCoreEngine {
     return try  FfiConverterTypeMobileCoreEngine.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_constructor_mobilecoreengine_open(
@@ -651,9 +653,9 @@ public static func `open`(dbPath: String, localDeviceName: String)throws  -> Mob
     )
 })
 }
-    
 
-    
+
+
 open func applyExchangeRatePayload(source: String, bodyJson: String, nowMs: Int64)throws  -> Double {
     return try  FfiConverterDouble.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_apply_exchange_rate_payload(self.uniffiClonePointer(),
@@ -663,7 +665,7 @@ open func applyExchangeRatePayload(source: String, bodyJson: String, nowMs: Int6
     )
 })
 }
-    
+
 open func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, bodyJson: String, apiKey: String?, nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_apply_official_balance_payload_json(self.uniffiClonePointer(),
@@ -675,7 +677,7 @@ open func applyOfficialBalancePayloadJson(providerId: String, endpoint: String, 
     )
 })
 }
-    
+
 open func applyPricingCatalogPayload(source: String, bodyJson: String, effectiveDate: String, nowMs: Int64)throws  -> UInt64 {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_apply_pricing_catalog_payload(self.uniffiClonePointer(),
@@ -686,7 +688,7 @@ open func applyPricingCatalogPayload(source: String, bodyJson: String, effective
     )
 })
 }
-    
+
 open func applySubscriptionCatalogPayload(bodyJson: String, nowMs: Int64)throws  -> UInt64 {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_apply_subscription_catalog_payload(self.uniffiClonePointer(),
@@ -695,7 +697,7 @@ open func applySubscriptionCatalogPayload(bodyJson: String, nowMs: Int64)throws 
     )
 })
 }
-    
+
 open func buildWidgetSnapshotJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_build_widget_snapshot_json(self.uniffiClonePointer(),
@@ -704,7 +706,7 @@ open func buildWidgetSnapshotJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -
     )
 })
 }
-    
+
 open func buildWorkerUploadBundleJson(workerName: String?, bearerToken: String?, e2eeEnabled: Bool, e2eePassphrase: String?, includeMigration: Bool)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_build_worker_upload_bundle_json(self.uniffiClonePointer(),
@@ -716,34 +718,34 @@ open func buildWorkerUploadBundleJson(workerName: String?, bearerToken: String?,
     )
 })
 }
-    
+
 open func checkpointForSuspend()throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_checkpoint_for_suspend(self.uniffiClonePointer(),$0
     )
 }
 }
-    
+
 open func deleteModelPricingOverride(modelPattern: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_delete_model_pricing_override(self.uniffiClonePointer(),
         FfiConverterString.lower(modelPattern),$0
     )
 }
 }
-    
+
 open func deletePaygAccount(accountId: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_delete_payg_account(self.uniffiClonePointer(),
         FfiConverterString.lower(accountId),$0
     )
 }
 }
-    
+
 open func deleteSubscriptionPlan(planId: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_delete_subscription_plan(self.uniffiClonePointer(),
         FfiConverterString.lower(planId),$0
     )
 }
 }
-    
+
 open func exportMonthlyReport(queryJson: String, format: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_export_monthly_report(self.uniffiClonePointer(),
@@ -752,7 +754,7 @@ open func exportMonthlyReport(queryJson: String, format: String)throws  -> Strin
     )
 })
 }
-    
+
 open func getBootstrapJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_get_bootstrap_json(self.uniffiClonePointer(),
@@ -761,7 +763,7 @@ open func getBootstrapJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> Strin
     )
 })
 }
-    
+
     /**
      * Merge one item of the live channel. `false` if newer numbers of that device are known.
      */
@@ -774,7 +776,7 @@ open func ingestLiveItemJson(itemJson: String, e2eePassphrase: String?, nowMs: I
     )
 })
 }
-    
+
 open func ingestPullResponseJson(pullBodyJson: String, e2eePassphrase: String?, nowMs: Int64)throws  -> FfiSyncIngestOutcome {
     return try  FfiConverterTypeFfiSyncIngestOutcome.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_ingest_pull_response_json(self.uniffiClonePointer(),
@@ -784,7 +786,16 @@ open func ingestPullResponseJson(pullBodyJson: String, e2eePassphrase: String?, 
     )
 })
 }
-    
+
+open func invalidateProviderApiKeyChange(providerId: String, newApiKey: String?, purgeAutoPayg: Bool)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
+    uniffi_tokvane_ffi_fn_method_mobilecoreengine_invalidate_provider_api_key_change(self.uniffiClonePointer(),
+        FfiConverterString.lower(providerId),
+        FfiConverterOptionString.lower(newApiKey),
+        FfiConverterBool.lower(purgeAutoPayg),$0
+    )
+}
+}
+
 open func listSubscriptionTemplatesJson(nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_list_subscription_templates_json(self.uniffiClonePointer(),
@@ -792,7 +803,7 @@ open func listSubscriptionTemplatesJson(nowMs: Int64)throws  -> String {
     )
 })
 }
-    
+
 open func queryLocalSubscriptionsJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_local_subscriptions_json(self.uniffiClonePointer(),
@@ -801,7 +812,7 @@ open func queryLocalSubscriptionsJson(nowMs: Int64, tzOffsetMinutes: Int32)throw
     )
 })
 }
-    
+
 open func queryModelsPricingJson(filterJson: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_models_pricing_json(self.uniffiClonePointer(),
@@ -809,7 +820,7 @@ open func queryModelsPricingJson(filterJson: String)throws  -> String {
     )
 })
 }
-    
+
 open func queryMonthlyJson(queryJson: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_monthly_json(self.uniffiClonePointer(),
@@ -817,7 +828,7 @@ open func queryMonthlyJson(queryJson: String)throws  -> String {
     )
 })
 }
-    
+
 open func queryOverviewJson(filterJson: String, nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_overview_json(self.uniffiClonePointer(),
@@ -826,7 +837,7 @@ open func queryOverviewJson(filterJson: String, nowMs: Int64)throws  -> String {
     )
 })
 }
-    
+
 open func queryPaygAccountsJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_payg_accounts_json(self.uniffiClonePointer(),
@@ -835,14 +846,14 @@ open func queryPaygAccountsJson(nowMs: Int64, tzOffsetMinutes: Int32)throws  -> 
     )
 })
 }
-    
+
 open func queryRemoteSubscriptionsJson()throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_remote_subscriptions_json(self.uniffiClonePointer(),$0
     )
 })
 }
-    
+
 open func querySpeedLatencyJson(filterJson: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_speed_latency_json(self.uniffiClonePointer(),
@@ -850,7 +861,7 @@ open func querySpeedLatencyJson(filterJson: String)throws  -> String {
     )
 })
 }
-    
+
 open func queryTrendsJson(queryJson: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_query_trends_json(self.uniffiClonePointer(),
@@ -858,7 +869,7 @@ open func queryTrendsJson(queryJson: String)throws  -> String {
     )
 })
 }
-    
+
 open func resetSyncWatermark(nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_reset_sync_watermark(self.uniffiClonePointer(),
@@ -866,7 +877,7 @@ open func resetSyncWatermark(nowMs: Int64)throws  -> String {
     )
 })
 }
-    
+
 open func setSubscriptionPlanEnabled(planId: String, enabled: Bool)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_set_subscription_plan_enabled(self.uniffiClonePointer(),
         FfiConverterString.lower(planId),
@@ -874,7 +885,7 @@ open func setSubscriptionPlanEnabled(planId: String, enabled: Bool)throws  {try 
     )
 }
 }
-    
+
 open func updateMobilePreferencesJson(patchJson: String, nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_update_mobile_preferences_json(self.uniffiClonePointer(),
@@ -883,7 +894,7 @@ open func updateMobilePreferencesJson(patchJson: String, nowMs: Int64)throws  ->
     )
 })
 }
-    
+
 open func updateSyncConfig(enabled: Bool, workerUrl: String?, e2eeEnabled: Bool, nowMs: Int64)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_update_sync_config(self.uniffiClonePointer(),
@@ -894,28 +905,28 @@ open func updateSyncConfig(enabled: Bool, workerUrl: String?, e2eeEnabled: Bool,
     )
 })
 }
-    
+
 open func upsertModelPricingJson(entryJson: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_upsert_model_pricing_json(self.uniffiClonePointer(),
         FfiConverterString.lower(entryJson),$0
     )
 }
 }
-    
+
 open func upsertPaygAccountJson(accountJson: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_upsert_payg_account_json(self.uniffiClonePointer(),
         FfiConverterString.lower(accountJson),$0
     )
 }
 }
-    
+
 open func upsertSubscriptionPlanJson(planJson: String)throws  {try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_tokvane_ffi_fn_method_mobilecoreengine_upsert_subscription_plan_json(self.uniffiClonePointer(),
         FfiConverterString.lower(planJson),$0
     )
 }
 }
-    
+
 
 }
 
@@ -1052,14 +1063,14 @@ public struct FfiConverterTypeFfiSyncIngestOutcome: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSyncIngestOutcome {
         return
             try FfiSyncIngestOutcome(
-                itemsReceived: FfiConverterUInt64.read(from: &buf), 
-                envelopesApplied: FfiConverterUInt64.read(from: &buf), 
-                hourlyBucketsApplied: FfiConverterUInt64.read(from: &buf), 
-                subscriptionSnapshotsApplied: FfiConverterUInt64.read(from: &buf), 
-                paygSnapshotsApplied: FfiConverterUInt64.read(from: &buf), 
-                nextSinceMs: FfiConverterInt64.read(from: &buf), 
-                serverSeqMs: FfiConverterInt64.read(from: &buf), 
-                hasMore: FfiConverterBool.read(from: &buf), 
+                itemsReceived: FfiConverterUInt64.read(from: &buf),
+                envelopesApplied: FfiConverterUInt64.read(from: &buf),
+                hourlyBucketsApplied: FfiConverterUInt64.read(from: &buf),
+                subscriptionSnapshotsApplied: FfiConverterUInt64.read(from: &buf),
+                paygSnapshotsApplied: FfiConverterUInt64.read(from: &buf),
+                nextSinceMs: FfiConverterInt64.read(from: &buf),
+                serverSeqMs: FfiConverterInt64.read(from: &buf),
+                hasMore: FfiConverterBool.read(from: &buf),
                 appliedDeviceIds: FfiConverterSequenceString.read(from: &buf)
         )
     }
@@ -1095,8 +1106,8 @@ public func FfiConverterTypeFfiSyncIngestOutcome_lower(_ value: FfiSyncIngestOut
 
 public enum FfiError {
 
-    
-    
+
+
     case Storage(msg: String
     )
     case Validation(msg: String
@@ -1118,9 +1129,9 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
 
-        
 
-        
+
+
         case 1: return .Storage(
             msg: try FfiConverterString.read(from: &buf)
             )
@@ -1141,29 +1152,29 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
     public static func write(_ value: FfiError, into buf: inout [UInt8]) {
         switch value {
 
-        
 
-        
-        
+
+
+
         case let .Storage(msg):
             writeInt(&buf, Int32(1))
             FfiConverterString.write(msg, into: &buf)
-            
-        
+
+
         case let .Validation(msg):
             writeInt(&buf, Int32(2))
             FfiConverterString.write(msg, into: &buf)
-            
-        
+
+
         case let .Serialization(msg):
             writeInt(&buf, Int32(3))
             FfiConverterString.write(msg, into: &buf)
-            
-        
+
+
         case let .Crypto(msg):
             writeInt(&buf, Int32(4))
             FfiConverterString.write(msg, into: &buf)
-            
+
         }
     }
 }
@@ -1281,6 +1292,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_ingest_pull_response_json() != 594) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_invalidate_provider_api_key_change() != 21969) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tokvane_ffi_checksum_method_mobilecoreengine_list_subscription_templates_json() != 57367) {

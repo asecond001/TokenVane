@@ -191,12 +191,43 @@ struct LocalPaygDetail: View {
     var body: some View {
         let current = store.paygAccounts.first { $0.id == status.id } ?? status
         let account = current.account
+        if let devId = store.selectedDeviceId, devId != store.bootstrap?.viewerDeviceId {
+            let viewerId = store.bootstrap?.viewerDeviceId ?? ""
+            let viewerRowId = "\(viewerId)::\(account.accountId)"
+            let mergedGroup = store.bootstrap?.mergedPaygAccounts.first { $0.memberIds.contains(viewerRowId) }
+            if (current.sharedDeviceIds ?? []).contains(devId),
+               let group = mergedGroup,
+               let scopedRemote = store.bootstrap?.remotePaygAccounts.first(where: {
+                   $0.deviceId == devId && group.memberIds.contains($0.id)
+               }) {
+                RemotePaygDetail(store: store, account: scopedRemote)
+            } else {
+                UnavailablePaygScopeView(store: store, title: account.accountName)
+            }
+        } else {
+            localBody(current: current, account: account)
+        }
+    }
+
+    @ViewBuilder
+    private func localBody(current: PaygAccountStatusDTO, account: PaygAccountDTO) -> some View {
         let refreshing = store.refreshingPaygAccountIds.contains(account.accountId)
         PageScroll(store: store) {
             if let error = store.lastErrorMessage {
                 Text(error).font(.footnote).foregroundStyle(SemanticColors.textDanger)
             }
-            AccountHeadline(summary: store.summary(of: current), subtitle: TokenVaneFormatters.providerDisplayName(account.providerId))
+            let subtitle: String = {
+                let provider = TokenVaneFormatters.providerDisplayName(account.providerId)
+                if store.selectedDeviceId == nil,
+                   account.enabled,
+                   let shared = current.sharedDevices,
+                   !shared.isEmpty {
+                    let sharedText = L10n.trFormat("quotas.local.shared", default: "与 %@ 同账号", shared.joined(separator: "、"))
+                    return "\(provider) · \(sharedText)"
+                }
+                return provider
+            }()
+            AccountHeadline(summary: store.summary(of: current), subtitle: subtitle)
 
             CardList {
                 if Self.refreshableProviders.contains(account.providerId) && store.hasSavedKey(account) {
@@ -271,12 +302,44 @@ private struct BalanceParts: View {
     }
 }
 
+private struct UnavailablePaygScopeView: View {
+    let store: AppStore
+    let title: String
+
+    var body: some View {
+        PageScroll(store: store) {
+            EmptyPage(
+                icon: "creditcard",
+                title: L10n.tr("accounts.unavailable.title", default: "当前筛选范围内无此账户"),
+                message: L10n.tr("accounts.unavailable.message", default: "该账户不在所选设备上，或对应账号已变更。")
+            ) {
+                EmptyView()
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct RemotePaygDetail: View {
     let store: AppStore
     let account: RemotePaygSnapshotDTO
 
+    private var currentAccount: RemotePaygSnapshotDTO? {
+        guard let boot = store.bootstrap else { return account }
+        return boot.resolveRemotePaygDetail(account, selectedDeviceId: store.selectedDeviceId)
+    }
+
     var body: some View {
-        let current = store.bootstrap?.remotePaygAccounts.first { $0.id == account.id } ?? account
+        if let current = currentAccount {
+            detailBody(current)
+        } else {
+            UnavailablePaygScopeView(store: store, title: account.accountName)
+        }
+    }
+
+    @ViewBuilder
+    private func detailBody(_ current: RemotePaygSnapshotDTO) -> some View {
         let countedToday = store.isCurrent(.day, countedAt: current.countedAt)
         let countedThisMonth = store.isCurrent(.month, countedAt: current.countedAt)
         PageScroll(store: store) {
@@ -300,9 +363,15 @@ struct RemotePaygDetail: View {
                     .font(.footnote)
                     .foregroundStyle(SemanticColors.textSecondary)
             }
-            Text(L10n.trFormat("accounts.remote_hint", default: "这个账户由 %@ 同步，请在那台电脑上修改。", current.deviceDisplayName))
-                .font(.footnote)
-                .foregroundStyle(SemanticColors.textSecondary)
+            if current.memberIds.count > 1 {
+                Text(L10n.trFormat("accounts.remote_shared_hint", default: "这个账户由 %@ 同账号同步，显示最新读数。", current.deviceDisplayName))
+                    .font(.footnote)
+                    .foregroundStyle(SemanticColors.textSecondary)
+            } else {
+                Text(L10n.trFormat("accounts.remote_hint", default: "这个账户由 %@ 同步，请在那台电脑上修改。", current.deviceDisplayName))
+                    .font(.footnote)
+                    .foregroundStyle(SemanticColors.textSecondary)
+            }
         }
         .navigationTitle(current.accountName)
         .navigationBarTitleDisplayMode(.inline)

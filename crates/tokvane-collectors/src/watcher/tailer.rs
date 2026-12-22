@@ -355,7 +355,7 @@ pub fn tail_file_incremental_cached(
     let mut pending_events: Vec<NormalizedUsageEvent> = Vec::with_capacity(FLUSH_BATCH_EVENTS);
     let mut pending_rates: Vec<ObservedRateLimitWindow> = Vec::new();
     let mut pending_titles: Vec<SessionTitleRecord> = Vec::new();
-    let mut latest_balance: Option<ProviderBalanceSnapshot> = None;
+    let mut latest_balance: Option<(ProviderBalanceSnapshot, Option<i64>)> = None;
 
     loop {
         raw_buf.clear();
@@ -377,19 +377,100 @@ pub fn tail_file_incremental_cached(
         last_trimmed_bytes.extend_from_slice(trimmed.as_bytes());
         has_new_line_hash = true;
 
+        let prev_cycle_before_line = ctx.last_long_cycle_reset_ms;
         if let Some(parsed) = parser.parse_line(&line_str, &mut ctx) {
             if let Some(ev) = parsed.event {
                 pending_events.push(ev);
             }
+            let line_long_cycle = parsed.rate_limits.iter().find_map(|rl| {
+                tokvane_core::account_quota::informative_long_cycle_reset_ms(rl).map(|reset_ms| {
+                    let dur_ms = rl
+                        .window_minutes
+                        .filter(|&m| m >= 9_600)
+                        .map(|m| m.saturating_mul(60_000))
+                        .unwrap_or_else(|| {
+                            let lower = rl.window_name.to_ascii_lowercase();
+                            if lower.contains("month") || lower.contains("30d") {
+                                30 * 86_400_000
+                            } else {
+                                7 * 86_400_000
+                            }
+                        });
+                    (rl.observed_at_ms, reset_ms, dur_ms)
+                })
+            });
             if !parsed.rate_limits.is_empty() {
+                if parsed.balance.is_none() {
+                    if let Some((obs_ms, new_reset, dur_ms)) = line_long_cycle {
+                        let tol_ms = if dur_ms <= 8 * 86_400_000 {
+                            60_000
+                        } else {
+                            2 * 86_400_000
+                        };
+                        let new_start_ms = new_reset.saturating_sub(dur_ms);
+                        let mut clear_prev = false;
+                        if let Some((prev_bal, bal_cycle)) = latest_balance.as_mut() {
+                            if prev_bal.fetched_at_ms <= obs_ms {
+                                match (*bal_cycle).or(prev_cycle_before_line) {
+                                    Some(prev_reset) => {
+                                        if (prev_reset - new_reset).abs() <= 5_000 {
+                                            *bal_cycle = Some(new_reset);
+                                        } else if prev_reset > obs_ms.saturating_add(5_000)
+                                            || (prev_reset > new_start_ms.saturating_add(tol_ms)
+                                                && prev_reset < new_reset.saturating_sub(5_000))
+                                        {
+                                            clear_prev = true;
+                                        } else {
+                                            // Natural consecutive rollover in the same batch.
+                                            *bal_cycle = Some(new_reset);
+                                        }
+                                    }
+                                    None => {
+                                        if new_start_ms.saturating_add(tol_ms)
+                                            < prev_bal.fetched_at_ms
+                                        {
+                                            clear_prev = true;
+                                        } else {
+                                            *bal_cycle = Some(new_reset);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if clear_prev {
+                            latest_balance = None;
+                        }
+                    } else if ctx.last_long_cycle_reset_ms.is_none() {
+                        if let Some(obs_ms) = parsed.rate_limits.iter().find_map(|rl| {
+                            tokvane_core::account_quota::is_long_cycle_observed_window(
+                                &rl.window_name,
+                                rl.window_minutes,
+                            )
+                            .then_some(rl.observed_at_ms)
+                        }) {
+                            if let Some((prev_bal, bal_cycle)) = latest_balance.as_ref() {
+                                let effective_bal_cycle = (*bal_cycle).or(prev_cycle_before_line);
+                                if prev_bal.fetched_at_ms <= obs_ms
+                                    && effective_bal_cycle
+                                        .is_some_and(|prev_reset| prev_reset > obs_ms.saturating_add(5_000))
+                                {
+                                    latest_balance = None;
+                                }
+                            }
+                        }
+                    }
+                }
                 pending_rates.extend(parsed.rate_limits);
             }
             if let Some(bal) = parsed.balance {
+                let bal_cycle = line_long_cycle
+                    .map(|(_, r, _)| r)
+                    .or(ctx.last_long_cycle_reset_ms);
                 let is_newer = latest_balance
                     .as_ref()
-                    .is_none_or(|prev| bal.fetched_at_ms >= prev.fetched_at_ms);
+                    .is_none_or(|(prev, _)| bal.fetched_at_ms >= prev.fetched_at_ms);
                 if is_newer {
-                    latest_balance = Some(bal);
+                    latest_balance = Some((bal, bal_cycle));
                 }
             }
         }
@@ -420,8 +501,8 @@ pub fn tail_file_incremental_cached(
                 &batch_rates,
                 &batch_titles,
             )?;
-            if let Some(bal) = latest_balance.take() {
-                let _ = storage.upsert_provider_balance_if_newer(&bal);
+            if let Some((bal, bal_cycle)) = latest_balance.take() {
+                let _ = storage.upsert_provider_balance_for_cycle_if_newer(&bal, bal_cycle);
             }
             events_inserted += outcome.inserted;
             events_deduplicated += outcome.deduplicated;
@@ -459,8 +540,8 @@ pub fn tail_file_incremental_cached(
             &pending_rates,
             &pending_titles,
         )?;
-        if let Some(bal) = latest_balance.take() {
-            let _ = storage.upsert_provider_balance_if_newer(&bal);
+        if let Some((bal, bal_cycle)) = latest_balance.take() {
+            let _ = storage.upsert_provider_balance_for_cycle_if_newer(&bal, bal_cycle);
         }
         events_inserted += outcome.inserted;
         events_deduplicated += outcome.deduplicated;
@@ -599,10 +680,11 @@ fn reconstruct_context_to_offset(
             }
             mid_pos += n as u64;
             scanned = (mid_pos, scanned.1 + 1);
-            let may_carry_model = raw_buf.windows(12).any(|w| w == b"turn_context")
+            let may_carry_model_or_quota = raw_buf.windows(12).any(|w| w == b"turn_context")
                 || raw_buf.windows(7).any(|w| w == b"\"model\"")
-                || raw_buf.windows(15).any(|w| w == b"Model Selection");
-            if may_carry_model || may_hold_session_name(raw_buf) {
+                || raw_buf.windows(15).any(|w| w == b"Model Selection")
+                || raw_buf.windows(11).any(|w| w == b"rate_limits");
+            if may_carry_model_or_quota || may_hold_session_name(raw_buf) {
                 let line_str = String::from_utf8_lossy(raw_buf);
                 let _ = parser.parse_line(&line_str, ctx);
             } else if let Some(id) = parser.logged_session_id(raw_buf) {

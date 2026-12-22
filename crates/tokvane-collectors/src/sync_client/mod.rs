@@ -13,7 +13,8 @@ use tokio::time::Instant;
 use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncConfigState, SyncEnvelopeV1};
 use tokvane_core::storage::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 use tokvane_core::sync_crypto::{
-    decrypt_sync_envelope_v1, encrypt_sync_envelope_v1, generate_kdf_salt_hex,
+    clear_key_cache, decrypt_sync_envelope_v1_cached, encrypt_sync_envelope_v1,
+    generate_kdf_salt_hex,
 };
 use tokvane_core::{CoreResult, Storage};
 
@@ -827,6 +828,7 @@ async fn try_run_sync_cycle(
         &bearer_token,
         &local_device.device_id,
         cfg.last_pull_watermark_ms,
+        cfg.pull_history_since_ms,
         e2ee_passphrase.as_deref(),
     )
     .await?;
@@ -1002,20 +1004,36 @@ async fn pull_remote_delta_pages(
     bearer_token: &str,
     local_device_id: &str,
     initial_since_ms: i64,
+    initial_history_since_ms: Option<i64>,
     cached_passphrase: Option<&str>,
 ) -> CollectorResult<PullSummary> {
     let mut summary = PullSummary::default();
     let mut since = initial_since_ms.max(0);
+    let history_since = initial_history_since_ms
+        .unwrap_or(since)
+        .min(since)
+        .max(0);
     let mut loaded_passphrase = cached_passphrase.map(ToString::to_string);
+    struct KeyCacheGuard(std::collections::HashMap<String, [u8; 32]>);
+    impl Drop for KeyCacheGuard {
+        fn drop(&mut self) {
+            clear_key_cache(&mut self.0);
+        }
+    }
+    let mut key_cache = KeyCacheGuard(std::collections::HashMap::new());
 
     for _ in 0..MAX_PULL_PAGES {
         let mut pull_url = reqwest::Url::parse(&format!("{worker_url}/v1/sync/pull"))
             .map_err(|e| CollectorError::Compliance(format!("Invalid pull URL: {e}")))?;
-        pull_url
-            .query_pairs_mut()
-            .append_pair("since", &since.to_string())
-            .append_pair("exclude_device", local_device_id)
-            .append_pair("limit", "100");
+        {
+            let mut qp = pull_url.query_pairs_mut();
+            qp.append_pair("since", &since.to_string())
+                .append_pair("exclude_device", local_device_id)
+                .append_pair("limit", "100");
+            if since != history_since {
+                qp.append_pair("history_since", &history_since.to_string());
+            }
+        }
 
         let (status, text) = transport
             .get_with_bearer(pull_url.as_str(), bearer_token)
@@ -1069,7 +1087,7 @@ async fn pull_remote_delta_pages(
                             from_creds
                         }
                     };
-                    decrypt_sync_envelope_v1(&encrypted, &pass)?
+                    decrypt_sync_envelope_v1_cached(&encrypted, &pass, &mut key_cache.0)?
                 }
                 other => {
                     return Err(CollectorError::Compliance(format!(
@@ -1078,14 +1096,23 @@ async fn pull_remote_delta_pages(
                 }
             };
 
-            let applied = storage.apply_remote_sync_envelope_v1(&envelope, now_ms)?;
+            let item_mode = item.mode.clone();
+            let applied =
+                storage.apply_remote_sync_pull_item_v1(&item_mode, &envelope, now_ms)?;
             summary.applied_hourly_buckets += applied.hourly_buckets_applied;
             summary.deleted_hourly_buckets += applied.hourly_buckets_deleted;
             summary.applied_subscriptions += applied.subscription_snapshots_applied;
         }
 
-        storage.record_sync_pull_success(parsed.next_since_ms, now_ms)?;
-        since = parsed.next_since_ms;
+        let (effective_since, rewound) = storage.record_sync_pull_page_outcome(
+            parsed.next_since_ms,
+            parsed.has_more,
+            now_ms,
+        )?;
+        if rewound {
+            break;
+        }
+        since = effective_since;
 
         if !parsed.has_more {
             break;

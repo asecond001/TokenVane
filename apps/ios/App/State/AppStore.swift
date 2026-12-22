@@ -1520,12 +1520,25 @@ public final class AppStore {
     public func upsertPaygAccount(_ account: PaygAccountDTO, apiKey: String? = nil) async -> Bool {
         guard let core else { return false }
         do {
+            let existingAccounts = try await core.queryPaygAccounts().map(\.account)
+            let previousAccount = existingAccounts.first { $0.accountId == account.accountId }
+            let providerChanged = previousAccount != nil && previousAccount?.providerId != account.providerId
+
             // A manual account replaces the automatic one of its provider. That row can come back later under the
             // same id, so its key has to go with it.
-            let replacedAccounts = account.accountId.hasPrefix("auto_") ? [] : try await core.queryPaygAccounts()
-                .map(\.account)
+            let replacedAccounts = account.accountId.hasPrefix("auto_") ? [] : existingAccounts
                 .filter { $0.isAuto && $0.providerId == account.providerId && $0.accountId != account.accountId }
-            let outdatedSlots = (apiKey == nil ? [] : [account.apiKeySlot])
+            let currentSlots: [KeychainSecretAccount] = {
+                var slots: [KeychainSecretAccount] = []
+                if apiKey != nil || providerChanged {
+                    slots.append(account.apiKeySlot)
+                }
+                if providerChanged, let prevSlot = previousAccount?.apiKeySlot, !slots.contains(prevSlot) {
+                    slots.append(prevSlot)
+                }
+                return slots
+            }()
+            let outdatedSlots = currentSlots
                 + replacedAccounts.flatMap { [$0.apiKeySlot, .providerApiKey($0.accountId)] }
 
             // Take old keys out before the accounts change and store the new one after, so that a failure half-way
@@ -1548,12 +1561,50 @@ public final class AppStore {
             for replaced in replacedAccounts {
                 setPaygKeyRejected(false, accountId: replaced.accountId)
             }
+            var postCommitError: Error? = nil
             if let apiKey {
                 setPaygKeyRejected(false, accountId: account.accountId)
-                // Stores nothing when blank.
-                try secrets.saveSecret(apiKey, account: account.apiKeySlot)
+                // Stores nothing when blank. If Keychain save fails after the DB move committed, still run
+                // provider invalidations below so the old provider's cached balance cannot resurrect auto rows.
+                do {
+                    try secrets.saveSecret(apiKey, account: account.apiKeySlot)
+                } catch {
+                    postCommitError = error
+                }
+            } else if providerChanged {
+                setPaygKeyRejected(false, accountId: account.accountId)
+            }
+            if providerChanged, let prevPid = previousAccount?.providerId {
+                let remainingPrev = existingAccounts.filter { $0.accountId != account.accountId && $0.providerId == prevPid }
+                let remainingPrevKey = remainingPrev.count == 1
+                    ? (try? secrets.loadSecret(account: remainingPrev[0].apiKeySlot))
+                    : nil
+                do {
+                    try await core.invalidateProviderApiKeyChange(
+                        providerId: prevPid,
+                        newApiKey: remainingPrevKey,
+                        purgeAutoPayg: remainingPrev.isEmpty
+                    )
+                } catch {
+                    if postCommitError == nil { postCommitError = error }
+                }
+            }
+            if apiKey != nil || providerChanged || !replacedAccounts.isEmpty {
+                let activeKey = try? secrets.loadSecret(account: account.apiKeySlot)
+                do {
+                    try await core.invalidateProviderApiKeyChange(
+                        providerId: account.providerId,
+                        newApiKey: activeKey,
+                        purgeAutoPayg: false
+                    )
+                } catch {
+                    if postCommitError == nil { postCommitError = error }
+                }
             }
             await reloadAllData()
+            if let postCommitError {
+                throw postCommitError
+            }
             return true
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -1565,13 +1616,26 @@ public final class AppStore {
     public func deletePaygAccount(accountId: String) async -> Bool {
         guard let core else { return false }
         do {
+            let existingAccounts = try await core.queryPaygAccounts().map(\.account)
+            let deletedAccount = existingAccounts.first(where: { $0.accountId == accountId })
             // Keep the account if its key cannot be removed: an automatic one may come back under the same id.
             try secrets.deleteSecret(account: .providerApiKey(accountId))
-            if let account = paygAccounts.first(where: { $0.account.accountId == accountId })?.account {
+            if let account = deletedAccount {
                 try secrets.deleteSecret(account: account.apiKeySlot)
             }
             setPaygKeyRejected(false, accountId: accountId)
             try await core.deletePaygAccount(accountId: accountId)
+            if let providerId = deletedAccount?.providerId {
+                let remaining = existingAccounts.filter { $0.accountId != accountId && $0.providerId == providerId }
+                let remainingKey = remaining.count == 1
+                    ? (try? secrets.loadSecret(account: remaining[0].apiKeySlot))
+                    : nil
+                try await core.invalidateProviderApiKeyChange(
+                    providerId: providerId,
+                    newApiKey: remainingKey,
+                    purgeAutoPayg: remaining.isEmpty
+                )
+            }
             await reloadAllData()
             return true
         } catch {

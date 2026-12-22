@@ -499,7 +499,9 @@ public final class SyncCoordinator {
             if !silent || lastEmittedState != .live {
                 emitState(.syncing)
             }
-            var sinceMs = bootstrap.syncConfig.lastPullWatermarkMs
+            let initialSinceMs = max(0, bootstrap.syncConfig.lastPullWatermarkMs)
+            let historySinceMs = max(0, min(initialSinceMs, bootstrap.syncConfig.pullHistorySinceMs ?? initialSinceMs))
+            var sinceMs = initialSinceMs
             let viewerId = bootstrap.viewerDeviceId
             var hasMore = true
             var iterations = 0
@@ -507,7 +509,13 @@ public final class SyncCoordinator {
             while hasMore && iterations < 50 {
                 try checkStillWanted()
                 iterations += 1
-                guard let url = Self.pullURL(base: baseURL, since: sinceMs, excludeDevice: viewerId, limit: 200) else {
+                guard let url = Self.pullURL(
+                    base: baseURL,
+                    since: sinceMs,
+                    excludeDevice: viewerId,
+                    limit: 200,
+                    historySince: sinceMs != historySinceMs ? historySinceMs : nil
+                ) else {
                     throw URLError(.badURL)
                 }
 
@@ -557,9 +565,16 @@ public final class SyncCoordinator {
     }
 
     /// The pull endpoint, built the same way for real pulls and for the token check so both reach the same route.
-    static func pullURL(base: URL, since: Int64, excludeDevice: String?, limit: Int) -> URL? {
+    static func pullURL(
+        base: URL,
+        since: Int64,
+        excludeDevice: String?,
+        limit: Int,
+        historySince: Int64? = nil
+    ) -> URL? {
         var components = URLComponents(url: base.appendingPathComponent("v1/sync/pull"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "since", value: String(since))]
+            + (historySince.map { [URLQueryItem(name: "history_since", value: String($0))] } ?? [])
             + (excludeDevice.map { [URLQueryItem(name: "exclude_device", value: $0)] } ?? [])
             + [URLQueryItem(name: "limit", value: String(limit))]
         return components?.url

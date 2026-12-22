@@ -227,6 +227,7 @@ public struct SyncConfigStateDTO: Codable, Equatable, Sendable {
     public let e2eeKdfSaltHex: String?
     public let lastPushWatermarkMs: Int64
     public let lastPullWatermarkMs: Int64
+    public let pullHistorySinceMs: Int64?
     public let lastSyncAtMs: Int64?
     public let lastSyncError: String?
     public let updatedAtMs: Int64
@@ -238,6 +239,7 @@ public struct SyncConfigStateDTO: Codable, Equatable, Sendable {
         case e2eeKdfSaltHex = "e2ee_kdf_salt_hex"
         case lastPushWatermarkMs = "last_push_watermark_ms"
         case lastPullWatermarkMs = "last_pull_watermark_ms"
+        case pullHistorySinceMs = "pull_history_since_ms"
         case lastSyncAtMs = "last_sync_at_ms"
         case lastSyncError = "last_sync_error"
         case updatedAtMs = "updated_at_ms"
@@ -366,6 +368,10 @@ public struct RemotePaygSnapshotDTO: Codable, Equatable, Identifiable, Sendable 
     public let monthCostMicroUsd: Int64
     public let fetchedAtMs: Int64?
     public let updatedAtMs: Int64
+    public let memberIds: [String]
+    public let accountKey: String?
+    public let cycleResetMs: Int64?
+    public let invalidatedCycleResetMs: Int64?
 
     public var id: String { "\(deviceId)::\(accountId)" }
 
@@ -386,6 +392,34 @@ public struct RemotePaygSnapshotDTO: Codable, Equatable, Identifiable, Sendable 
         case monthCostMicroUsd = "month_cost_micro_usd"
         case fetchedAtMs = "fetched_at_ms"
         case updatedAtMs = "updated_at_ms"
+        case memberIds = "member_ids"
+        case accountKey = "account_key"
+        case cycleResetMs = "cycle_reset_ms"
+        case invalidatedCycleResetMs = "invalidated_cycle_reset_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.deviceId = try container.decode(String.self, forKey: .deviceId)
+        self.deviceDisplayName = try container.decode(String.self, forKey: .deviceDisplayName)
+        self.accountId = try container.decode(String.self, forKey: .accountId)
+        self.providerId = try container.decode(String.self, forKey: .providerId)
+        self.accountName = try container.decode(String.self, forKey: .accountName)
+        self.enabled = try container.decode(Bool.self, forKey: .enabled)
+        self.currency = try container.decodeIfPresent(String.self, forKey: .currency)
+        self.totalBalanceMicro = try container.decodeIfPresent(Int64.self, forKey: .totalBalanceMicro)
+        self.grantedBalanceMicro = try container.decodeIfPresent(Int64.self, forKey: .grantedBalanceMicro)
+        self.toppedUpBalanceMicro = try container.decodeIfPresent(Int64.self, forKey: .toppedUpBalanceMicro)
+        self.remainingManualBalanceMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .remainingManualBalanceMicroUsd)
+        self.monthlyBudgetMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .monthlyBudgetMicroUsd)
+        self.todayCostMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .todayCostMicroUsd) ?? 0
+        self.monthCostMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .monthCostMicroUsd) ?? 0
+        self.fetchedAtMs = try container.decodeIfPresent(Int64.self, forKey: .fetchedAtMs)
+        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
+        self.memberIds = try container.decodeIfPresent([String].self, forKey: .memberIds) ?? []
+        self.accountKey = try container.decodeIfPresent(String.self, forKey: .accountKey)
+        self.cycleResetMs = try container.decodeIfPresent(Int64.self, forKey: .cycleResetMs)
+        self.invalidatedCycleResetMs = try container.decodeIfPresent(Int64.self, forKey: .invalidatedCycleResetMs)
     }
 }
 
@@ -399,7 +433,10 @@ public struct MobileBootstrapStateDTO: Codable, Equatable, Sendable {
     public let remoteSubscriptions: [RemoteSubscriptionSnapshotDTO]
     /// One row per account: devices signed in to the same account share the freshest reading.
     public let mergedSubscriptions: [RemoteSubscriptionSnapshotDTO]
+    /// One row per device. Use `mergedPaygAccounts` unless a single device is selected.
     public let remotePaygAccounts: [RemotePaygSnapshotDTO]
+    /// One row per account: devices signed in to the same account share the freshest balance or credits.
+    public let mergedPaygAccounts: [RemotePaygSnapshotDTO]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -410,6 +447,7 @@ public struct MobileBootstrapStateDTO: Codable, Equatable, Sendable {
         case remoteSubscriptions = "remote_subscriptions"
         case mergedSubscriptions = "merged_subscriptions"
         case remotePaygAccounts = "remote_payg_accounts"
+        case mergedPaygAccounts = "merged_payg_accounts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -421,7 +459,204 @@ public struct MobileBootstrapStateDTO: Codable, Equatable, Sendable {
         self.syncedDevices = try container.decode([SyncedDevicePulseDTO].self, forKey: .syncedDevices)
         self.remoteSubscriptions = try container.decode([RemoteSubscriptionSnapshotDTO].self, forKey: .remoteSubscriptions)
         self.mergedSubscriptions = try container.decode([RemoteSubscriptionSnapshotDTO].self, forKey: .mergedSubscriptions)
-        self.remotePaygAccounts = try container.decodeIfPresent([RemotePaygSnapshotDTO].self, forKey: .remotePaygAccounts) ?? []
+        let remotePayg = try container.decodeIfPresent([RemotePaygSnapshotDTO].self, forKey: .remotePaygAccounts) ?? []
+        self.remotePaygAccounts = remotePayg
+        self.mergedPaygAccounts = try container.decodeIfPresent([RemotePaygSnapshotDTO].self, forKey: .mergedPaygAccounts) ?? remotePayg
+    }
+
+    /// Resolve the live PAYG snapshot for `account` across device scope changes and merged anchor shifts.
+    /// Returns `nil` when `account` is absent from `selectedDeviceId` or its account identity changed with no
+    /// remaining compatible member. When `account.accountKey` is known, candidates missing a fingerprint fail
+    /// closed unless `mergedPaygAccounts` independently proves the candidate still belongs to `accountKey`.
+    public func resolveRemotePaygDetail(
+        _ account: RemotePaygSnapshotDTO,
+        selectedDeviceId: String?
+    ) -> RemotePaygSnapshotDTO? {
+        let sameProvider: (RemotePaygSnapshotDTO) -> Bool = { candidate in
+            candidate.providerId.caseInsensitiveCompare(account.providerId) == .orderedSame
+        }
+        let maxPaygTs = remotePaygAccounts
+            .flatMap { [$0.updatedAtMs, $0.fetchedAtMs ?? 0] }
+            .max() ?? 0
+        let maxSubTs = remoteSubscriptions.map(\.updatedAtMs).max() ?? 0
+        let maxDevTs = syncedDevices.compactMap(\.lastActivityMs).max() ?? 0
+        let refNowMs = max(maxPaygTs, maxSubTs, maxDevTs, account.updatedAtMs)
+        let weekSpanMs: Int64 = 7 * 86_400_000
+        let rolloverTolMs: Int64 = 60_000
+
+        let provenByMergedGroupKey: (String, String) -> Bool = { rowId, requiredKey in
+            mergedPaygAccounts.contains { group in
+                sameProvider(group) && group.accountKey == requiredKey && group.memberIds.contains(rowId)
+            }
+        }
+        let cycleExactlyMatches: (Int64, Int64) -> Bool = { a, b in
+            abs(a - b) <= 5_000
+        }
+        let cycleCompatible: (Int64, Int64) -> Bool = { reqCycle, candCycle in
+            if cycleExactlyMatches(reqCycle, candCycle) {
+                return true
+            }
+            // Allow consecutive natural weekly/monthly rollovers after `reqCycle` ended,
+            // while rejecting any overlapping or mid-cycle switch.
+            return reqCycle <= refNowMs + 5_000 && candCycle >= reqCycle + weekSpanMs - rolloverTolMs
+        }
+        let needles = account.memberIds.isEmpty ? Set([account.id]) : Set(account.memberIds)
+        let rawById: [String: RemotePaygSnapshotDTO] = Dictionary(
+            remotePaygAccounts.filter(sameProvider).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let rawMemberContinuesOpenedAccount: (RemotePaygSnapshotDTO, Int64?) -> Bool = { raw, groupCycle in
+            guard sameProvider(raw), raw.accountKey == nil else { return false }
+            let effCycle = raw.cycleResetMs ?? groupCycle
+            // If the opened DTO itself switched away from `excludedCycle` (e.g. a `0%` Y detail
+            // with `invalidatedCycleResetMs = X`), returning to `X` must not masquerade as `Y`,
+            // while ordinary moving `0%` refreshes and distinct `Y` cycles remain valid.
+            if let excludedCycle = account.invalidatedCycleResetMs,
+               let candCycle = effCycle,
+               cycleExactlyMatches(excludedCycle, candCycle) {
+                return false
+            }
+            if let reqCycle = account.cycleResetMs {
+                if let invCycle = raw.invalidatedCycleResetMs {
+                    let isPostOpenInvalidation = !(account.invalidatedCycleResetMs.map {
+                        cycleExactlyMatches($0, invCycle)
+                    } ?? false)
+                    let rawDirectlyMatchesReqCycle = raw.cycleResetMs.map {
+                        cycleExactlyMatches(reqCycle, $0)
+                    } ?? false
+                    if cycleExactlyMatches(invCycle, reqCycle)
+                        || (isPostOpenInvalidation && !rawDirectlyMatchesReqCycle) {
+                        return false
+                    }
+                }
+                if let candCycle = effCycle {
+                    return cycleCompatible(reqCycle, candCycle)
+                }
+                return reqCycle <= refNowMs + 5_000
+            } else if let invCycle = raw.invalidatedCycleResetMs {
+                let isPostOpenInvalidation = !(account.invalidatedCycleResetMs.map {
+                    cycleExactlyMatches($0, invCycle)
+                } ?? false)
+                if isPostOpenInvalidation {
+                    return false
+                }
+            }
+            return true
+        }
+        let groupContinuesOpenedAccount: (RemotePaygSnapshotDTO) -> Bool = { group in
+            guard sameProvider(group), group.accountKey == nil else { return false }
+            if let excludedCycle = account.invalidatedCycleResetMs,
+               let gc = group.cycleResetMs,
+               cycleExactlyMatches(excludedCycle, gc) {
+                return false
+            }
+            if let reqCycle = account.cycleResetMs {
+                if let gc = group.cycleResetMs {
+                    guard cycleCompatible(reqCycle, gc) else { return false }
+                } else {
+                    guard reqCycle <= refNowMs + 5_000 else { return false }
+                }
+            }
+            let groupMembers = group.memberIds.isEmpty ? Set([group.id]) : Set(group.memberIds)
+            let overlap = groupMembers.intersection(needles)
+            guard !overlap.isEmpty else { return false }
+            // Require at least one originally opened member in `overlap` to carry unbroken per-member
+            // continuity (or direct `reqCycle` proof), so an unrelated destination peer lacking an
+            // invalidation marker cannot override a switched original member.
+            return overlap.contains { memberId in
+                if let raw = rawById[memberId] {
+                    return rawMemberContinuesOpenedAccount(raw, group.cycleResetMs)
+                }
+                return rawMemberContinuesOpenedAccount(group, group.cycleResetMs)
+            }
+        }
+        let identityCompatible: (RemotePaygSnapshotDTO, Bool) -> Bool = { candidate, allowMergedGroupProof in
+            guard sameProvider(candidate) else { return false }
+            if let requiredKey = account.accountKey {
+                if candidate.accountKey == requiredKey {
+                    return true
+                }
+                if candidate.accountKey == nil && allowMergedGroupProof {
+                    return provenByMergedGroupKey(candidate.id, requiredKey)
+                }
+                return false
+            }
+            guard candidate.accountKey == nil else { return false }
+            if !allowMergedGroupProof {
+                return groupContinuesOpenedAccount(candidate)
+            }
+            let containingGroup = mergedPaygAccounts.first { group in
+                sameProvider(group) && group.memberIds.contains(candidate.id)
+            }
+            if rawMemberContinuesOpenedAccount(candidate, containingGroup?.cycleResetMs) {
+                return true
+            }
+            if let group = containingGroup {
+                return groupContinuesOpenedAccount(group)
+            }
+            return false
+        }
+        let hasExactCycleProof: (RemotePaygSnapshotDTO) -> Bool = { candidate in
+            guard account.accountKey == nil, let reqCycle = account.cycleResetMs else { return false }
+            guard let candCycle = candidate.cycleResetMs else { return false }
+            return cycleExactlyMatches(reqCycle, candCycle)
+        }
+        let hasPositiveCycleProof: (RemotePaygSnapshotDTO) -> Bool = { candidate in
+            guard account.accountKey == nil, account.cycleResetMs != nil else { return true }
+            return candidate.cycleResetMs != nil
+        }
+        if let devId = selectedDeviceId {
+            var expandedNeedles = needles
+            if let currentGroup = mergedPaygAccounts.first(where: { candidate in
+                !needles.isDisjoint(with: candidate.memberIds)
+                    && identityCompatible(candidate, false)
+                    && hasExactCycleProof(candidate)
+            }) ?? mergedPaygAccounts.first(where: { candidate in
+                !needles.isDisjoint(with: candidate.memberIds)
+                    && identityCompatible(candidate, false)
+                    && hasPositiveCycleProof(candidate)
+            }) ?? mergedPaygAccounts.first(where: { candidate in
+                !needles.isDisjoint(with: candidate.memberIds) && identityCompatible(candidate, false)
+            }) {
+                expandedNeedles.formUnion(currentGroup.memberIds)
+            }
+            return remotePaygAccounts.first {
+                $0.deviceId == devId && expandedNeedles.contains($0.id) && identityCompatible($0, true)
+            }
+        }
+        if let exactCycleId = mergedPaygAccounts.first(where: {
+            $0.id == account.id && identityCompatible($0, false) && hasExactCycleProof($0)
+        }) {
+            return exactCycleId
+        }
+        if let byLineageExactCycle = mergedPaygAccounts.first(where: { candidate in
+            !needles.isDisjoint(with: candidate.memberIds)
+                && identityCompatible(candidate, false)
+                && hasExactCycleProof(candidate)
+        }) {
+            return byLineageExactCycle
+        }
+        if let exactPositive = mergedPaygAccounts.first(where: {
+            $0.id == account.id && identityCompatible($0, false) && hasPositiveCycleProof($0)
+        }) {
+            return exactPositive
+        }
+        if let byLineagePositive = mergedPaygAccounts.first(where: { candidate in
+            !needles.isDisjoint(with: candidate.memberIds)
+                && identityCompatible(candidate, false)
+                && hasPositiveCycleProof(candidate)
+        }) {
+            return byLineagePositive
+        }
+        if let exact = mergedPaygAccounts.first(where: { $0.id == account.id && identityCompatible($0, false) }) {
+            return exact
+        }
+        if let byLineage = mergedPaygAccounts.first(where: { candidate in
+            !needles.isDisjoint(with: candidate.memberIds) && identityCompatible(candidate, false)
+        }) {
+            return byLineage
+        }
+        return remotePaygAccounts.first { $0.id == account.id && identityCompatible($0, true) }
     }
 }
 
@@ -1814,6 +2049,8 @@ public struct PaygAccountStatusDTO: Codable, Equatable, Identifiable, Sendable {
     public let todayCostMicroUsd: Int64
     public let monthCostMicroUsd: Int64
     public let budgetUsedPercent: Double?
+    public let sharedDevices: [String]?
+    public let sharedDeviceIds: [String]?
 
     public var id: String { account.accountId }
 
@@ -1824,6 +2061,8 @@ public struct PaygAccountStatusDTO: Codable, Equatable, Identifiable, Sendable {
         case todayCostMicroUsd = "today_cost_micro_usd"
         case monthCostMicroUsd = "month_cost_micro_usd"
         case budgetUsedPercent = "budget_used_percent"
+        case sharedDevices = "shared_devices"
+        case sharedDeviceIds = "shared_device_ids"
     }
 }
 

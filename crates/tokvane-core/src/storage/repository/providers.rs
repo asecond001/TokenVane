@@ -154,24 +154,78 @@ impl Storage {
     }
 
     pub fn clear_provider_api_artifacts(&self, provider_id: &str) -> CoreResult<()> {
+        self.invalidate_provider_balance_for_key_change(provider_id, None, true)
+    }
+
+    /// Purge cached provider balance, official API windows, and (when `purge_auto_payg` is true)
+    /// untouched auto PAYG rows that do not belong to `new_account_key` (`None` when removed).
+    pub fn invalidate_provider_balance_for_key_change(
+        &self,
+        provider_id: &str,
+        new_account_key: Option<&str>,
+        purge_auto_payg: bool,
+    ) -> CoreResult<()> {
+        let cleaned_key = new_account_key.map(str::trim).filter(|s| !s.is_empty());
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "DELETE FROM provider_balances WHERE provider_id = ?1",
-                params![provider_id],
-            )?;
-            tx.execute(
-                "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source IN ('official_api', ?2)",
-                params![provider_id, crate::pricing::KIMI_PROFILE_HINT_SOURCE],
-            )?;
-            tx.execute(
-                "DELETE FROM subscription_plans WHERE provider_id = ?1 AND auto_source = 'official_api' AND user_customized = 0",
-                params![provider_id],
-            )?;
-            tx.execute(
-                "DELETE FROM payg_accounts WHERE provider_id = ?1 AND is_auto = 1",
-                params![provider_id],
-            )?;
+            match cleaned_key {
+                None => {
+                    tx.execute(
+                        "DELETE FROM provider_balances WHERE provider_id = ?1",
+                        params![provider_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND source IN ('official_api', ?2)",
+                        params![provider_id, crate::pricing::KIMI_PROFILE_HINT_SOURCE],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM subscription_plans WHERE provider_id = ?1 AND auto_source = 'official_api' AND user_customized = 0",
+                        params![provider_id],
+                    )?;
+                    if purge_auto_payg {
+                        tx.execute(
+                            r#"
+                            DELETE FROM payg_accounts
+                            WHERE provider_id = ?1
+                              AND is_auto = 1
+                              AND user_dismissed = 0
+                              AND manual_balance_micro_usd IS NULL
+                              AND monthly_budget_micro_usd IS NULL
+                            "#,
+                            params![provider_id],
+                        )?;
+                    }
+                }
+                Some(key) => {
+                    let bal_removed = tx.execute(
+                        "DELETE FROM provider_balances WHERE provider_id = ?1 AND account_key IS NOT ?2",
+                        params![provider_id, key],
+                    )?;
+                    let obs_removed = tx.execute(
+                        "DELETE FROM observed_rate_limits WHERE provider_id = ?1 AND (source = 'official_api' OR window_name = 'tier_hint') AND account_key IS NOT ?2",
+                        params![provider_id, key],
+                    )?;
+                    if bal_removed > 0 || obs_removed > 0 {
+                        tx.execute(
+                            "DELETE FROM subscription_plans WHERE provider_id = ?1 AND auto_source = 'official_api' AND user_customized = 0 AND user_dismissed = 0",
+                            params![provider_id],
+                        )?;
+                        if purge_auto_payg {
+                            tx.execute(
+                                r#"
+                                DELETE FROM payg_accounts
+                                WHERE provider_id = ?1
+                                  AND is_auto = 1
+                                  AND user_dismissed = 0
+                                  AND manual_balance_micro_usd IS NULL
+                                  AND monthly_budget_micro_usd IS NULL
+                                "#,
+                                params![provider_id],
+                            )?;
+                        }
+                    }
+                }
+            }
             tx.commit()?;
             Ok(())
         })
@@ -185,6 +239,7 @@ impl Storage {
                        topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
                        fetched_at_ms
                 FROM provider_balances
+                WHERE UPPER(currency) != 'CREDITS_NONE'
                 ORDER BY provider_id ASC
                 "#,
             )?;
@@ -219,7 +274,7 @@ impl Storage {
                        topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
                        fetched_at_ms
                 FROM provider_balances
-                WHERE provider_id = ?1
+                WHERE provider_id = ?1 AND UPPER(currency) != 'CREDITS_NONE'
                 "#,
                 params![provider_id],
                 |row| {
@@ -281,15 +336,34 @@ impl Storage {
         &self,
         balance: &ProviderBalanceSnapshot,
     ) -> CoreResult<()> {
+        self.upsert_provider_balance_for_cycle_if_newer(balance, None)
+    }
+
+    pub fn upsert_provider_balance_for_cycle_if_newer(
+        &self,
+        balance: &ProviderBalanceSnapshot,
+        cycle_reset_ms: Option<i64>,
+    ) -> CoreResult<()> {
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
+            let is_clear = balance.currency.eq_ignore_ascii_case("CREDITS_NONE");
+            if crate::account_quota::is_matched_by_cycle(&balance.provider_id)
+                && super::subscriptions::unkeyed_balance_conflicts_with_newer_cycle_conn(
+                    &tx,
+                    &balance.provider_id,
+                    balance.fetched_at_ms,
+                    cycle_reset_ms,
+                )?
+            {
+                return Ok(());
+            }
+            let changed = tx.execute(
                 r#"
                 INSERT INTO provider_balances (
                     provider_id, currency, total_balance_micro, granted_balance_micro,
                     topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
-                    fetched_at_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    fetched_at_ms, account_key, cycle_reset_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
                 ON CONFLICT(provider_id) DO UPDATE SET
                     currency = excluded.currency,
                     total_balance_micro = excluded.total_balance_micro,
@@ -297,21 +371,46 @@ impl Storage {
                     topped_up_balance_micro = excluded.topped_up_balance_micro,
                     daily_quota_used_micro = excluded.daily_quota_used_micro,
                     daily_quota_limit_micro = excluded.daily_quota_limit_micro,
-                    fetched_at_ms = excluded.fetched_at_ms
+                    fetched_at_ms = excluded.fetched_at_ms,
+                    account_key = NULL,
+                    cycle_reset_ms = excluded.cycle_reset_ms
                 WHERE excluded.fetched_at_ms >= provider_balances.fetched_at_ms
                 "#,
                 params![
                     balance.provider_id,
-                    balance.currency,
-                    balance.total_balance_micro,
-                    balance.granted_balance_micro,
-                    balance.topped_up_balance_micro,
-                    balance.daily_quota_used_micro,
-                    balance.daily_quota_limit_micro,
+                    if is_clear { "CREDITS_NONE" } else { balance.currency.as_str() },
+                    if is_clear { None } else { balance.total_balance_micro },
+                    if is_clear { None } else { balance.granted_balance_micro },
+                    if is_clear { None } else { balance.topped_up_balance_micro },
+                    if is_clear { None } else { balance.daily_quota_used_micro },
+                    if is_clear { None } else { balance.daily_quota_limit_micro },
                     balance.fetched_at_ms,
+                    cycle_reset_ms,
                 ],
             )?;
-            sync_auto_payg_for_balance_conn(&tx, balance)?;
+            if changed > 0 {
+                if is_clear {
+                    tx.execute(
+                        r#"
+                        DELETE FROM payg_accounts
+                        WHERE account_id = 'auto_' || ?1
+                          AND is_auto = 1
+                          AND user_dismissed = 0
+                          AND manual_balance_micro_usd IS NULL
+                          AND monthly_budget_micro_usd IS NULL
+                        "#,
+                        params![balance.provider_id],
+                    )?;
+                } else {
+                    sync_auto_payg_for_balance_conn(&tx, balance)?;
+                }
+                if crate::account_quota::is_matched_by_cycle(&balance.provider_id) {
+                    crate::account_quota::refresh_inferred_account_links(
+                        &tx,
+                        balance.fetched_at_ms.max(Utc::now().timestamp_millis()),
+                    )?;
+                }
+            }
             tx.commit()?;
             Ok(())
         })
@@ -472,13 +571,21 @@ pub(super) fn upsert_provider_balance_conn(
     conn: &Connection,
     balance: &ProviderBalanceSnapshot,
 ) -> CoreResult<()> {
+    upsert_provider_balance_with_key_conn(conn, balance, None)
+}
+
+pub(super) fn upsert_provider_balance_with_key_conn(
+    conn: &Connection,
+    balance: &ProviderBalanceSnapshot,
+    account_key: Option<&str>,
+) -> CoreResult<()> {
     conn.execute(
         r#"
         INSERT INTO provider_balances (
             provider_id, currency, total_balance_micro, granted_balance_micro,
             topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
-            fetched_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            fetched_at_ms, account_key, cycle_reset_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)
         ON CONFLICT(provider_id) DO UPDATE SET
             currency = excluded.currency,
             total_balance_micro = excluded.total_balance_micro,
@@ -486,7 +593,9 @@ pub(super) fn upsert_provider_balance_conn(
             topped_up_balance_micro = excluded.topped_up_balance_micro,
             daily_quota_used_micro = excluded.daily_quota_used_micro,
             daily_quota_limit_micro = excluded.daily_quota_limit_micro,
-            fetched_at_ms = excluded.fetched_at_ms
+            fetched_at_ms = excluded.fetched_at_ms,
+            account_key = excluded.account_key,
+            cycle_reset_ms = NULL
         "#,
         params![
             balance.provider_id,
@@ -497,6 +606,7 @@ pub(super) fn upsert_provider_balance_conn(
             balance.daily_quota_used_micro,
             balance.daily_quota_limit_micro,
             balance.fetched_at_ms,
+            account_key,
         ],
     )?;
     sync_auto_payg_for_balance_conn(conn, balance)?;

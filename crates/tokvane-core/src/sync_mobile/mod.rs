@@ -8,7 +8,7 @@ pub mod worker_bundle;
 pub use worker_bundle::{build_cloudflare_worker_upload_bundle, CloudflareWorkerUploadBundle};
 
 use crate::account_quota::{
-    load_synced_account_groups, merged_rows, MergedSubscriptionSnapshot,
+    load_synced_account_groups, merged_rows, MergedPaygSnapshot, MergedSubscriptionSnapshot,
 };
 use crate::analytics::{
     date_key_from_ms, local_day_bounds_ms, local_offset, query_provider_shares,
@@ -99,6 +99,9 @@ pub struct MobileBootstrapState {
     pub merged_subscriptions: Vec<MergedSubscriptionSnapshot>,
     #[serde(default)]
     pub remote_payg_accounts: Vec<RemotePaygSnapshot>,
+    /// `remote_payg_accounts` with devices on the same account merged, this one included.
+    #[serde(default)]
+    pub merged_payg_accounts: Vec<MergedPaygSnapshot>,
 }
 
 /// Partial preferences patch supported from the iOS settings screen.
@@ -331,7 +334,25 @@ impl Storage {
         let sync_config = self.get_sync_config_state()?;
         let remote_subscriptions = self.list_remote_subscription_snapshots()?;
         let merged_subscriptions = self.list_merged_remote_subscriptions(now_ms)?;
-        let remote_payg_accounts = self.list_remote_payg_snapshots()?;
+        let mut remote_payg_accounts = self.list_remote_payg_snapshots()?;
+        let merged_payg_accounts =
+            self.list_merged_remote_payg_snapshots(now_ms, tz_offset_minutes)?;
+        for raw in &mut remote_payg_accounts {
+            if raw.cycle_reset_ms.is_none() && raw.account_key.is_none() {
+                let row_id = format!("{}::{}", raw.device_id, raw.account_id);
+                if let Some(group_cycle) = merged_payg_accounts
+                    .iter()
+                    .find(|g| {
+                        g.snapshot.provider_id.eq_ignore_ascii_case(&raw.provider_id)
+                            && g.snapshot.account_key.is_none()
+                            && g.member_ids.iter().any(|m| m == &row_id)
+                    })
+                    .and_then(|g| g.snapshot.cycle_reset_ms)
+                {
+                    raw.cycle_reset_ms = Some(group_cycle);
+                }
+            }
+        }
         let (today_start_ms, _) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let today_aligned_start = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
@@ -408,6 +429,7 @@ impl Storage {
             remote_subscriptions,
             merged_subscriptions,
             remote_payg_accounts,
+            merged_payg_accounts,
         })
     }
 
@@ -454,13 +476,15 @@ impl Storage {
             let mut payg_snapshots_applied = 0usize;
             let mut applied_devices: BTreeMap<String, ()> = BTreeMap::new();
 
-            for envelope in &envelopes {
+            for (item, envelope) in pull.items.iter().zip(&envelopes) {
+                let is_e2ee = item.mode.trim() == "e2ee";
                 let outcome = live.merge_stored_tx(
                     &tx,
                     &local_dev.device_id,
                     envelope,
                     now_ms,
                     &mut affected_days,
+                    is_e2ee,
                 )?;
                 if outcome.device_id != local_dev.device_id {
                     envelopes_applied += 1;
@@ -473,18 +497,13 @@ impl Storage {
             }
 
             rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
-
-            tx.execute(
-                r#"
-                UPDATE sync_state
-                SET last_pull_watermark_ms = MAX(last_pull_watermark_ms, ?1),
-                    last_sync_at_ms = ?2,
-                    last_sync_error = NULL,
-                    updated_at_ms = ?2
-                WHERE id = 1
-                "#,
-                params![pull.next_since_ms, now_ms],
-            )?;
+            let (effective_next_since, rewound) =
+                crate::storage::repository::advance_pull_watermark_with_rehydration_guard_tx(
+                    &tx,
+                    pull.next_since_ms,
+                    pull.has_more,
+                    now_ms,
+                )?;
             tx.commit()?;
 
             Ok(SyncPullIngestReport {
@@ -494,9 +513,9 @@ impl Storage {
                 hourly_buckets_deleted,
                 subscription_snapshots_applied,
                 payg_snapshots_applied,
-                next_since_ms: pull.next_since_ms,
+                next_since_ms: effective_next_since,
                 server_seq_ms: pull.server_seq_ms,
-                has_more: pull.has_more,
+                has_more: if rewound { false } else { pull.has_more },
                 applied_device_ids: applied_devices.into_keys().collect(),
             })
         })?;
@@ -516,6 +535,36 @@ impl Storage {
         let sync_cfg = self.get_sync_config_state()?;
         let (today_start_ms, month_start_ms) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let day_key = date_key_from_ms(now_ms, local_offset(tz_offset_minutes));
+
+        let mut synced_payg: Vec<_> = self
+            .list_merged_remote_payg_snapshots(now_ms, tz_offset_minutes)?
+            .into_iter()
+            .map(|m| m.snapshot)
+            .filter(|p| p.enabled)
+            .collect();
+        synced_payg.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.provider_id.cmp(&b.provider_id))
+                .then_with(|| a.account_name.cmp(&b.account_name))
+        });
+        let payg_accounts: Vec<WidgetPaygItem> = synced_payg
+            .into_iter()
+            .take(3)
+            .map(|row| WidgetPaygItem {
+                device_id: row.device_id,
+                device_display_name: row.device_display_name,
+                account_id: row.account_id,
+                provider_id: row.provider_id,
+                account_name: row.account_name,
+                enabled: row.enabled,
+                currency: row.currency,
+                total_balance_micro: row.total_balance_micro,
+                remaining_manual_balance_micro_usd: row.remaining_manual_balance_micro_usd,
+                today_cost_micro_usd: row.today_cost_micro_usd,
+                month_cost_micro_usd: row.month_cost_micro_usd,
+            })
+            .collect();
 
         let mut snapshot = self.with_conn(|conn| {
             let local_dev = query_local_device(conn)?;
@@ -570,37 +619,6 @@ impl Storage {
                 })
                 .collect();
 
-            let mut payg_stmt = conn.prepare(
-                r#"
-                SELECT device_id, device_display_name, account_id, provider_id, account_name,
-                       enabled, currency, total_balance_micro, remaining_manual_balance_micro_usd,
-                       today_cost_micro_usd, month_cost_micro_usd
-                FROM remote_payg_snapshots
-                WHERE enabled = 1
-                ORDER BY updated_at_ms DESC, provider_id ASC, account_name ASC
-                LIMIT 3
-                "#,
-            )?;
-            let mut payg_accounts = Vec::new();
-            let payg_rows = payg_stmt.query_map([], |row| {
-                Ok(WidgetPaygItem {
-                    device_id: row.get(0)?,
-                    device_display_name: row.get(1)?,
-                    account_id: row.get(2)?,
-                    provider_id: row.get(3)?,
-                    account_name: row.get(4)?,
-                    enabled: row.get::<_, i64>(5)? != 0,
-                    currency: row.get(6)?,
-                    total_balance_micro: row.get(7)?,
-                    remaining_manual_balance_micro_usd: row.get(8)?,
-                    today_cost_micro_usd: row.get(9)?,
-                    month_cost_micro_usd: row.get(10)?,
-                })
-            })?;
-            for row in payg_rows {
-                payg_accounts.push(row?);
-            }
-
             Ok(MobileWidgetSnapshot {
                 schema_version: 1,
                 generated_at_ms: now_ms,
@@ -626,7 +644,7 @@ impl Storage {
                 let remaining_slots = 3 - snapshot.payg_accounts.len();
                 for status in local_payg
                     .into_iter()
-                    .filter(|s| s.account.enabled)
+                    .filter(|s| s.account.enabled && s.shared_device_ids.is_empty())
                     .take(remaining_slots)
                 {
                     snapshot.payg_accounts.push(WidgetPaygItem {
@@ -766,6 +784,9 @@ impl Storage {
                 "DELETE FROM usage_hourly_rollups WHERE device_id != ?1",
                 params![local_dev.device_id],
             )?;
+            tx.execute("DELETE FROM remote_raw_hourly_rollups", [])?;
+            tx.execute("DELETE FROM remote_raw_hourly_tombstones", [])?;
+            tx.execute("DELETE FROM remote_devices_pending_rehydration", [])?;
             tx.execute("DELETE FROM remote_activity", [])?;
             tx.execute("DELETE FROM remote_subscription_snapshots", [])?;
             tx.execute("DELETE FROM inferred_account_links", [])?;
@@ -778,6 +799,7 @@ impl Storage {
                 r#"
                 UPDATE sync_state
                 SET last_pull_watermark_ms = 0,
+                    pull_history_since_ms = NULL,
                     last_sync_error = NULL,
                     updated_at_ms = ?1
                 WHERE id = 1
@@ -933,6 +955,9 @@ mod tests {
                 month_cost_micro_usd: 250_000,
                 fetched_at_ms: Some(base_ms + 4_500),
                 updated_at_ms: base_ms + 4_500,
+                account_key: None,
+                device_scoped_spend: false,
+                cycle_reset_ms: None,
             }],
         }
     }
@@ -1251,7 +1276,9 @@ mod tests {
                 )?;
                 assert_eq!(ag_row.0, 5);
                 assert_eq!(ag_row.1, 3_000);
-                assert_eq!(ag_row.2, 30_000);
+                // Repriced against canonical `gemini-4-neon` ($3/1M input, $15/1M output):
+                // (1_000 + 2_000) * $3 + (200 + 400) * $15 = 18_000 micro-USD.
+                assert_eq!(ag_row.2, 18_000);
                 assert!((ag_row.3 - 70.0).abs() < 1e-6);
 
                 let ag_daily_requests: i64 = conn.query_row(
@@ -1478,5 +1505,72 @@ mod tests {
             compare_overview_quota_priority(&active_cold, &stale_resetless, now_ms),
             std::cmp::Ordering::Less
         );
+    }
+
+    #[test]
+    fn reset_remote_sync_cache_clears_raw_ledger_so_identical_replay_rebuilds_usage() {
+        let storage = Storage::open_in_memory().expect("open");
+        let base_ms = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 18, 8, 0, 0)
+            .single()
+            .expect("ts")
+            .timestamp_millis();
+
+        let pull_resp = SyncPullResponseV1 {
+            ok: true,
+            error: None,
+            server_seq_ms: base_ms + 5_000,
+            next_since_ms: base_ms + 5_000,
+            has_more: false,
+            items: vec![SyncPullItemV1 {
+                mode: "plaintext".to_string(),
+                seq_ms: base_ms + 5_000,
+                device_id: "win-pc".to_string(),
+                envelope: Some(sample_envelope("win-pc", "Windows-PC", base_ms)),
+                encrypted_envelope: None,
+            }],
+        };
+        let raw_json = serde_json::to_string(&pull_resp).expect("serialize");
+
+        let r1 = storage
+            .ingest_sync_pull_payload(&raw_json, None, base_ms + 6_000)
+            .expect("first ingest");
+        assert_eq!(r1.hourly_buckets_applied, 1);
+
+        storage
+            .reset_remote_sync_cache(base_ms + 7_000)
+            .expect("reset cache");
+        storage
+            .with_conn(|conn| {
+                let raw_left: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM remote_raw_hourly_rollups",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(raw_left, 0, "reset must purge remote_raw_hourly_rollups");
+                Ok(())
+            })
+            .expect("verify raw ledger empty");
+
+        let r2 = storage
+            .ingest_sync_pull_payload(&raw_json, None, base_ms + 8_000)
+            .expect("replay after reset");
+        assert_eq!(r2.hourly_buckets_applied, 1);
+        storage
+            .with_conn(|conn| {
+                let h_req: i64 = conn.query_row(
+                    "SELECT COALESCE(SUM(request_count), 0) FROM usage_hourly_rollups WHERE device_id = 'win-pc'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let d_req: i64 = conn.query_row(
+                    "SELECT COALESCE(SUM(request_count), 0) FROM usage_daily_rollups WHERE device_id = 'win-pc'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(h_req > 0 && h_req == d_req, "usage must rebuild after reset");
+                Ok(())
+            })
+            .expect("verify rebuilt rollups");
     }
 }

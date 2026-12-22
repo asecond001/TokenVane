@@ -7,9 +7,12 @@ use crate::domain::{
 };
 use crate::error::CoreResult;
 use crate::pricing::{compute_event_cost, default_pricing_catalog, resolve_pricing};
-use crate::storage::repository::{load_pricing_catalog, rebuild_rollup_from_events, DAY_MS, HOUR_MS};
+use crate::storage::repository::{
+    load_pricing_catalog, rebuild_rollup_from_events, recompute_all_costs_and_rollups_tx, DAY_MS,
+    HOUR_MS,
+};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 25;
+pub const CURRENT_SCHEMA_VERSION: i64 = 26;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -280,6 +283,9 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     }
     if current_version < 25 {
         migrate_v24_to_v25(conn, now_ms)?;
+    }
+    if current_version < 26 {
+        migrate_v25_to_v26(conn, now_ms)?;
     }
 
     seed_defaults(conn, now_ms)?;
@@ -1225,12 +1231,275 @@ fn reprice_rollup_rows_for_model(
     Ok(())
 }
 
+pub(crate) fn effective_migration_pricing_catalog(
+    conn: &Connection,
+) -> CoreResult<Vec<ModelPricingEntry>> {
+    let mut catalog = load_pricing_catalog(conn)?;
+    if catalog.is_empty() {
+        return Ok(default_pricing_catalog());
+    }
+    for builtin in default_pricing_catalog() {
+        match catalog
+            .iter_mut()
+            .find(|e| e.model_pattern.eq_ignore_ascii_case(&builtin.model_pattern))
+        {
+            Some(existing) => {
+                if !existing.is_user_override && existing.effective_from <= builtin.effective_from {
+                    *existing = builtin;
+                }
+            }
+            None => catalog.push(builtin),
+        }
+    }
+    Ok(catalog)
+}
+
+/// Ensures `remote_raw_hourly_rollups` exists and, when `allow_seed_from_hourly` is true (pre-fold
+/// schemas `<= v24`), seeds raw pre-fold remote rollup rows before any migration step folds
+/// colliding spellings in `usage_hourly_rollups`. Groups already recorded in
+/// `remote_raw_hourly_rollups` by an earlier migration step in the same upgrade chain keep their
+/// granular raw breakdown instead of being overwritten by already-folded totals.
+fn ensure_and_seed_remote_raw_hourly_rollups(
+    tx: &rusqlite::Transaction<'_>,
+    catalog: &[ModelPricingEntry],
+    allow_seed_from_hourly: bool,
+) -> CoreResult<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS remote_raw_hourly_rollups (
+            device_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            raw_model_id TEXT NOT NULL,
+            canonical_model_id TEXT NOT NULL,
+            bucket_start_ms INTEGER NOT NULL,
+            request_count INTEGER NOT NULL,
+            observable_step_count INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cache_write_tokens INTEGER NOT NULL,
+            reasoning_tokens INTEGER NOT NULL,
+            estimated_cost_micro_usd INTEGER NOT NULL,
+            cache_saved_micro_usd INTEGER NOT NULL DEFAULT 0,
+            total_duration_ms INTEGER NOT NULL,
+            tps_sample_count INTEGER NOT NULL,
+            tps_sum REAL NOT NULL,
+            max_output_tps REAL NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (device_id, provider_id, raw_model_id, bucket_start_ms)
+        );
+        CREATE INDEX IF NOT EXISTS idx_remote_raw_hourly_canonical
+            ON remote_raw_hourly_rollups (device_id, provider_id, canonical_model_id, bucket_start_ms);
+        CREATE TABLE IF NOT EXISTS remote_raw_hourly_tombstones (
+            device_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            raw_model_id TEXT NOT NULL,
+            bucket_start_ms INTEGER NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (device_id, provider_id, raw_model_id, bucket_start_ms)
+        );
+        CREATE TABLE IF NOT EXISTS remote_devices_pending_rehydration (
+            device_id TEXT PRIMARY KEY,
+            deferred_pull INTEGER NOT NULL DEFAULT 0
+        );
+        "#,
+    )?;
+    if !allow_seed_from_hourly {
+        return Ok(());
+    }
+
+    // Snapshot canonical groups already present in `remote_raw_hourly_rollups` BEFORE seeding, so
+    // multiple raw variants (`gemini-4-neon` + `gemini-neon`) of the same unseeded canonical group
+    // are all captured on the first pass while later passes never overwrite them with folded sums.
+    let mut existing_groups: std::collections::HashSet<(String, String, String, i64)> =
+        std::collections::HashSet::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT device_id, provider_id, canonical_model_id, bucket_start_ms FROM remote_raw_hourly_rollups",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (dev, prov, canon, bucket) = row?;
+            existing_groups.insert((dev, prov, canonical_model_id(&canon), bucket));
+        }
+    }
+
+    // Keep any already-seeded raw ledger rows canonicalized and repriced against the effective catalog.
+    if !existing_groups.is_empty() {
+        let mut raw_models_stmt =
+            tx.prepare("SELECT DISTINCT provider_id, raw_model_id FROM remote_raw_hourly_rollups")?;
+        let raw_pairs: Vec<(String, String)> = raw_models_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (provider_id, raw_model_id) in raw_pairs {
+            let canonical = canonical_model_id(&raw_model_id);
+            tx.execute(
+                "UPDATE remote_raw_hourly_rollups SET canonical_model_id = ?1 WHERE provider_id = ?2 AND raw_model_id = ?3 AND canonical_model_id != ?1",
+                params![canonical, provider_id, raw_model_id],
+            )?;
+            if canonical != raw_model_id {
+                type RawTokenRow = (i64, i64, i64, i64, i64, i64, i64, i64);
+                let mut rows_stmt = tx.prepare(
+                    r#"
+                    SELECT rowid, request_count, observable_step_count, input_tokens, output_tokens,
+                           cache_read_tokens, cache_write_tokens, reasoning_tokens
+                    FROM remote_raw_hourly_rollups
+                    WHERE provider_id = ?1 AND raw_model_id = ?2
+                    "#,
+                )?;
+                let raw_rows: Vec<RawTokenRow> = rows_stmt
+                    .query_map(params![provider_id, raw_model_id], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                if let Some(rule) = resolve_pricing(catalog, &provider_id, &canonical) {
+                    let mut upd = tx.prepare(
+                        "UPDATE remote_raw_hourly_rollups SET estimated_cost_micro_usd = ?1, cache_saved_micro_usd = ?2 WHERE rowid = ?3",
+                    )?;
+                    for (rowid, req, obs_cnt, inp, out, cr, cw, reas) in raw_rows {
+                        let total_tokens = inp + out + cr + cw + reas;
+                        let (cost, saved) = if total_tokens == 0 && obs_cnt >= req {
+                            (0, 0)
+                        } else {
+                            let c = crate::pricing::compute_event_cost(rule, inp, out, cr, cw, reas)?;
+                            (c.estimated_cost_micro_usd, c.cache_saved_micro_usd)
+                        };
+                        upd.execute(params![cost, saved, rowid])?;
+                    }
+                }
+            }
+        }
+    }
+
+    // Reprice non-canonical `usage_hourly_rollups` rows BEFORE seeding `remote_raw_hourly_rollups`.
+    for (provider_id, model_id) in distinct_provider_models(tx, "usage_hourly_rollups")? {
+        let canonical = canonical_model_id(&model_id);
+        if canonical != model_id {
+            reprice_rollup_rows_for_model(
+                tx,
+                "usage_hourly_rollups",
+                &provider_id,
+                &model_id,
+                &canonical,
+                catalog,
+            )?;
+        }
+    }
+
+    type SeedHourlyRow = (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        f64,
+        f64,
+        i64,
+    );
+    let remote_rows: Vec<SeedHourlyRow> = {
+        let mut stmt = tx.prepare(
+            r#"
+            SELECT device_id, provider_id, model_id, bucket_start_ms,
+                   request_count, observable_step_count, input_tokens, output_tokens,
+                   cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                   estimated_cost_micro_usd, cache_saved_micro_usd,
+                   total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+            FROM usage_hourly_rollups
+            WHERE device_id IN (SELECT device_id FROM devices WHERE platform = 'remote')
+            "#,
+        )?;
+        let mapped = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+                r.get(15)?,
+                r.get(16)?,
+                r.get(17)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+
+    if !remote_rows.is_empty() {
+        let mut ins = tx.prepare(
+            r#"
+            INSERT OR REPLACE INTO remote_raw_hourly_rollups (
+                device_id, provider_id, raw_model_id, canonical_model_id, bucket_start_ms,
+                request_count, observable_step_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                estimated_cost_micro_usd, cache_saved_micro_usd,
+                total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            "#,
+        )?;
+        for row in remote_rows {
+            let canonical = canonical_model_id(&row.2);
+            if existing_groups.contains(&(row.0.clone(), row.1.clone(), canonical.clone(), row.3)) {
+                continue;
+            }
+            ins.execute(params![
+                row.0, row.1, row.2, canonical, row.3, row.4, row.5, row.6, row.7, row.8, row.9,
+                row.10, row.11, row.12, row.13, row.14, row.15, row.16, row.17
+            ])?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Folds model-id spelling variants (display names, namespace prefixes, effort/routing suffixes,
 /// versionless Gemini 4 codenames) into [`canonical_model_id`] slugs, repricing non-canonical
 /// rollup rows before merging colliding buckets and folding `remote_activity` when present.
 fn canonicalize_stored_model_ids(
     tx: &rusqlite::Transaction<'_>,
     now_ms: i64,
+) -> CoreResult<bool> {
+    canonicalize_stored_model_ids_with_options(tx, now_ms, true)
+}
+
+fn canonicalize_stored_model_ids_with_options(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: i64,
+    allow_seed_from_hourly: bool,
 ) -> CoreResult<bool> {
     let mut changed = false;
 
@@ -1245,10 +1514,8 @@ fn canonicalize_stored_model_ids(
         }
     }
 
-    let mut catalog = load_pricing_catalog(tx)?;
-    if catalog.is_empty() {
-        catalog = default_pricing_catalog();
-    }
+    let catalog = effective_migration_pricing_catalog(tx)?;
+    ensure_and_seed_remote_raw_hourly_rollups(tx, &catalog, allow_seed_from_hourly)?;
 
     for table in ["usage_hourly_rollups", "usage_daily_rollups"] {
         for (provider_id, model_id) in distinct_provider_models(tx, table)? {
@@ -1711,21 +1978,308 @@ fn migrate_v23_to_v24(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
 /// Folds versionless Antigravity Gemini 4 codename rows (`gemini-neon`, `gemini-carbon`,
 /// `gemini-hydrogen`, `gemini-argon` and their UI display / effort variants) into canonical
 /// `gemini-4-*` slugs across events, hourly/daily rollups, and `remote_activity`, repricing
-/// previously fallback-priced rows and rebuilding local rollups.
+/// previously fallback-priced rows, seeding `remote_raw_hourly_rollups` for mixed-version
+/// incremental sync, and rebuilding local rollups in a single atomic transaction.
 fn migrate_v24_to_v25(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     let tx = conn.transaction()?;
     let pricing_added = seed_missing_builtin_pricing_tx(&tx)?;
-    let models_changed = canonicalize_stored_model_ids(&tx, now_ms)?;
+    let catalog = effective_migration_pricing_catalog(&tx)?;
+    ensure_and_seed_remote_raw_hourly_rollups(&tx, &catalog, true)?;
+
+    let models_changed = canonicalize_stored_model_ids_with_options(&tx, now_ms, true)?;
+    if models_changed || pricing_added {
+        recompute_all_costs_and_rollups_tx(&tx, &catalog, now_ms)?;
+    }
 
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
         params![25i64, now_ms],
     )?;
     tx.commit()?;
+    Ok(())
+}
 
-    if models_changed || pricing_added {
-        crate::storage::repository::recompute_all_costs_and_rollups_with_conn(conn)?;
+/// Adds account fingerprints, device-scoped spend flags, and raw observation timestamps to API
+/// balances and synced PAYG snapshots, normalizing any pre-existing future `fetched_at_ms`.
+/// For databases that already ran the shipped v25 release (where `remote_raw_hourly_rollups` was
+/// absent, remote rollups were folded in place, and post-commit local repricing could have been
+/// interrupted), repairs local event/rollup costs + full push state and schedules authoritative
+/// `since = 0` raw-history rehydration for existing remote rollup devices.
+fn migrate_v25_to_v26(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    let had_raw_ledger_table: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'remote_raw_hourly_rollups')",
+        [],
+        |r| r.get(0),
+    )?;
+    let pricing_added = seed_missing_builtin_pricing_tx(&tx)?;
+    let catalog = effective_migration_pricing_catalog(&tx)?;
+    ensure_and_seed_remote_raw_hourly_rollups(&tx, &catalog, had_raw_ledger_table)?;
+    let models_changed =
+        canonicalize_stored_model_ids_with_options(&tx, now_ms, had_raw_ledger_table)?;
+    if !had_raw_ledger_table || models_changed || pricing_added {
+        recompute_all_costs_and_rollups_tx(&tx, &catalog, now_ms)?;
     }
+    add_column_if_missing(&tx, "sync_state", "pull_history_since_ms", "INTEGER")?;
+    if !had_raw_ledger_table {
+        let queued_remote_devices = tx.execute(
+            r#"
+            INSERT OR IGNORE INTO remote_devices_pending_rehydration (device_id, deferred_pull)
+            SELECT DISTINCT device_id, 0 FROM usage_hourly_rollups
+            WHERE device_id IN (SELECT device_id FROM devices WHERE platform = 'remote')
+            UNION
+            SELECT DISTINCT device_id, 0 FROM usage_daily_rollups
+            WHERE device_id IN (SELECT device_id FROM devices WHERE platform = 'remote')
+            "#,
+            [],
+        )?;
+        if queued_remote_devices > 0 {
+            tx.execute(
+                "UPDATE sync_state SET last_pull_watermark_ms = 0, pull_history_since_ms = 0, updated_at_ms = ?1 WHERE id = 1",
+                params![now_ms],
+            )?;
+        }
+    }
+
+    add_column_if_missing(&tx, "provider_balances", "account_key", "TEXT")?;
+    add_column_if_missing(&tx, "provider_balances", "cycle_reset_ms", "INTEGER")?;
+    add_column_if_missing(
+        &tx,
+        "remote_subscription_snapshots",
+        "raw_observed_at_ms",
+        "INTEGER",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "remote_subscription_snapshots",
+        "last_reliable_reset_ms",
+        "INTEGER",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "remote_subscription_snapshots",
+        "invalidated_reset_ms",
+        "INTEGER",
+    )?;
+    tx.execute(
+        r#"
+        UPDATE remote_subscription_snapshots
+        SET last_reliable_reset_ms = resets_at_ms
+        WHERE last_reliable_reset_ms IS NULL
+          AND resets_at_ms IS NOT NULL
+          AND resets_at_ms > 0
+          AND used_percent > 0.0
+        "#,
+        [],
+    )?;
+    add_column_if_missing(&tx, "remote_payg_snapshots", "account_key", "TEXT")?;
+    add_column_if_missing(
+        &tx,
+        "remote_payg_snapshots",
+        "device_scoped_spend",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(&tx, "remote_payg_snapshots", "raw_fetched_at_ms", "INTEGER")?;
+    add_column_if_missing(&tx, "remote_payg_snapshots", "cycle_reset_ms", "INTEGER")?;
+    tx.execute_batch(
+        r#"
+        DROP TABLE IF EXISTS provider_cycle_switches;
+        CREATE TABLE IF NOT EXISTS provider_cycle_state (
+            provider_id TEXT NOT NULL,
+            pool_key TEXT NOT NULL,
+            active_reset_ms INTEGER,
+            active_duration_ms INTEGER,
+            active_observed_at_ms INTEGER,
+            switched_at_ms INTEGER,
+            PRIMARY KEY (provider_id, pool_key)
+        );
+        CREATE TABLE IF NOT EXISTS remote_raw_hourly_tombstones (
+            device_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            raw_model_id TEXT NOT NULL,
+            bucket_start_ms INTEGER NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (device_id, provider_id, raw_model_id, bucket_start_ms)
+        );
+        "#,
+    )?;
+    // Seed reliable long-cycle state from `observed_rate_limits` (detecting contradictory aliases
+    // and cleaning up pre-switch unkeyed balances without fabricating `cycle_reset_ms` proof).
+    {
+        type ObsSeedRow = (String, String, Option<i64>, f64, Option<i64>, i64);
+        let obs_rows: Vec<ObsSeedRow> = {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT provider_id, window_name, window_minutes, used_percent, resets_at_ms, observed_at_ms
+                FROM observed_rate_limits
+                WHERE account_key IS NULL AND LOWER(provider_id) IN ('codex', 'antigravity')
+                ORDER BY observed_at_ms ASC, window_name ASC
+                "#,
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        type PoolTrackerValue = (String, Option<i64>, Option<i64>, i64, Option<i64>);
+        let mut pool_tracker: std::collections::HashMap<(String, String), PoolTrackerValue> =
+            std::collections::HashMap::new();
+        for (pid, wname, wmins, used_pct, reset_opt, obs_ms) in obs_rows {
+            let Some(pool_key) = crate::account_quota::long_cycle_pool_key(&wname, wmins) else {
+                continue;
+            };
+            let pid_lower = pid.trim().to_ascii_lowercase();
+            let dur_ms = if let Some(m) = wmins.filter(|&m| m >= 9_600) {
+                m.saturating_mul(60_000)
+            } else if wname.to_ascii_lowercase().contains("month")
+                || wname.to_ascii_lowercase().contains("30d")
+            {
+                30 * 86_400_000i64
+            } else {
+                7 * 86_400_000i64
+            };
+            let is_zero = !used_pct.is_finite() || used_pct <= 0.0;
+            let valid_reset = reset_opt.filter(|&r| r > obs_ms);
+            let entry_key = (pid_lower.clone(), pool_key.clone());
+
+            if let Some((prev_wname, prev_reset_opt, prev_dur_opt, prev_obs_ms, prev_sw)) =
+                pool_tracker.get(&entry_key).cloned()
+            {
+                if prev_wname != wname && prev_obs_ms <= obs_ms {
+                    tx.execute(
+                        "DELETE FROM observed_rate_limits WHERE LOWER(provider_id) = ?1 AND window_name = ?2 AND account_key IS NULL",
+                        params![pid_lower, prev_wname],
+                    )?;
+                }
+                if is_zero {
+                    if let (Some(prev_r), Some(zero_r)) = (prev_reset_opt, valid_reset) {
+                        if prev_r > obs_ms.saturating_add(5_000)
+                            && (prev_r - zero_r).abs() > 5_000
+                        {
+                            let sw = Some(prev_sw.map_or(obs_ms, |s| s.max(obs_ms)));
+                            tx.execute(
+                                "DELETE FROM provider_balances WHERE LOWER(provider_id) = ?1 AND account_key IS NULL AND fetched_at_ms < ?2",
+                                params![pid_lower, obs_ms],
+                            )?;
+                            pool_tracker.insert(entry_key, (wname, None, None, obs_ms, sw));
+                        }
+                    } else if prev_reset_opt.is_none() {
+                        pool_tracker.insert(entry_key, (wname, None, None, obs_ms, prev_sw));
+                    }
+                } else if let Some(new_r) = valid_reset {
+                    let mut sw = prev_sw;
+                    if let Some(prev_r) = prev_reset_opt {
+                        let prev_d = prev_dur_opt.unwrap_or(7 * 86_400_000);
+                        let tol = if dur_ms <= 8 * 86_400_000 {
+                            60_000
+                        } else {
+                            2 * 86_400_000
+                        };
+                        let new_start = new_r.saturating_sub(dur_ms);
+                        let conflicts = (prev_r - new_r).abs() > 5_000
+                            && (prev_r > obs_ms.saturating_add(5_000)
+                                || (prev_r > new_start.saturating_add(tol)
+                                    && prev_r < new_r.saturating_sub(5_000))
+                                || (new_r
+                                    > prev_r.saturating_sub(prev_d).saturating_add(tol)
+                                    && new_r < prev_r.saturating_sub(5_000)));
+                        if conflicts {
+                            let cutoff_ms = if prev_obs_ms == obs_ms {
+                                obs_ms.saturating_add(1)
+                            } else {
+                                obs_ms
+                            };
+                            sw = Some(prev_sw.map_or(cutoff_ms, |s| s.max(cutoff_ms)));
+                            tx.execute(
+                                "DELETE FROM provider_balances WHERE LOWER(provider_id) = ?1 AND account_key IS NULL AND fetched_at_ms < ?2",
+                                params![pid_lower, cutoff_ms],
+                            )?;
+                        }
+                    }
+                    pool_tracker.insert(
+                        entry_key,
+                        (wname, Some(new_r), Some(dur_ms), obs_ms, sw),
+                    );
+                }
+            } else if is_zero {
+                pool_tracker.insert(entry_key, (wname, None, None, obs_ms, None));
+            } else if let Some(new_r) = valid_reset {
+                pool_tracker.insert(
+                    entry_key,
+                    (wname, Some(new_r), Some(dur_ms), obs_ms, None),
+                );
+            }
+        }
+        for ((pid_lower, pool_key), (_, act_reset, act_dur, act_obs, sw)) in pool_tracker {
+            tx.execute(
+                r#"
+                INSERT INTO provider_cycle_state
+                    (provider_id, pool_key, active_reset_ms, active_duration_ms, active_observed_at_ms, switched_at_ms)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT(provider_id, pool_key) DO UPDATE SET
+                    active_reset_ms = excluded.active_reset_ms,
+                    active_duration_ms = excluded.active_duration_ms,
+                    active_observed_at_ms = excluded.active_observed_at_ms,
+                    switched_at_ms = excluded.switched_at_ms
+                "#,
+                params![pid_lower, pool_key, act_reset, act_dur, act_obs, sw],
+            )?;
+            if sw.is_some() {
+                tx.execute(
+                    r#"
+                    DELETE FROM payg_accounts
+                    WHERE LOWER(provider_id) = ?1
+                      AND is_auto = 1
+                      AND user_dismissed = 0
+                      AND manual_balance_micro_usd IS NULL
+                      AND monthly_budget_micro_usd IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM provider_balances b
+                          WHERE LOWER(b.provider_id) = ?1
+                            AND UPPER(b.currency) NOT IN ('QUOTA', 'CREDITS_NONE')
+                      )
+                    "#,
+                    params![pid_lower],
+                )?;
+            }
+        }
+    }
+    tx.execute(
+        "UPDATE remote_subscription_snapshots SET raw_observed_at_ms = observed_at_ms WHERE raw_observed_at_ms IS NULL AND observed_at_ms IS NOT NULL",
+        [],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE remote_subscription_snapshots
+        SET observed_at_ms = MIN(observed_at_ms, updated_at_ms, ?1)
+        WHERE observed_at_ms IS NOT NULL AND observed_at_ms > ?1
+        "#,
+        params![now_ms],
+    )?;
+    tx.execute(
+        "UPDATE remote_payg_snapshots SET raw_fetched_at_ms = fetched_at_ms WHERE raw_fetched_at_ms IS NULL AND fetched_at_ms IS NOT NULL",
+        [],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE remote_payg_snapshots
+        SET fetched_at_ms = MIN(fetched_at_ms, updated_at_ms, ?1)
+        WHERE fetched_at_ms IS NOT NULL AND fetched_at_ms > ?1
+        "#,
+        params![now_ms],
+    )?;
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![26i64, now_ms],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

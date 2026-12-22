@@ -538,6 +538,8 @@ export interface SyncPaygSnapshot {
   month_cost_micro_usd: number;
   fetched_at_ms: number | null;
   updated_at_ms: number;
+  account_key?: string | null;
+  device_scoped_spend?: boolean;
 }
 
 export interface SyncDeletedHourlyBucket {
@@ -613,6 +615,8 @@ export interface PaygAccountStatus {
   today_cost_micro_usd: number;
   month_cost_micro_usd: number;
   budget_used_percent: number | null;
+  shared_devices?: string[];
+  shared_device_ids?: string[];
 }
 
 export type CustomProtocolKind =

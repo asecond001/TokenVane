@@ -73,6 +73,10 @@ pub struct FileParseContext {
     pub last_emitted_title_session_id: Option<String>,
     /// True when log metadata/model indicates an automated background session (e.g. `codex-auto-review` / Guardian).
     pub is_background_session: bool,
+    /// Most recent running weekly/monthly cycle reset timestamp seen in this file.
+    pub last_long_cycle_reset_ms: Option<i64>,
+    /// Usage percentage accompanying `last_long_cycle_reset_ms` to detect mid-cycle drops when `resets_at` is omitted.
+    pub last_long_cycle_used_percent: Option<f64>,
     pub line_number: u64,
 }
 

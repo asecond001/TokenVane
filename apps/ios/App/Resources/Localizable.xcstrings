@@ -3020,6 +3020,24 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个账户由 %@ 同步，请在那台电脑上修改。" } }
       }
     },
+    "accounts.remote_shared_hint": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Synced from %@ on the same account, showing the latest reading." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个账户由 %@ 同账号同步，显示最新读数。" } }
+      }
+    },
+    "accounts.unavailable.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Account Not in Current Scope" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前筛选范围内无此账户" } }
+      }
+    },
+    "accounts.unavailable.message": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This account is not on the selected device, or its signed-in identity changed." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该账户不在所选设备上，或对应账号已变更。" } }
+      }
+    },
     "accounts.spending": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Equivalent Cost" } },

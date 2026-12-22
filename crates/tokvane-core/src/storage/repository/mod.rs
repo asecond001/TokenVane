@@ -8,8 +8,9 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::account_quota::{
-    load_all_account_groups, load_synced_account_groups, merged_rows,
-    is_matched_by_cycle, refresh_inferred_account_links, MergedSubscriptionSnapshot,
+    is_matched_by_cycle, load_all_account_groups, load_merged_synced_payg,
+    load_synced_account_groups, merged_rows, refresh_inferred_account_links, MergedPaygSnapshot,
+    MergedSubscriptionSnapshot,
 };
 use crate::domain::{
     canonical_model_id, is_valid_tps_sample, provider_ids, sanitize_session_title,

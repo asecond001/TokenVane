@@ -55,6 +55,9 @@ export interface SyncPaygSnapshot {
   month_cost_micro_usd: number;
   fetched_at_ms: number | null;
   updated_at_ms: number;
+  account_key?: string | null;
+  device_scoped_spend?: boolean;
+  cycle_reset_ms?: number | null;
 }
 
 export interface SyncDeletedHourlyBucket {
@@ -415,6 +418,9 @@ function paygRow(payg: SyncPaygSnapshot): SnapshotRow {
     month_cost_micro_usd: payg.month_cost_micro_usd ?? 0,
     fetched_at_ms: payg.fetched_at_ms ?? null,
     updated_at_ms: payg.updated_at_ms,
+    account_key: payg.account_key ?? null,
+    device_scoped_spend: payg.device_scoped_spend ? 1 : 0,
+    cycle_reset_ms: payg.cycle_reset_ms ?? null,
   };
 }
 
@@ -514,6 +520,9 @@ export class SyncHubCore {
         month_cost_micro_usd INTEGER NOT NULL DEFAULT 0,
         fetched_at_ms INTEGER,
         updated_at_ms INTEGER NOT NULL,
+        account_key TEXT,
+        device_scoped_spend INTEGER NOT NULL DEFAULT 0,
+        cycle_reset_ms INTEGER,
         server_seq_ms INTEGER NOT NULL,
         PRIMARY KEY (device_id, account_id)
       );
@@ -549,6 +558,18 @@ export class SyncHubCore {
       if (!subCols.some((c) => c.name.toLowerCase() === name)) {
         this.sql.exec(`ALTER TABLE device_subscriptions ADD COLUMN ${name} ${type}`);
       }
+    }
+    const paygCols = this.sql.exec<{ name: string }>('PRAGMA table_info(device_payg_snapshots)');
+    if (!paygCols.some((c) => c.name.toLowerCase() === 'account_key')) {
+      this.sql.exec('ALTER TABLE device_payg_snapshots ADD COLUMN account_key TEXT');
+    }
+    if (!paygCols.some((c) => c.name.toLowerCase() === 'device_scoped_spend')) {
+      this.sql.exec(
+        'ALTER TABLE device_payg_snapshots ADD COLUMN device_scoped_spend INTEGER NOT NULL DEFAULT 0'
+      );
+    }
+    if (!paygCols.some((c) => c.name.toLowerCase() === 'cycle_reset_ms')) {
+      this.sql.exec('ALTER TABLE device_payg_snapshots ADD COLUMN cycle_reset_ms INTEGER');
     }
     this.initialized = true;
   }
@@ -935,9 +956,18 @@ export class SyncHubCore {
     }
   }
 
-  public pull(sinceSeqMs: number, excludeDeviceId: string | null, limit = 100): SyncPullResponseV1 {
+  public pull(
+    sinceSeqMs: number,
+    excludeDeviceId: string | null,
+    limit = 100,
+    historySinceSeqMs?: number
+  ): SyncPullResponseV1 {
     this.ensureSchema();
     const safeSince = Number.isFinite(sinceSeqMs) ? Math.max(0, Math.floor(sinceSeqMs)) : 0;
+    const safeHistorySince =
+      historySinceSeqMs !== undefined && Number.isFinite(historySinceSeqMs)
+        ? Math.min(safeSince, Math.max(0, Math.floor(historySinceSeqMs)))
+        : safeSince;
     const clampedLimit = Math.min(200, Math.max(1, Math.floor(limit)));
     const exclude = excludeDeviceId?.trim() || null;
     const maxSeqMs = this.getLastServerSeqMs();
@@ -964,8 +994,8 @@ export class SyncHubCore {
     );
 
     for (const dev of plaintextDevices) {
-      const shouldReplace = Number(dev.full_replace_seq_ms ?? 0) > safeSince;
-      const readWholeHistory = shouldReplace || safeSince === 0;
+      const shouldReplace = Number(dev.full_replace_seq_ms ?? 0) > safeHistorySince;
+      const readWholeHistory = shouldReplace || safeHistorySince === 0;
 
       // The unary plus keeps SQLite off the primary key, which would read every bucket the device
       // ever uploaded. With idx_hub_rollups_seq only the new ones count against the daily quota.
@@ -1005,7 +1035,7 @@ export class SyncHubCore {
              FROM device_hourly_rollups
              WHERE +device_id = ?1 AND server_seq_ms > ?2
              ORDER BY bucket_start_ms ASC`,
-        ...(readWholeHistory ? [dev.device_id] : [dev.device_id, safeSince])
+        ...(readWholeHistory ? [dev.device_id] : [dev.device_id, safeHistorySince])
       );
 
       const deletedRows = shouldReplace
@@ -1021,7 +1051,7 @@ export class SyncHubCore {
              WHERE device_id = ?1 AND server_seq_ms > ?2
              ORDER BY bucket_start_ms ASC`,
             dev.device_id,
-            safeSince
+            safeHistorySince
           );
 
       const subRows = this.sql.exec<{
@@ -1062,11 +1092,15 @@ export class SyncHubCore {
         month_cost_micro_usd: number;
         fetched_at_ms: number | null;
         updated_at_ms: number;
+        account_key: string | null;
+        device_scoped_spend: number;
+        cycle_reset_ms: number | null;
       }>(
         `SELECT account_id, provider_id, account_name, enabled,
                 currency, total_balance_micro, granted_balance_micro, topped_up_balance_micro,
                 remaining_manual_balance_micro_usd, monthly_budget_micro_usd,
-                today_cost_micro_usd, month_cost_micro_usd, fetched_at_ms, updated_at_ms
+                today_cost_micro_usd, month_cost_micro_usd, fetched_at_ms, updated_at_ms,
+                account_key, device_scoped_spend, cycle_reset_ms
          FROM device_payg_snapshots
          WHERE device_id = ?1
          ORDER BY provider_id ASC, account_id ASC`,
@@ -1083,7 +1117,7 @@ export class SyncHubCore {
           device_display_name: dev.device_display_name,
           // By the device's own clock, so receivers can order it against its live messages.
           generated_at_ms: Number(dev.generated_at_ms) || Number(dev.last_seq_ms),
-          since_watermark_ms: safeSince,
+          since_watermark_ms: readWholeHistory ? 0 : safeHistorySince,
           hourly_deltas: hourlyRows.map((r) => ({
             provider_id: r.provider_id,
             model_id: r.model_id,
@@ -1150,6 +1184,11 @@ export class SyncHubCore {
             month_cost_micro_usd: Number(p.month_cost_micro_usd ?? 0),
             fetched_at_ms: p.fetched_at_ms === null ? null : Number(p.fetched_at_ms),
             updated_at_ms: Number(p.updated_at_ms),
+            ...(p.account_key === null ? {} : { account_key: p.account_key }),
+            ...(Number(p.device_scoped_spend ?? 0) !== 0 ? { device_scoped_spend: true } : {}),
+            ...(p.cycle_reset_ms === null || p.cycle_reset_ms === undefined
+              ? {}
+              : { cycle_reset_ms: Number(p.cycle_reset_ms) }),
           })),
         },
         encrypted_envelope: null,
@@ -1315,9 +1354,17 @@ export class SyncHubCore {
     if (request.method === 'GET' && url.pathname === '/v1/sync/pull') {
       const sinceRaw = url.searchParams.get('since') ?? '0';
       const since = Number(sinceRaw);
+      const historySinceRaw = url.searchParams.get('history_since');
+      const historySince =
+        historySinceRaw !== null && historySinceRaw !== '' ? Number(historySinceRaw) : undefined;
       const excludeDevice = url.searchParams.get('exclude_device');
       const limitRaw = Number(url.searchParams.get('limit') ?? '100');
-      const result = this.pull(since, excludeDevice, Number.isFinite(limitRaw) ? limitRaw : 100);
+      const result = this.pull(
+        since,
+        excludeDevice,
+        Number.isFinite(limitRaw) ? limitRaw : 100,
+        historySince !== undefined && Number.isFinite(historySince) ? historySince : undefined
+      );
       return jsonResponse(result, 200);
     }
 

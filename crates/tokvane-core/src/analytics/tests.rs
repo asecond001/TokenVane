@@ -1575,6 +1575,9 @@ fn mobile_pure_rollup_auto_trends_live_speed_decay_and_remote_roi() {
             month_cost_micro_usd: 500_000,
             fetched_at_ms: Some(bucket + 45_000),
             updated_at_ms: bucket + 45_000,
+            account_key: None,
+            device_scoped_spend: false,
+            cycle_reset_ms: None,
         }],
     };
     storage
