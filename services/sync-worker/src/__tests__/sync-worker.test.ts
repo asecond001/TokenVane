@@ -1301,10 +1301,8 @@ describe('live relay', () => {
         encrypted_envelope: {
           schema_version: 1,
           device_id: 'enc-phone',
-          kdf: 'pbkdf2-hmac-sha256',
-          kdf_iterations: 600_000,
+          seq_ms: i + 1,
           kdf_salt_hex: '01'.repeat(16),
-          cipher: 'aes-256-gcm',
           nonce_hex: '02'.repeat(12),
           ciphertext_b64: 'YWJjZA==',
         },
