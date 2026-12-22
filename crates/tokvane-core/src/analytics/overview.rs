@@ -4,6 +4,15 @@ use super::*;
 
 impl Storage {
     pub fn query_overview(&self, filter: &AnalyticsFilter, now_ms: i64) -> CoreResult<OverviewReport> {
+        self.query_overview_inner(filter, now_ms, false)
+    }
+
+    fn query_overview_inner(
+        &self,
+        filter: &AnalyticsFilter,
+        now_ms: i64,
+        mobile_rollup_speeds: bool,
+    ) -> CoreResult<OverviewReport> {
         self.with_read_conn(|conn| {
             let provider = normalized_optional_filter(&filter.provider_id);
             let device_id = normalized_optional_filter(&filter.device_id);
@@ -28,7 +37,8 @@ impl Storage {
                     )
                 };
 
-            // Choose hourly series when range <= 48 hours, otherwise daily series
+            // Choose hourly series when range <= 48 hours, otherwise daily series.
+            // Query (bucket_start_ms, provider_id) once and derive both `series` and `provider_series`.
             let use_hourly = span <= 48 * HOUR_MS;
             let (table_name, bucket_size, series_granularity) = if use_hourly {
                 ("usage_hourly_rollups", HOUR_MS, "hourly".to_string())
@@ -39,39 +49,65 @@ impl Storage {
             let scope = build_scope_clause(2, provider, device_id);
             let series_bound = bound_range_params(aligned_start, eff_end_ms, &scope.params);
 
-            let sql = format!(
+            let combined_series_sql = format!(
                 r#"
-                SELECT bucket_start_ms,
+                SELECT bucket_start_ms, provider_id,
                        SUM(input_tokens), SUM(output_tokens),
                        SUM(cache_read_tokens), SUM(cache_write_tokens),
                        SUM(reasoning_tokens), SUM(estimated_cost_micro_usd),
                        SUM(request_count)
                 FROM {table_name}
                 WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
-                GROUP BY bucket_start_ms
+                GROUP BY bucket_start_ms, provider_id
                 ORDER BY bucket_start_ms ASC
                 "#,
                 where_and = scope.sql_and
             );
 
-            let mut series = Vec::new();
-            let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map(params_from_iter(series_bound.clone()), |row| {
-                Ok(TimeBucketPoint {
-                    bucket_start_ms: row.get(0)?,
-                    input_tokens: row.get(1)?,
-                    output_tokens: row.get(2)?,
-                    cache_read_tokens: row.get(3)?,
-                    cache_write_tokens: row.get(4)?,
-                    reasoning_tokens: row.get(5)?,
-                    cost_micro_usd: row.get(6)?,
-                    requests: row.get(7)?,
-                })
-            })?;
-            for row in rows {
-                series.push(row?);
+            let mut total_by_bucket: BTreeMap<i64, TimeBucketPoint> = BTreeMap::new();
+            let mut prov_buckets: BTreeMap<String, BTreeMap<i64, (i64, i64, i64)>> =
+                BTreeMap::new();
+            {
+                let mut stmt = conn.prepare_cached(&combined_series_sql)?;
+                let rows = stmt.query_map(params_from_iter(series_bound), |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, i64>(8)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (b, pid, inp, out, cr, cw, reas, cost, req) = row?;
+                    let pt = total_by_bucket.entry(b).or_insert(TimeBucketPoint {
+                        bucket_start_ms: b,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        reasoning_tokens: 0,
+                        cost_micro_usd: 0,
+                        requests: 0,
+                    });
+                    pt.input_tokens += inp;
+                    pt.output_tokens += out;
+                    pt.cache_read_tokens += cr;
+                    pt.cache_write_tokens += cw;
+                    pt.reasoning_tokens += reas;
+                    pt.cost_micro_usd += cost;
+                    pt.requests += req;
+
+                    let tok = inp + out + cr + cw + reas;
+                    prov_buckets.entry(pid).or_default().insert(b, (tok, cost, req));
+                }
             }
 
+            let mut series: Vec<TimeBucketPoint> = total_by_bucket.into_values().collect();
             if !series.is_empty() {
                 let aligned_end = eff_end_ms.div_euclid(bucket_size) * bucket_size;
                 let first_bucket = series[0].bucket_start_ms;
@@ -111,37 +147,6 @@ impl Storage {
                 }
             }
 
-            let prov_series_sql = format!(
-                r#"
-                SELECT bucket_start_ms, provider_id,
-                       SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens),
-                       SUM(estimated_cost_micro_usd),
-                       SUM(request_count)
-                FROM {table_name}
-                WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
-                GROUP BY bucket_start_ms, provider_id
-                ORDER BY bucket_start_ms ASC
-                "#,
-                where_and = scope.sql_and
-            );
-
-            let mut prov_buckets: BTreeMap<String, BTreeMap<i64, (i64, i64, i64)>> =
-                BTreeMap::new();
-            let mut prov_stmt = conn.prepare_cached(&prov_series_sql)?;
-            let prov_rows_iter = prov_stmt.query_map(params_from_iter(series_bound), |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                ))
-            })?;
-            for row in prov_rows_iter {
-                let (b, pid, tok, cost, req) = row?;
-                prov_buckets.entry(pid).or_default().insert(b, (tok, cost, req));
-            }
-
             let aligned_buckets: Vec<i64> = series.iter().map(|p| p.bucket_start_ms).collect();
             let mut provider_series: Vec<TrendSeries> = prov_buckets
                 .into_iter()
@@ -179,27 +184,17 @@ impl Storage {
                     .then_with(|| a.key.cmp(&b.key))
             });
 
-            // Build per-provider summary rows including today & month spend + active subscription or observed limit status
+            // Build today hourly pulse + today totals/by-provider/shares in one scan of today's hourly rollups.
             let (today_start_ms, month_start_ms) =
                 local_day_bounds_ms(now_ms, filter.tz_offset_minutes);
-            let today_totals =
-                query_period_totals(conn, today_start_ms, now_ms, provider, device_id)?;
             let yesterday_start_ms = today_start_ms.saturating_sub(DAY_MS);
             let yesterday_end_ms = today_start_ms.saturating_sub(1);
             let yesterday_totals =
                 query_period_totals(conn, yesterday_start_ms, yesterday_end_ms, provider, device_id)?;
-            let today_tokens_delta_pct = pct_change(
-                today_totals.total_tokens() as f64,
-                yesterday_totals.total_tokens() as f64,
-            );
-            let today_cost_delta_pct = pct_change(
-                today_totals.cost_micro_usd as f64,
-                yesterday_totals.cost_micro_usd as f64,
-            );
 
             let today_day_end_ms = today_start_ms.saturating_add(24 * HOUR_MS - 1);
             let today_hourly_rows =
-                fetch_hourly_rows(conn, today_start_ms, today_day_end_ms, provider, device_id)?;
+                fetch_hourly_rows(conn, today_start_ms, today_day_end_ms.max(now_ms), provider, device_id)?;
             let mut today_hourly_pulse: Vec<TimeBucketPoint> = (0..24)
                 .map(|hour_idx| TimeBucketPoint {
                     bucket_start_ms: today_start_ms.saturating_add(hour_idx * HOUR_MS),
@@ -214,7 +209,49 @@ impl Storage {
                 .collect();
             let mut today_prov_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
             let mut today_model_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
+            let mut today_totals = PeriodTotals::default();
+            let mut today_by_provider: HashMap<String, PeriodTotals> = HashMap::new();
+            let mut today_share_by_provider: HashMap<String, (i64, i64)> = HashMap::new();
+            let mut today_share_by_model: HashMap<String, (i64, i64)> = HashMap::new();
+
             for r in today_hourly_rows {
+                let tokens = r.total_tokens();
+                if r.bucket_start_ms <= now_ms {
+                    today_totals.requests += r.requests;
+                    today_totals.observable_steps += r.observable_steps;
+                    today_totals.input += r.input_tokens;
+                    today_totals.output += r.output_tokens;
+                    today_totals.cache_read += r.cache_read_tokens;
+                    today_totals.cache_write += r.cache_write_tokens;
+                    today_totals.reasoning += r.reasoning_tokens;
+                    today_totals.cost_micro_usd += r.cost_micro_usd;
+                    today_totals.cache_saved_micro_usd += r.cache_saved_micro_usd;
+
+                    let pid_lower = r.provider_id.to_ascii_lowercase();
+                    let p_tot = today_by_provider.entry(pid_lower).or_default();
+                    p_tot.requests += r.requests;
+                    p_tot.observable_steps += r.observable_steps;
+                    p_tot.input += r.input_tokens;
+                    p_tot.output += r.output_tokens;
+                    p_tot.cache_read += r.cache_read_tokens;
+                    p_tot.cache_write += r.cache_write_tokens;
+                    p_tot.reasoning += r.reasoning_tokens;
+                    p_tot.cost_micro_usd += r.cost_micro_usd;
+                    p_tot.cache_saved_micro_usd += r.cache_saved_micro_usd;
+
+                    let ps = today_share_by_provider
+                        .entry(r.provider_id.clone())
+                        .or_default();
+                    ps.0 += tokens;
+                    ps.1 += r.cost_micro_usd;
+
+                    let ms = today_share_by_model
+                        .entry(r.model_id.clone())
+                        .or_default();
+                    ms.0 += tokens;
+                    ms.1 += r.cost_micro_usd;
+                }
+
                 if r.bucket_start_ms >= today_start_ms && r.bucket_start_ms <= today_day_end_ms {
                     let idx = ((r.bucket_start_ms - today_start_ms) / HOUR_MS) as usize;
                     if let Some(pt) = today_hourly_pulse.get_mut(idx) {
@@ -226,7 +263,6 @@ impl Storage {
                         pt.cost_micro_usd += r.cost_micro_usd;
                         pt.requests += r.requests;
 
-                        let tokens = r.total_tokens();
                         let prov_slot =
                             &mut today_prov_hourly.entry(r.provider_id.clone()).or_default()[idx];
                         prov_slot.0 += tokens;
@@ -234,13 +270,21 @@ impl Storage {
                         prov_slot.2 += r.requests;
 
                         let model_slot =
-                            &mut today_model_hourly.entry(r.model_id.clone()).or_default()[idx];
+                            &mut today_model_hourly.entry(r.model_id).or_default()[idx];
                         model_slot.0 += tokens;
                         model_slot.1 += r.cost_micro_usd;
                         model_slot.2 += r.requests;
                     }
                 }
             }
+            let today_tokens_delta_pct = pct_change(
+                today_totals.total_tokens() as f64,
+                yesterday_totals.total_tokens() as f64,
+            );
+            let today_cost_delta_pct = pct_change(
+                today_totals.cost_micro_usd as f64,
+                yesterday_totals.cost_micro_usd as f64,
+            );
             let today_hourly_provider_series = build_today_hourly_series(
                 StackDimension::Provider,
                 today_start_ms,
@@ -266,10 +310,34 @@ impl Storage {
             let samples_map =
                 load_window_samples_map_for_plans(conn, &active_plans, &observed, now_ms)?;
 
+            // Evaluate all active plans once and batch-apply shared account readings (avoids N+1 queries).
+            let mut active_evals: Vec<SubscriptionPlanStatus> = active_plans
+                .iter()
+                .map(|plan| {
+                    let samples = samples_map
+                        .get(&plan.provider_id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    evaluate_subscription_plan(plan, samples, &observed, now_ms)
+                })
+                .collect();
+            if !active_evals.is_empty() {
+                apply_shared_account_readings(conn, &mut active_evals, now_ms)?;
+            }
+            let mut active_window_by_provider: HashMap<String, (String, f64)> = HashMap::new();
+            for eval in &active_evals {
+                let key = eval.plan.provider_id.to_ascii_lowercase();
+                if let std::collections::hash_map::Entry::Vacant(e) =
+                    active_window_by_provider.entry(key)
+                {
+                    if let Some(w) = eval.windows.first() {
+                        e.insert((w.label.clone(), w.used_percent));
+                    }
+                }
+            }
+
             let period_by_provider =
                 query_period_totals_by_provider(conn, eff_start_ms, eff_end_ms, provider, device_id)?;
-            let today_by_provider =
-                query_period_totals_by_provider(conn, today_start_ms, now_ms, provider, device_id)?;
             let month_by_provider =
                 query_period_totals_by_provider(conn, month_start_ms, now_ms, provider, device_id)?;
 
@@ -295,8 +363,10 @@ impl Storage {
             }
 
             // Include any custom or dynamically synced providers present in rollups.
-            let mut extra_stmt =
-                conn.prepare_cached("SELECT DISTINCT provider_id FROM usage_hourly_rollups ORDER BY provider_id ASC")?;
+            // Scan the compact daily rollup table (indexed by provider_id) rather than all hourly rows.
+            let mut extra_stmt = conn.prepare_cached(
+                "SELECT DISTINCT provider_id FROM usage_daily_rollups ORDER BY provider_id ASC",
+            )?;
             let extra_rows = extra_stmt.query_map([], |r| r.get::<_, String>(0))?;
             for extra in extra_rows {
                 let pid = extra?;
@@ -304,6 +374,9 @@ impl Storage {
                     provider_entries.push((pid, true, None, None));
                 }
             }
+
+            // Lazily load synced remote account groups at most ONCE when `device_id.is_none()`.
+            let mut remote_busiest_by_provider: Option<HashMap<String, (String, f64)>> = None;
 
             for (pid, enabled, last_sync_at_ms, last_error) in provider_entries {
                 if let Some(filter_pid) = provider {
@@ -316,27 +389,43 @@ impl Storage {
                 let today_t = today_by_provider.get(&pid_lower);
                 let month_t = month_by_provider.get(&pid_lower);
 
-                let active_plan = plans.iter().find(|p| {
-                    p.enabled && p.is_user_configured && p.provider_id.eq_ignore_ascii_case(&pid)
-                });
                 let (mut active_window_label, mut active_window_used_percent) =
-                    if let Some(plan) = active_plan {
-                        let samples = samples_map.get(&pid).map(Vec::as_slice).unwrap_or(&[]);
-                        let mut eval =
-                            [evaluate_subscription_plan(plan, samples, &observed, now_ms)];
-                        apply_shared_account_readings(conn, &mut eval, now_ms)?;
-                        eval[0].windows
-                            .first()
-                            .map(|w| (Some(w.label.clone()), Some(w.used_percent)))
-                            .unwrap_or_else(|| fallback_observed_window_status(&observed, &pid, now_ms))
+                    if let Some((lbl, pct)) = active_window_by_provider.get(&pid_lower) {
+                        (Some(lbl.clone()), Some(*pct))
                     } else {
                         fallback_observed_window_status(&observed, &pid, now_ms)
                     };
                 if active_window_label.is_none() {
-                    let (remote_lbl, remote_pct) =
-                        fallback_remote_window_status(conn, &pid, device_id, now_ms)?;
-                    active_window_label = remote_lbl;
-                    active_window_used_percent = remote_pct;
+                    if device_id.is_none() {
+                        let map = match remote_busiest_by_provider.as_ref() {
+                            Some(cached) => cached,
+                            None => {
+                                let mut built: HashMap<String, (String, f64)> = HashMap::new();
+                                for group in load_synced_account_groups(conn, now_ms)? {
+                                    for row in group.rows {
+                                        let snap = row.snapshot;
+                                        let key = snap.provider_id.to_ascii_lowercase();
+                                        let replace = built.get(&key).is_none_or(|(_, pct)| {
+                                            snap.used_percent.total_cmp(pct).is_gt()
+                                        });
+                                        if replace {
+                                            built.insert(key, (snap.window_label, snap.used_percent));
+                                        }
+                                    }
+                                }
+                                remote_busiest_by_provider.insert(built)
+                            }
+                        };
+                        if let Some((lbl, pct)) = map.get(&pid_lower) {
+                            active_window_label = Some(lbl.clone());
+                            active_window_used_percent = Some(*pct);
+                        }
+                    } else {
+                        let (remote_lbl, remote_pct) =
+                            fallback_remote_window_status(conn, &pid, device_id, now_ms)?;
+                        active_window_label = remote_lbl;
+                        active_window_used_percent = remote_pct;
+                    }
                 }
 
                 prov_rows.push(ProviderSummaryRow {
@@ -357,38 +446,86 @@ impl Storage {
                 });
             }
 
-            let provider_shares =
-                query_provider_shares(conn, today_start_ms, now_ms, provider, device_id)?;
-            let top_model_shares = query_top_model_shares(
-                conn,
-                today_start_ms,
-                now_ms,
-                provider,
-                device_id,
-                today_totals.total_tokens(),
-                today_totals.cost_micro_usd,
-                3,
-            )?;
+            let today_tot_tokens = today_totals.total_tokens();
+            let today_tot_cost = today_totals.cost_micro_usd;
+            let mut provider_shares: Vec<UsageShareItem> = today_share_by_provider
+                .into_iter()
+                .filter(|(_, (tok, cost))| *tok > 0 || *cost > 0)
+                .map(|(pid, (tokens, cost_micro_usd))| UsageShareItem {
+                    label: provider_ids::display_name(&pid).to_string(),
+                    key: pid,
+                    tokens,
+                    token_share_percent: pct_share(tokens, today_tot_tokens),
+                    cost_micro_usd,
+                    cost_share_percent: pct_share(cost_micro_usd, today_tot_cost),
+                })
+                .collect();
+            provider_shares.sort_by(|a, b| {
+                b.tokens
+                    .cmp(&a.tokens)
+                    .then_with(|| b.cost_micro_usd.cmp(&a.cost_micro_usd))
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+
+            let mut top_model_shares: Vec<UsageShareItem> = today_share_by_model
+                .into_iter()
+                .filter(|(_, (tok, cost))| *tok > 0 || *cost > 0)
+                .map(|(model_id, (tokens, cost_micro_usd))| UsageShareItem {
+                    label: model_id.clone(),
+                    key: model_id,
+                    tokens,
+                    token_share_percent: pct_share(tokens, today_tot_tokens),
+                    cost_micro_usd,
+                    cost_share_percent: pct_share(cost_micro_usd, today_tot_cost),
+                })
+                .collect();
+            top_model_shares.sort_by(|a, b| {
+                b.tokens
+                    .cmp(&a.tokens)
+                    .then_with(|| b.cost_micro_usd.cmp(&a.cost_micro_usd))
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+            top_model_shares.truncate(3);
+
             let active_sessions =
                 query_active_work(conn, now_ms, today_start_ms, provider, device_id, 8)?;
-            let has_live_active_tps = active_sessions.iter().any(|s| {
-                s.activity_state == "active"
-                    && s.latest_output_tps
-                        .is_some_and(|v| v.is_finite() && v > 0.0)
-            });
-            let fallback_latest = if has_live_active_tps {
-                None
+            let (latest_output_tps, live_model_speeds) = if mobile_rollup_speeds {
+                let live = query_recent_rollup_live_speeds(conn, now_ms, provider, device_id)?;
+                let tps = if live.is_empty() {
+                    let has_live_active_tps = active_sessions.iter().any(|s| {
+                        s.activity_state == "active"
+                            && s.latest_output_tps
+                                .is_some_and(|v| v.is_finite() && v > 0.0)
+                    });
+                    let fallback_latest = if has_live_active_tps {
+                        None
+                    } else {
+                        query_latest_tps_with_model(conn, eff_start_ms, eff_end_ms, provider, device_id)?
+                    };
+                    compute_live_model_speeds_and_tps(&active_sessions, fallback_latest).0
+                } else {
+                    Some(live.iter().map(|s| s.output_tps).sum::<f64>() / live.len() as f64)
+                };
+                (tps, live)
             } else {
-                query_latest_tps_with_model(conn, eff_start_ms, eff_end_ms, provider, device_id)?
+                let has_live_active_tps = active_sessions.iter().any(|s| {
+                    s.activity_state == "active"
+                        && s.latest_output_tps
+                            .is_some_and(|v| v.is_finite() && v > 0.0)
+                });
+                let fallback_latest = if has_live_active_tps {
+                    None
+                } else {
+                    query_latest_tps_with_model(conn, eff_start_ms, eff_end_ms, provider, device_id)?
+                };
+                compute_live_model_speeds_and_tps(&active_sessions, fallback_latest)
             };
-            let (latest_output_tps, live_model_speeds) =
-                compute_live_model_speeds_and_tps(&active_sessions, fallback_latest);
 
             Ok(OverviewReport {
                 total_tokens: current.total_tokens(),
                 total_cost_micro_usd: current.cost_micro_usd,
-                today_tokens: today_totals.total_tokens(),
-                today_cost_micro_usd: today_totals.cost_micro_usd,
+                today_tokens: today_tot_tokens,
+                today_cost_micro_usd: today_tot_cost,
                 today_requests: today_totals.requests,
                 today_cache_hit_ratio: today_totals.cache_hit_ratio(),
                 today_cache_saved_micro_usd: today_totals.cache_saved_micro_usd,
@@ -426,21 +563,7 @@ impl Storage {
         filter: &AnalyticsFilter,
         now_ms: i64,
     ) -> CoreResult<OverviewReport> {
-        let mut report = self.query_overview(filter, now_ms)?;
-        let live = self.with_read_conn(|conn| {
-            query_recent_rollup_live_speeds(
-                conn,
-                now_ms,
-                normalized_optional_filter(&filter.provider_id),
-                normalized_optional_filter(&filter.device_id),
-            )
-        })?;
-        if !live.is_empty() {
-            report.latest_output_tps =
-                Some(live.iter().map(|s| s.output_tps).sum::<f64>() / live.len() as f64);
-        }
-        report.live_model_speeds = live;
-        Ok(report)
+        self.query_overview_inner(filter, now_ms, true)
     }
 
     pub fn query_tray_summary(&self, now_ms: i64, tz_offset_minutes: i32) -> CoreResult<TraySummary> {
@@ -694,7 +817,7 @@ pub(crate) fn query_recent_rollup_live_speeds(
         "#,
         where_and = scope.sql_and
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(bound), |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -765,59 +888,6 @@ pub(crate) fn query_provider_shares(
             cost_share_percent: pct_share(cost_micro_usd, total_cost),
         })
         .collect())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn query_top_model_shares(
-    conn: &Connection,
-    start_ms: i64,
-    end_ms: i64,
-    provider: Option<&str>,
-    device_id: Option<&str>,
-    period_total_tokens: i64,
-    period_total_cost: i64,
-    limit: usize,
-) -> CoreResult<Vec<UsageShareItem>> {
-    let aligned_start = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
-    let scope = build_scope_clause(2, provider, device_id);
-    let limit_idx = 3 + scope.params.len();
-    let sql = format!(
-        r#"
-        SELECT model_id,
-               SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens) AS total_tok,
-               SUM(estimated_cost_micro_usd) AS total_cost
-        FROM usage_hourly_rollups
-        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
-        GROUP BY model_id
-        HAVING total_tok > 0 OR total_cost > 0
-        ORDER BY total_tok DESC, total_cost DESC, model_id ASC
-        LIMIT ?{limit_idx}
-        "#,
-        where_and = scope.sql_and
-    );
-    let mut bound = bound_range_params(aligned_start, end_ms, &scope.params);
-    bound.push(Value::Integer(limit as i64));
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt.query_map(params_from_iter(bound), |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (model_id, tokens, cost_micro_usd) = row?;
-        out.push(UsageShareItem {
-            label: model_id.clone(),
-            key: model_id,
-            tokens,
-            token_share_percent: pct_share(tokens, period_total_tokens),
-            cost_micro_usd,
-            cost_share_percent: pct_share(cost_micro_usd, period_total_cost),
-        });
-    }
-    Ok(out)
 }
 
 pub(super) fn is_background_session_marker(

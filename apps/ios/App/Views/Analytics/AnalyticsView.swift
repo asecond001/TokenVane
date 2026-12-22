@@ -54,9 +54,7 @@ private struct TrendBucketBreakdown {
 }
 
 private struct TrendsChartRenderKey: Equatable {
-    let trends: TrendsReportDTO?
-    let previousTrends: TrendsReportDTO?
-    let windows: TrendWindows?
+    let dataRevision: Int
     let granularity: TrendGranularityDTO
     let dimension: StackDimensionDTO
     let metric: TrendMetricMode
@@ -66,6 +64,19 @@ private struct TrendsChartRenderKey: Equatable {
     let focusedSeriesKey: String?
     let currency: String
     let usdToCnyRate: String
+}
+
+private struct DashedRule: View {
+    let width: CGFloat
+
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 0, y: 1))
+            path.addLine(to: CGPoint(x: width, y: 1))
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+        .frame(width: width, height: 2)
+    }
 }
 
 private struct TrendsChartModel {
@@ -102,10 +113,9 @@ private struct TrendsChartModel {
 
 /// How usage moved over the chosen range, and which provider or model moved it.
 public struct AnalyticsView: View {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
     @Bindable var store: AppStore
     @Environment(\.dynamicTypeSize) private var textSize
-    @State private var selectedBucketMs: Int64?
-    @State private var selectedChartDate: Date?
     @State private var showsAllSeries = false
     @State private var chartModel: TrendsChartModel = .empty
 
@@ -124,9 +134,7 @@ public struct AnalyticsView: View {
 
     private var trendsRenderKey: TrendsChartRenderKey {
         TrendsChartRenderKey(
-            trends: store.trends,
-            previousTrends: store.previousPeriodTrends,
-            windows: store.trendWindows,
+            dataRevision: store.trendsDataRevision,
             granularity: store.trendGranularity,
             dimension: store.trendDimension,
             metric: store.trendMetric,
@@ -156,8 +164,18 @@ public struct AnalyticsView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
                             summary(rows)
-                            trendsChart(model: chartModel)
-                                .padding(.top, 26)
+                            TrendsInteractiveChart(
+                                model: chartModel,
+                                dataRevision: store.trendsDataRevision,
+                                chartStyle: chartStyle,
+                                metric: store.trendMetric,
+                                comparesPrevious: comparesPrevious,
+                                currency: store.currency,
+                                usdToCnyRate: store.usdToCnyRate,
+                                accentColor: store.themeAccentColor,
+                                othersColor: Self.othersColor
+                            )
+                            .padding(.top, 26)
                             if comparesPrevious && !chartModel.overlayPoints.isEmpty {
                                 previousLegend.padding(.top, 10)
                             }
@@ -186,13 +204,9 @@ public struct AnalyticsView: View {
         .scopeFilter(store)
         .onAppear { store.selectedAnalyticsSubMode = .trends }
         .task { await store.ensureAnalyticsSubModeLoaded(.trends) }
-        .onChange(of: trendsRenderKey, initial: true) { oldKey, nextKey in
-            if oldKey.trends?.buckets != nextKey.trends?.buckets {
-                selectedBucketMs = nil
-                selectedChartDate = nil
-            }
+        .onChange(of: trendsRenderKey, initial: true) { _, nextKey in
             // A focused series can be missing from the next range; fall back to all of them.
-            if let focused = nextKey.focusedSeriesKey, let report = nextKey.trends,
+            if let focused = nextKey.focusedSeriesKey, let report = store.trends,
                !report.comparisons.contains(where: { $0.key == focused }) {
                 store.focusedSeriesKey = nil
             }
@@ -311,7 +325,7 @@ public struct AnalyticsView: View {
                 ValueRow(
                     title: row.label,
                     value: headline([row]),
-                    valueDetail: change(row.key).map { String(format: "%+.1f%%", locale: Locale(identifier: "en_US_POSIX"), $0) },
+                    valueDetail: change(row.key).map { String(format: "%+.1f%%", locale: Self.posixLocale, $0) },
                     dot: chartModel.colorByKey[row.key] ?? Self.othersColor
                 )
                 if focused {
@@ -380,270 +394,12 @@ public struct AnalyticsView: View {
 
     private var previousLegend: some View {
         HStack(spacing: 8) {
-            dash(width: 18)
+            DashedRule(width: 18)
             Text(L10n.tr("trends.prev_period", default: "上期"))
                 .font(.footnote)
         }
         .foregroundStyle(SemanticColors.textSecondary)
         .accessibilityElement(children: .combine)
-    }
-
-    private func dash(width: CGFloat) -> some View {
-        Path { path in
-            path.move(to: CGPoint(x: 0, y: 1))
-            path.addLine(to: CGPoint(x: width, y: 1))
-        }
-        .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-        .frame(width: width, height: 2)
-    }
-
-    // MARK: - Chart
-
-    @ViewBuilder
-    private func trendsChart(model: TrendsChartModel) -> some View {
-        GeometryReader { geo in
-            let barWidth = computedBarWidth(
-                chartWidth: geo.size.width,
-                buckets: model.buckets,
-                stepMs: model.stepMs
-            )
-            Chart {
-                trendsMarks(model: model, barWidth: barWidth)
-            }
-            .chartForegroundStyleScale(
-                domain: model.activeScaleEntries.map(\.label),
-                range: model.activeScaleEntries.map(\.color)
-            )
-            .chartXScale(domain: model.domainRange)
-            .chartLegend(.hidden)
-            .chartXAxis {
-                AxisMarks(values: model.tickDates) { value in
-                    AxisValueLabel(anchor: .top) {
-                        if let d = value.as(Date.self) {
-                            let bucketStart = d.addingTimeInterval(-model.stepSec * 0.5)
-                            Text(TokenVaneFormatters.formatChartAxisDate(bucketStart, subDay: model.isSubDay))
-                                .font(.caption)
-                                .tabularMetrics()
-                                .foregroundStyle(SemanticColors.textSecondary)
-                        }
-                    }
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                        .foregroundStyle(SemanticColors.hairline)
-                    AxisValueLabel {
-                        if let v = value.as(Double.self) {
-                            Text(formatChartYAxisValue(v))
-                                .font(.caption)
-                                .tabularMetrics()
-                                .foregroundStyle(SemanticColors.textSecondary)
-                        }
-                    }
-                }
-            }
-            .chartXSelection(value: $selectedChartDate)
-            .animation(nil, value: selectedBucketMs)
-            .sensoryFeedback(.selection, trigger: selectedBucketMs)
-            .onChange(of: selectedChartDate) { _, newDate in
-                guard let newDate, !model.buckets.isEmpty else {
-                    selectedBucketMs = nil
-                    return
-                }
-                let targetMs = Int64(newDate.timeIntervalSince1970 * 1000.0)
-                let halfStep = model.stepMs / 2
-                let nearest = model.buckets.min(by: {
-                    abs(($0 + halfStep) - targetMs) < abs(($1 + halfStep) - targetMs)
-                })
-                if let nearest, nearest != selectedBucketMs {
-                    selectedBucketMs = nearest
-                }
-            }
-        }
-        .frame(height: 240)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-    }
-
-    @ChartContentBuilder
-    private func trendsMarks(model: TrendsChartModel, barWidth: CGFloat) -> some ChartContent {
-        if chartStyle == .bar {
-            ForEach(model.flatPoints) { pt in
-                BarMark(
-                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
-                    y: .value(store.trendMetric.label, pt.value),
-                    width: .fixed(barWidth)
-                )
-                .cornerRadius(4)
-                .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
-            }
-        } else {
-            ForEach(model.flatPoints) { pt in
-                LineMark(
-                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
-                    y: .value(store.trendMetric.label, pt.value),
-                    series: .value(L10n.tr("chart.axis.series", default: "系列"), "\(pt.seriesKey)#\(pt.run)")
-                )
-                .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
-                if store.trendMetric == .cacheHit {
-                    PointMark(
-                        x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
-                        y: .value(store.trendMetric.label, pt.value)
-                    )
-                    .symbolSize(28)
-                    .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
-                }
-            }
-        }
-
-        if comparesPrevious {
-            ForEach(model.overlayPoints) { prevPt in
-                LineMark(
-                    x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
-                    y: .value(store.trendMetric.label, prevPt.value),
-                    series: .value("Comparison", "__previous__#\(prevPt.run)")
-                )
-                .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
-                .foregroundStyle(Color.secondary.opacity(0.55))
-                if store.trendMetric == .cacheHit {
-                    PointMark(
-                        x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
-                        y: .value(store.trendMetric.label, prevPt.value)
-                    )
-                    .symbolSize(16)
-                    .foregroundStyle(Color.secondary.opacity(0.55))
-                }
-            }
-        }
-
-        if chartStyle == .line,
-           let selectedBucketMs,
-           let highlightedPoints = model.activePointByBucket[selectedBucketMs] {
-            ForEach(highlightedPoints) { pt in
-                PointMark(
-                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
-                    y: .value(store.trendMetric.label, pt.value)
-                )
-                .symbolSize(48)
-                .foregroundStyle(model.colorByKey[pt.seriesKey] ?? store.themeAccentColor)
-            }
-        }
-
-        if let selectedBucketMs {
-            let center = Date(timeIntervalSince1970: Double(selectedBucketMs) / 1000.0 + model.stepSec * 0.5)
-            RuleMark(x: .value(L10n.tr("chart.axis.selected", default: "选中"), center))
-                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
-                .foregroundStyle(store.themeAccentColor)
-                .annotation(
-                    position: .top,
-                    spacing: 6,
-                    overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                ) {
-                    if let breakdown = model.bucketBreakdownByMs[selectedBucketMs] {
-                        chartTooltipAnnotation(
-                            bucketMs: selectedBucketMs,
-                            isSubDay: model.isSubDay,
-                            breakdown: breakdown
-                        )
-                    }
-                }
-        }
-    }
-
-    @ViewBuilder
-    private func chartTooltipAnnotation(
-        bucketMs: Int64,
-        isSubDay: Bool,
-        breakdown: TrendBucketBreakdown
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: !isSubDay))
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(L10n.trFormat("trends.bucket_total", default: "共 %@ · %@ · %@ 次请求",
-                                   TokenVaneFormatters.formatCompactTokens(breakdown.tokens),
-                                   store.money(breakdown.costMicroUsd),
-                                   TokenVaneFormatters.formatExactInt(breakdown.requests)))
-                    .font(.footnote)
-                    .foregroundStyle(SemanticColors.textSecondary)
-            }
-
-            ForEach(breakdown.items) { item in
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(item.color)
-                        .frame(width: 8, height: 8)
-                    Text(item.label)
-                        .font(.footnote)
-                        .foregroundStyle(SemanticColors.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(formatMetricScalar(item.value))
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            if breakdown.othersCount > 0 {
-                HStack(spacing: 5) {
-                    // Hollow: this row sums up the rows that did not fit, not the gray bar segment.
-                    Circle()
-                        .strokeBorder(Self.othersColor, lineWidth: 1)
-                        .frame(width: 8, height: 8)
-                    Text(L10n.trFormat("trends.others_count", default: "其余 %lld 项", Int64(breakdown.othersCount)))
-                        .font(.footnote)
-                        .foregroundStyle(SemanticColors.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if let othersValue = breakdown.othersValue {
-                        Text(formatMetricScalar(othersValue))
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    }
-                }
-            }
-
-            if let prevVal = breakdown.previousValue, store.trendMetric != .cacheHit {
-                HStack(spacing: 5) {
-                    dash(width: 9)
-                        .foregroundStyle(SemanticColors.textSecondary)
-                    Text(L10n.tr("trends.prev_period", default: "上期"))
-                        .font(.footnote)
-                        .foregroundStyle(SemanticColors.textSecondary)
-                    Spacer(minLength: 8)
-                    Text(formatMetricScalar(prevVal))
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(SemanticColors.textSecondary)
-                }
-            }
-        }
-        .tabularMetrics()
-        .padding(12)
-        .frame(width: 232, alignment: .leading)
-        .background(SemanticColors.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.10), radius: 6, y: 2)
-    }
-
-    private func formatChartYAxisValue(_ v: Double) -> String {
-        switch store.trendMetric {
-        case .tokens:
-            return TokenVaneFormatters.formatCompactTokens(Int64(v))
-        case .cost:
-            let symbol = store.currency.uppercased() == "CNY" ? "¥" : "$"
-            return String(format: "%@%.2f", locale: Locale(identifier: "en_US_POSIX"), symbol, v)
-        case .cacheHit:
-            return String(format: "%.0f%%", locale: Locale(identifier: "en_US_POSIX"), v)
-        case .requests:
-            return TokenVaneFormatters.formatExactInt(Int64(v.rounded()))
-        }
     }
 
     private func bucketDurationSeconds(for granularity: TrendGranularityDTO) -> TimeInterval {
@@ -684,36 +440,11 @@ public struct AnalyticsView: View {
         }
     }
 
-    private func computedBarWidth(chartWidth: CGFloat, buckets: [Int64], stepMs: Int64) -> CGFloat {
-        let plotWidth = max(120.0, chartWidth - 56.0)
-        guard let first = buckets.first, let last = buckets.last, stepMs > 0 else {
-            return 18.0
-        }
-        let spanSlots = max(1, Int((last - first) / stepMs) + 1)
-        let raw = (plotWidth / CGFloat(spanSlots)) * 0.58
-        return min(42.0, max(3.0, raw))
-    }
-
-    private func formatMetricScalar(_ v: Double) -> String {
-        switch store.trendMetric {
-        case .tokens:
-            return TokenVaneFormatters.formatCompactTokens(Int64(v.rounded()))
-        case .cost:
-            let symbol = store.currency.uppercased() == "CNY" ? "¥" : "$"
-            let decimals = abs(v) >= 100.0 ? 1 : (abs(v) >= 1.0 || abs(v) < 0.0001 ? 2 : 3)
-            return String(format: "%@%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), symbol, v)
-        case .cacheHit:
-            return String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), v)
-        case .requests:
-            return TokenVaneFormatters.formatExactInt(Int64(v.rounded()))
-        }
-    }
-
     private static let othersColor = Color.secondary.opacity(0.5)
     private static let othersSeriesKey = "__others__"
 
     private func buildTrendsChartModel(from key: TrendsChartRenderKey) -> TrendsChartModel {
-        let report = key.trends
+        let report = store.trends
         let granularity = report?.effectiveGranularity ?? key.granularity
         let stepSec = bucketDurationSeconds(for: granularity)
         let stepMs = Int64(stepSec * 1000.0)
@@ -851,8 +582,8 @@ public struct AnalyticsView: View {
         if key.comparePrevious,
            key.timeRange != .all,
            let current = report,
-           let previous = key.previousTrends,
-           let windows = key.windows {
+           let previous = store.previousPeriodTrends,
+           let windows = store.trendWindows {
             let onlySeries = key.focusedSeriesKey ?? (key.metric == .cacheHit ? selectedSeries.first?.key : nil)
             let targetPrevSeries = previous.series.filter { onlySeries == nil || onlySeries == $0.key }
             let pointMaps: [[Int64: TrendPointDTO]] = targetPrevSeries.map { s in
@@ -921,5 +652,303 @@ public struct AnalyticsView: View {
             buckets: buckets,
             bucketBreakdownByMs: bucketBreakdownByMs
         )
+    }
+}
+
+/// Isolated interactive chart so drag-scrubbing selection state only re-evaluates the chart,
+/// leaving `AnalyticsView`'s summary, breakdown list, and time-range controls untouched.
+private struct TrendsInteractiveChart: View {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    let model: TrendsChartModel
+    let dataRevision: Int
+    let chartStyle: TrendChartStyleMode
+    let metric: TrendMetricMode
+    let comparesPrevious: Bool
+    let currency: String
+    let usdToCnyRate: String
+    let accentColor: Color
+    let othersColor: Color
+
+    @State private var selectedBucketMs: Int64?
+    @State private var selectedChartDate: Date?
+    @State private var lastBuckets: [Int64] = []
+
+    var body: some View {
+        GeometryReader { geo in
+            let barWidth = computedBarWidth(
+                chartWidth: geo.size.width,
+                buckets: model.buckets,
+                stepMs: model.stepMs
+            )
+            Chart {
+                trendsMarks(barWidth: barWidth)
+            }
+            .chartForegroundStyleScale(
+                domain: model.activeScaleEntries.map(\.label),
+                range: model.activeScaleEntries.map(\.color)
+            )
+            .chartXScale(domain: model.domainRange)
+            .chartLegend(.hidden)
+            .chartXAxis {
+                AxisMarks(values: model.tickDates) { value in
+                    AxisValueLabel(anchor: .top) {
+                        if let d = value.as(Date.self) {
+                            let bucketStart = d.addingTimeInterval(-model.stepSec * 0.5)
+                            Text(TokenVaneFormatters.formatChartAxisDate(bucketStart, subDay: model.isSubDay))
+                                .font(.caption)
+                                .tabularMetrics()
+                                .foregroundStyle(SemanticColors.textSecondary)
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(SemanticColors.hairline)
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(formatChartYAxisValue(v))
+                                .font(.caption)
+                                .tabularMetrics()
+                                .foregroundStyle(SemanticColors.textSecondary)
+                        }
+                    }
+                }
+            }
+            .chartXSelection(value: $selectedChartDate)
+            .animation(nil, value: selectedBucketMs)
+            .sensoryFeedback(.selection, trigger: selectedBucketMs)
+            .onChange(of: selectedChartDate) { _, newDate in
+                guard let newDate, !model.buckets.isEmpty else {
+                    selectedBucketMs = nil
+                    return
+                }
+                let targetMs = Int64(newDate.timeIntervalSince1970 * 1000.0)
+                let halfStep = model.stepMs / 2
+                let nearest = model.buckets.min(by: {
+                    abs(($0 + halfStep) - targetMs) < abs(($1 + halfStep) - targetMs)
+                })
+                if let nearest, nearest != selectedBucketMs {
+                    selectedBucketMs = nearest
+                }
+            }
+        }
+        .frame(height: 240)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .onChange(of: dataRevision, initial: true) { _, _ in
+            if lastBuckets != model.buckets {
+                lastBuckets = model.buckets
+                selectedBucketMs = nil
+                selectedChartDate = nil
+            }
+        }
+    }
+
+    @ChartContentBuilder
+    private func trendsMarks(barWidth: CGFloat) -> some ChartContent {
+        if chartStyle == .bar {
+            ForEach(model.flatPoints) { pt in
+                BarMark(
+                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
+                    y: .value(metric.label, pt.value),
+                    width: .fixed(barWidth)
+                )
+                .cornerRadius(4)
+                .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
+            }
+        } else {
+            ForEach(model.flatPoints) { pt in
+                LineMark(
+                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
+                    y: .value(metric.label, pt.value),
+                    series: .value(L10n.tr("chart.axis.series", default: "系列"), "\(pt.seriesKey)#\(pt.run)")
+                )
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
+                if metric == .cacheHit {
+                    PointMark(
+                        x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
+                        y: .value(metric.label, pt.value)
+                    )
+                    .symbolSize(28)
+                    .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), pt.seriesLabel))
+                }
+            }
+        }
+
+        if comparesPrevious {
+            ForEach(model.overlayPoints) { prevPt in
+                LineMark(
+                    x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
+                    y: .value(metric.label, prevPt.value),
+                    series: .value("Comparison", "__previous__#\(prevPt.run)")
+                )
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
+                .foregroundStyle(Color.secondary.opacity(0.55))
+                if metric == .cacheHit {
+                    PointMark(
+                        x: .value(L10n.tr("chart.axis.time", default: "时间"), prevPt.date),
+                        y: .value(metric.label, prevPt.value)
+                    )
+                    .symbolSize(16)
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                }
+            }
+        }
+
+        if chartStyle == .line,
+           let selectedBucketMs,
+           let highlightedPoints = model.activePointByBucket[selectedBucketMs] {
+            ForEach(highlightedPoints) { pt in
+                PointMark(
+                    x: .value(L10n.tr("chart.axis.time", default: "时间"), pt.date),
+                    y: .value(metric.label, pt.value)
+                )
+                .symbolSize(48)
+                .foregroundStyle(model.colorByKey[pt.seriesKey] ?? accentColor)
+            }
+        }
+
+        if let selectedBucketMs {
+            let center = Date(timeIntervalSince1970: Double(selectedBucketMs) / 1000.0 + model.stepSec * 0.5)
+            RuleMark(x: .value(L10n.tr("chart.axis.selected", default: "选中"), center))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                .foregroundStyle(accentColor)
+                .annotation(
+                    position: .top,
+                    spacing: 6,
+                    overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
+                ) {
+                    if let breakdown = model.bucketBreakdownByMs[selectedBucketMs] {
+                        chartTooltipAnnotation(
+                            bucketMs: selectedBucketMs,
+                            isSubDay: model.isSubDay,
+                            breakdown: breakdown
+                        )
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func chartTooltipAnnotation(
+        bucketMs: Int64,
+        isSubDay: Bool,
+        breakdown: TrendBucketBreakdown
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(TokenVaneFormatters.formatBucketTimestamp(bucketMs, isDateOnly: !isSubDay))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(L10n.trFormat("trends.bucket_total", default: "共 %@ · %@ · %@ 次请求",
+                                   TokenVaneFormatters.formatCompactTokens(breakdown.tokens),
+                                   TokenVaneFormatters.formatCurrency(breakdown.costMicroUsd, currency: currency, rateString: usdToCnyRate),
+                                   TokenVaneFormatters.formatExactInt(breakdown.requests)))
+                    .font(.footnote)
+                    .foregroundStyle(SemanticColors.textSecondary)
+            }
+
+            ForEach(breakdown.items) { item in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(item.color)
+                        .frame(width: 8, height: 8)
+                    Text(item.label)
+                        .font(.footnote)
+                        .foregroundStyle(SemanticColors.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(formatMetricScalar(item.value))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
+            }
+
+            if breakdown.othersCount > 0 {
+                HStack(spacing: 5) {
+                    // Hollow: this row sums up the rows that did not fit, not the gray bar segment.
+                    Circle()
+                        .strokeBorder(othersColor, lineWidth: 1)
+                        .frame(width: 8, height: 8)
+                    Text(L10n.trFormat("trends.others_count", default: "其余 %lld 项", Int64(breakdown.othersCount)))
+                        .font(.footnote)
+                        .foregroundStyle(SemanticColors.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let othersValue = breakdown.othersValue {
+                        Text(formatMetricScalar(othersValue))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+
+            if let prevVal = breakdown.previousValue, metric != .cacheHit {
+                HStack(spacing: 5) {
+                    DashedRule(width: 9)
+                        .foregroundStyle(SemanticColors.textSecondary)
+                    Text(L10n.tr("trends.prev_period", default: "上期"))
+                        .font(.footnote)
+                        .foregroundStyle(SemanticColors.textSecondary)
+                    Spacer(minLength: 8)
+                    Text(formatMetricScalar(prevVal))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(SemanticColors.textSecondary)
+                }
+            }
+        }
+        .tabularMetrics()
+        .padding(12)
+        .frame(width: 232, alignment: .leading)
+        .background(SemanticColors.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(SemanticColors.hairline, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 6, y: 2)
+    }
+
+    private func formatChartYAxisValue(_ v: Double) -> String {
+        switch metric {
+        case .tokens:
+            return TokenVaneFormatters.formatCompactTokens(Int64(v))
+        case .cost:
+            let symbol = currency.uppercased() == "CNY" ? "¥" : "$"
+            return String(format: "%@%.2f", locale: Self.posixLocale, symbol, v)
+        case .cacheHit:
+            return String(format: "%.0f%%", locale: Self.posixLocale, v)
+        case .requests:
+            return TokenVaneFormatters.formatExactInt(Int64(v.rounded()))
+        }
+    }
+
+    private func computedBarWidth(chartWidth: CGFloat, buckets: [Int64], stepMs: Int64) -> CGFloat {
+        let plotWidth = max(120.0, chartWidth - 56.0)
+        guard let first = buckets.first, let last = buckets.last, stepMs > 0 else {
+            return 18.0
+        }
+        let spanSlots = max(1, Int((last - first) / stepMs) + 1)
+        let raw = (plotWidth / CGFloat(spanSlots)) * 0.58
+        return min(42.0, max(3.0, raw))
+    }
+
+    private func formatMetricScalar(_ v: Double) -> String {
+        switch metric {
+        case .tokens:
+            return TokenVaneFormatters.formatCompactTokens(Int64(v.rounded()))
+        case .cost:
+            let symbol = currency.uppercased() == "CNY" ? "¥" : "$"
+            let decimals = abs(v) >= 100.0 ? 1 : (abs(v) >= 1.0 || abs(v) < 0.0001 ? 2 : 3)
+            return String(format: "%@%.\(decimals)f", locale: Self.posixLocale, symbol, v)
+        case .cacheHit:
+            return String(format: "%.1f%%", locale: Self.posixLocale, v)
+        case .requests:
+            return TokenVaneFormatters.formatExactInt(Int64(v.rounded()))
+        }
     }
 }

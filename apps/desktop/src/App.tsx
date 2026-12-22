@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type EventCallback, listen } from '@tauri-apps/api/event';
-import { ProviderAuthModal } from './components/ProviderAuthModal';
+import { useShallow } from 'zustand/react/shallow';
 import { AmbientGlow } from './components/AmbientGlow';
 import { CliAuthAlertBar } from './components/CliAuthAlertBar';
 import { Sidebar } from './components/Sidebar';
@@ -28,8 +28,11 @@ import {
 import { checkForUpdates } from './lib/updater';
 import { syncWindowMaterial, watchSystemTransparency } from './lib/windowMaterial';
 
-// Secondary pages and the auxiliary tray / floating windows are split into
-// their own chunks so each webview only downloads the code it renders.
+// Secondary pages, modals, and the auxiliary tray / floating windows are split
+// into their own chunks so each webview only downloads the code it renders.
+const ProviderAuthModal = lazy(() =>
+  import('./components/ProviderAuthModal').then((m) => ({ default: m.ProviderAuthModal }))
+);
 const OverviewPage = lazy(() =>
   import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
 );
@@ -153,138 +156,15 @@ function applyPreferencesToStoreAndCaches(
   updateTraySummaryCurrencyCache(queryClient, prefs.currency, prefs.usd_to_cny_rate);
 }
 
-export function App() {
-  const viewParam =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
-  const isTrayView = viewParam === 'tray';
-  const isFloatingView = viewParam === 'floating';
-  const isAuxView = isTrayView || isFloatingView;
-
-  const queryClient = useQueryClient();
-  const {
-    activePage,
-    theme,
-    resolvedTheme,
-    themeAccentHex,
-    tzOffsetMinutes,
-    authModalProviderId,
-    setActivePage,
-    setProviderFilter,
-    setCurrency,
-    setUsdToCnyRate,
-    setTheme,
-    setThemeAccentHex,
-    openAuthModal,
-    closeAuthModal,
-  } = useWorkspaceStore();
-
-  const hydratedPrefsRef = useRef(false);
-  const revealedMainRef = useRef(false);
-  const inFlightPrefsWritesRef = useRef(0);
-  const mainRef = useRef<HTMLElement>(null);
-  const latestPrefsWriteIdRef = useRef(0);
-  const [livePulseSeq, setLivePulseSeq] = useState(0);
-  const [windowVisible, setWindowVisible] = useState(() =>
-    isFloatingView ? !isTauriRuntime() : true
+function useSharedThemeAndStorageSync() {
+  const { theme, resolvedTheme, themeAccentHex, setThemeAccentHex } = useWorkspaceStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      resolvedTheme: s.resolvedTheme,
+      themeAccentHex: s.themeAccentHex,
+      setThemeAccentHex: s.setThemeAccentHex,
+    }))
   );
-  const windowVisibleRef = useRef(windowVisible);
-  windowVisibleRef.current = windowVisible;
-  const usageRefresherRef = useRef<UsageRefresher | null>(null);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.documentElement.dataset.windowHidden = windowVisible ? 'false' : 'true';
-    if (windowVisible) {
-      usageRefresherRef.current?.notifyVisible();
-    }
-  }, [windowVisible]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    const onVis = (visible: boolean) => {
-      if (disposed) return;
-      windowVisibleRef.current = visible;
-      setWindowVisible(visible);
-    };
-    const subPromise = isFloatingView
-      ? onFloatingVisibilityChanged(onVis)
-      : isTrayView
-        ? onTrayVisibilityChanged(onVis)
-        : onMainVisibilityChanged(onVis);
-    void subPromise.then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    if (isFloatingView) {
-      void ipc
-        .getFloatingWindowVisible()
-        .then((visible) => {
-          if (!disposed) onVis(visible);
-        })
-        .catch(() => {
-          if (!disposed) onVis(true);
-        });
-    }
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [isFloatingView, isTrayView]);
-
-  const { data: bootstrap, isError: bootstrapError } = useQuery({
-    queryKey: ['bootstrap'],
-    queryFn: () => ipc.getBootstrapState(),
-    enabled: !isAuxView,
-    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
-  });
-
-  const { data: preferences } = useQuery({
-    queryKey: ['preferences'],
-    queryFn: () => ipc.getPreferences(),
-    enabled: !isAuxView,
-  });
-
-  const { data: traySummary } = useQuery({
-    queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
-    queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
-    enabled: !isAuxView,
-    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
-  });
-
-  // Sync persisted preferences once on bootstrap, then reveal the hidden main window
-  useEffect(() => {
-    if (!bootstrap?.preferences || hydratedPrefsRef.current) return;
-    hydratedPrefsRef.current = true;
-    const p = bootstrap.preferences;
-    setCurrency(p.currency);
-    setUsdToCnyRate(p.usd_to_cny_rate);
-    const savedTheme = normalizeThemeMode(p.theme);
-    hydrateThemeFromBackend(savedTheme);
-    queryClient.setQueryData<AppPreferences>(['preferences'], (prev) => prev ?? p);
-  }, [bootstrap, queryClient, setCurrency, setUsdToCnyRate]);
-
-  useEffect(() => {
-    if (isAuxView || revealedMainRef.current) return;
-    if (!bootstrap?.preferences && !bootstrapError) return;
-    revealedMainRef.current = true;
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      const rafId = window.requestAnimationFrame(() => {
-        void ipc.revealMainWindow();
-      });
-      return () => window.cancelAnimationFrame(rafId);
-    }
-    void ipc.revealMainWindow();
-    return undefined;
-  }, [isAuxView, bootstrap, bootstrapError]);
-
-  // Put the translucent system material behind the workspace (the auxiliary windows keep theirs)
-  useEffect(() => {
-    if (isAuxView || !isTauriRuntime()) return;
-    void syncWindowMaterial();
-    return watchSystemTransparency();
-  }, [isAuxView]);
 
   // Sync theme accent CSS tokens on load and across main/tray/floating windows
   useEffect(() => {
@@ -323,8 +203,274 @@ export function App() {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [theme]);
+}
 
-  // Subscribe to backend live ingestion and preference sync events in BOTH main and tray views
+function AuxViewShell({ view }: { view: 'tray' | 'floating' }) {
+  const isFloatingView = view === 'floating';
+  const queryClient = useQueryClient();
+  useSharedThemeAndStorageSync();
+
+  const [windowVisible, setWindowVisible] = useState(() =>
+    isFloatingView ? !isTauriRuntime() : true
+  );
+  const windowVisibleRef = useRef(windowVisible);
+  windowVisibleRef.current = windowVisible;
+  const usageRefresherRef = useRef<UsageRefresher | null>(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.windowHidden = windowVisible ? 'false' : 'true';
+    useWorkspaceStore.getState().setWindowVisible(windowVisible);
+    if (windowVisible) {
+      usageRefresherRef.current?.notifyVisible();
+    }
+  }, [windowVisible]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const onVis = (visible: boolean) => {
+      if (disposed) return;
+      windowVisibleRef.current = visible;
+      setWindowVisible(visible);
+    };
+    const subPromise = isFloatingView
+      ? onFloatingVisibilityChanged(onVis)
+      : onTrayVisibilityChanged(onVis);
+    void subPromise.then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    if (isFloatingView) {
+      void ipc
+        .getFloatingWindowVisible()
+        .then((visible) => {
+          if (!disposed) onVis(visible);
+        })
+        .catch(() => {
+          if (!disposed) onVis(true);
+        });
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [isFloatingView]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const usageRefresher = createUsageRefresher(queryClient, {
+      isHidden: () =>
+        !windowVisibleRef.current ||
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden'),
+    });
+    usageRefresherRef.current = usageRefresher;
+    unlisteners.push(() => {
+      usageRefresherRef.current = null;
+      usageRefresher.dispose();
+    });
+
+    const subscribe = <T,>(event: string, handler: EventCallback<T>) => {
+      void listen<T>(event, handler)
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch(() => {});
+    };
+
+    subscribe('usage-updated', () => {
+      usageRefresher.schedule();
+    });
+
+    subscribe<AppPreferences>('preferences-updated', (event) => {
+      const incoming = event.payload;
+      if (!incoming) return;
+      applyPreferencesToStoreAndCaches(queryClient, incoming);
+    });
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [queryClient]);
+
+  return (
+    <Suspense fallback={null}>
+      {isFloatingView ? <FloatingMonitorPage /> : <TrayPopupPage />}
+    </Suspense>
+  );
+}
+
+export function App() {
+  const viewParam =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
+  if (viewParam === 'tray') {
+    return <AuxViewShell view="tray" />;
+  }
+  if (viewParam === 'floating') {
+    return <AuxViewShell view="floating" />;
+  }
+  return <MainWorkspaceApp />;
+}
+
+function MainWorkspaceApp() {
+  const queryClient = useQueryClient();
+  useSharedThemeAndStorageSync();
+  const {
+    activePage,
+    resolvedTheme,
+    tzOffsetMinutes,
+    authModalProviderId,
+    setActivePage,
+    setProviderFilter,
+    setCurrency,
+    setUsdToCnyRate,
+    setTheme,
+    openAuthModal,
+    closeAuthModal,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      activePage: s.activePage,
+      resolvedTheme: s.resolvedTheme,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      authModalProviderId: s.authModalProviderId,
+      setActivePage: s.setActivePage,
+      setProviderFilter: s.setProviderFilter,
+      setCurrency: s.setCurrency,
+      setUsdToCnyRate: s.setUsdToCnyRate,
+      setTheme: s.setTheme,
+      openAuthModal: s.openAuthModal,
+      closeAuthModal: s.closeAuthModal,
+    }))
+  );
+
+  const hydratedPrefsRef = useRef(false);
+  const revealedMainRef = useRef(false);
+  const inFlightPrefsWritesRef = useRef(0);
+  const mainRef = useRef<HTMLElement>(null);
+  const latestPrefsWriteIdRef = useRef(0);
+  const nativeVisibleRef = useRef(true);
+  const domVisibleRef = useRef(
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  );
+  const [windowVisible, setWindowVisible] = useState(
+    () => nativeVisibleRef.current && domVisibleRef.current
+  );
+  const windowVisibleRef = useRef(windowVisible);
+  windowVisibleRef.current = windowVisible;
+  const usageRefresherRef = useRef<UsageRefresher | null>(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.windowHidden = windowVisible ? 'false' : 'true';
+    useWorkspaceStore.getState().setWindowVisible(windowVisible);
+    if (windowVisible) {
+      usageRefresherRef.current?.notifyVisible();
+    }
+  }, [windowVisible]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onDocVis = () => {
+      domVisibleRef.current = document.visibilityState !== 'hidden';
+      const next = nativeVisibleRef.current && domVisibleRef.current;
+      windowVisibleRef.current = next;
+      setWindowVisible(next);
+      if (next) {
+        usageRefresherRef.current?.notifyVisible();
+      }
+    };
+    document.addEventListener('visibilitychange', onDocVis);
+    return () => document.removeEventListener('visibilitychange', onDocVis);
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const onVis = (visible: boolean) => {
+      if (disposed) return;
+      nativeVisibleRef.current = visible;
+      const next = nativeVisibleRef.current && domVisibleRef.current;
+      windowVisibleRef.current = next;
+      setWindowVisible(next);
+      if (next) {
+        usageRefresherRef.current?.notifyVisible();
+      }
+    };
+    void onMainVisibilityChanged(onVis).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const { data: bootstrap, isError: bootstrapError } = useQuery({
+    queryKey: ['bootstrap'],
+    queryFn: () => ipc.getBootstrapState(),
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
+  });
+
+  // `bootstrap` already delivers persisted preferences and seeds `['preferences']`;
+  // only query `get_preferences` directly as a fallback if bootstrap fails.
+  const { data: preferences } = useQuery({
+    queryKey: ['preferences'],
+    queryFn: () => ipc.getPreferences(),
+    enabled: bootstrapError,
+  });
+
+  const { data: traySummary } = useQuery({
+    queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
+    queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
+  });
+
+  // Sync persisted preferences once on bootstrap, then reveal the hidden main window
+  useEffect(() => {
+    if (!bootstrap?.preferences || hydratedPrefsRef.current) return;
+    hydratedPrefsRef.current = true;
+    const p = bootstrap.preferences;
+    setCurrency(p.currency);
+    setUsdToCnyRate(p.usd_to_cny_rate);
+    const savedTheme = normalizeThemeMode(p.theme);
+    hydrateThemeFromBackend(savedTheme);
+    queryClient.setQueryData<AppPreferences>(['preferences'], (prev) => prev ?? p);
+  }, [bootstrap, queryClient, setCurrency, setUsdToCnyRate]);
+
+  useEffect(() => {
+    if (revealedMainRef.current) return;
+    if (!bootstrap?.preferences && !bootstrapError) return;
+    revealedMainRef.current = true;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      const rafId = window.requestAnimationFrame(() => {
+        void ipc.revealMainWindow();
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+    void ipc.revealMainWindow();
+    return undefined;
+  }, [bootstrap, bootstrapError]);
+
+  // Put the translucent system material behind the workspace (the auxiliary windows keep theirs)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void syncWindowMaterial();
+    return watchSystemTransparency();
+  }, []);
+
+  // Subscribe to backend live ingestion, preference sync, and navigation events
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let disposed = false;
@@ -356,7 +502,7 @@ export function App() {
 
     subscribe('usage-updated', () => {
       if (windowVisibleRef.current) {
-        setLivePulseSeq((seq) => seq + 1);
+        useWorkspaceStore.getState().bumpLivePulseSeq();
       }
       usageRefresher.schedule();
     });
@@ -397,9 +543,7 @@ export function App() {
 
   // Periodic quiet background check for signed desktop releases (offline-safe)
   useEffect(() => {
-    // Only the main workspace checks: the tray popup and floating monitor are
-    // separate webviews and would otherwise each run their own update checks.
-    if (isAuxView || !autoCheckUpdates || !isTauriRuntime()) {
+    if (!autoCheckUpdates || !isTauriRuntime()) {
       return;
     }
     const startupTimer = window.setTimeout(() => {
@@ -413,7 +557,7 @@ export function App() {
       window.clearTimeout(startupTimer);
       window.clearInterval(periodicTimer);
     };
-  }, [isAuxView, autoCheckUpdates]);
+  }, [autoCheckUpdates]);
 
   const applyPreferencesOptimistically = useCallback(
     (patch: Partial<AppPreferences>): AppPreferences | null => {
@@ -520,7 +664,7 @@ export function App() {
   const scanMutation = useMutation({
     mutationFn: () => ipc.triggerScanNow(),
     onSuccess: async () => {
-      setLivePulseSeq((seq) => seq + 1);
+      useWorkspaceStore.getState().bumpLivePulseSeq();
       await queryClient.invalidateQueries({
         predicate: (query) => query.queryKey[0] !== 'bg-image-data-url',
       });
@@ -528,29 +672,13 @@ export function App() {
   });
 
   const activePreferences = preferences ?? bootstrap?.preferences ?? null;
-  const backgroundImage = useBackgroundImage(isAuxView ? null : activePreferences);
+  const backgroundImage = useBackgroundImage(activePreferences);
   const [backdropConfig] = useBackdropConfig();
   const activePresetId = !backgroundImage ? backdropConfig.presetId : null;
   const hasBackdrop = Boolean(backgroundImage || activePresetId);
   const backdropSurfaceVars = hasBackdrop
     ? computeBackdropSurfaceVars(resolvedTheme, backdropConfig.cardOpacity)
     : undefined;
-
-  if (isTrayView) {
-    return (
-      <Suspense fallback={null}>
-        <TrayPopupPage />
-      </Suspense>
-    );
-  }
-
-  if (isFloatingView) {
-    return (
-      <Suspense fallback={null}>
-        <FloatingMonitorPage />
-      </Suspense>
-    );
-  }
 
   const renderPage = () => {
     switch (activePage) {
@@ -601,7 +729,6 @@ export function App() {
         <TitleBar
           collectorWatching={bootstrap?.collector_watching ?? false}
           isScanning={scanMutation.isPending}
-          livePulseSeq={livePulseSeq}
           floatingEnabled={activePreferences?.floating_window_enabled ?? false}
           onScanNow={() => scanMutation.mutate()}
           onPersistCurrency={applyAndPersistCurrency}
@@ -622,10 +749,14 @@ export function App() {
         </div>
       </div>
 
-      <ProviderAuthModal
-        providerId={authModalProviderId}
-        onClose={closeAuthModal}
-      />
+      {authModalProviderId !== null && (
+        <Suspense fallback={null}>
+          <ProviderAuthModal
+            providerId={authModalProviderId}
+            onClose={closeAuthModal}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

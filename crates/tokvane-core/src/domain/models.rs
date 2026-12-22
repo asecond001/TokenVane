@@ -133,6 +133,16 @@ pub struct IngestionCursor {
     pub updated_at_ms: i64,
 }
 
+/// Optional persisted stat + parser checkpoint attached to an [`IngestionCursor`] row so cold
+/// restarts can skip opening unchanged historical files and avoid re-scanning gigabytes of logs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorResumeMeta {
+    pub file_len: Option<u64>,
+    pub mtime_ns: Option<u128>,
+    pub created_ns: Option<u128>,
+    pub resume_state_json: Option<String>,
+}
+
 /// Raw parsed event emitted by a compliant collector before/after pricing enrichment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedUsageEvent {
@@ -189,8 +199,31 @@ pub fn compute_event_id(
     hasher.update(b"|");
     hasher.update(step_or_msg_id.as_bytes());
     hasher.update(b"|");
-    hasher.update(timestamp_ms.to_string().as_bytes());
+    let mut ts_buf = [0u8; 24];
+    let ts_slice = format_i64_stack(timestamp_ms, &mut ts_buf);
+    hasher.update(ts_slice);
     hex::encode(hasher.finalize())
+}
+
+#[inline]
+fn format_i64_stack(value: i64, buf: &mut [u8; 24]) -> &[u8] {
+    let mut n = value.unsigned_abs();
+    let mut pos = buf.len();
+    if n == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    if value < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    &buf[pos..]
 }
 
 /// Extract a desensitized leaf folder label without retaining sensitive absolute paths.
@@ -1075,38 +1108,45 @@ fn is_compaction_or_handoff_preamble(lower: &str) -> bool {
 }
 
 fn strip_boilerplate_blocks(text: &str) -> String {
+    if !text.contains('<') {
+        return text.trim().to_string();
+    }
     let mut owned = text.to_string();
-    let lower_init = owned.to_ascii_lowercase();
-    if let Some(req_start) = lower_init.find("<user_request>") {
+    let mut lower = owned.to_ascii_lowercase();
+    if let Some(req_start) = lower.find("<user_request>") {
         let after_tag = req_start + "<user_request>".len();
-        let rest_lower = &lower_init[after_tag..];
-        let extracted = if let Some(req_end_rel) = rest_lower.find("</user_request>") {
-            owned[after_tag..after_tag + req_end_rel].to_string()
+        let rest_lower = &lower[after_tag..];
+        let (slice_end, lower_end) = if let Some(req_end_rel) = rest_lower.find("</user_request>") {
+            (after_tag + req_end_rel, after_tag + req_end_rel)
         } else {
-            owned[after_tag..].to_string()
+            (owned.len(), lower.len())
         };
-        if !extracted.trim().is_empty() {
-            owned = extracted;
+        if !owned[after_tag..slice_end].trim().is_empty() {
+            owned = owned[after_tag..slice_end].to_string();
+            lower = lower[after_tag..lower_end].to_string();
         }
     }
-    for tag in BOILERPLATE_BLOCK_TAGS {
-        let open_prefix = format!("<{tag}");
-        let close_tag = format!("</{tag}>");
-        loop {
-            let lower = owned.to_ascii_lowercase();
-            let Some(start) = lower.find(&open_prefix) else {
-                break;
-            };
-            let rest = &lower[start..];
-            if let Some(end_rel) = rest.find(&close_tag) {
-                let end = start + end_rel + close_tag.len();
-                owned.replace_range(start..end, " ");
-            } else {
-                // Multi-line boilerplate block without a closing tag in the same chunk: drop remainder
-                owned.replace_range(start..owned.len(), " ");
-                break;
+    if owned.contains('<') {
+        for tag in BOILERPLATE_BLOCK_TAGS {
+            let open_prefix = format!("<{tag}");
+            let close_tag = format!("</{tag}>");
+            while let Some(start) = lower.find(&open_prefix) {
+                let rest = &lower[start..];
+                if let Some(end_rel) = rest.find(&close_tag) {
+                    let end = start + end_rel + close_tag.len();
+                    owned.replace_range(start..end, " ");
+                    lower.replace_range(start..end, " ");
+                } else {
+                    // Multi-line boilerplate block without a closing tag in the same chunk: drop remainder
+                    owned.replace_range(start..owned.len(), " ");
+                    lower.replace_range(start..lower.len(), " ");
+                    break;
+                }
             }
         }
+    }
+    if !owned.contains('<') {
+        return owned.trim().to_string();
     }
     // Unwrap <command-message>...</command-message>, <command-name>...</command-name>, <user_request>
     owned

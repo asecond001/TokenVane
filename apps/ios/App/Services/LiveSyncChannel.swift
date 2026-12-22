@@ -82,7 +82,10 @@ final class LiveSyncChannel {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
                     lastHeard = .now
-                    if case .string(let text) = message { await onMessage(LiveSyncMessage(text)) }
+                    if case .string(let text) = message {
+                        let parsed = await Self.parseOffMain(text)
+                        await onMessage(parsed)
+                    }
                 }
             } catch {
                 // Offline, refused or closed: the caller decides when to try again.
@@ -92,5 +95,9 @@ final class LiveSyncChannel {
         }
         keepAlive.cancel()
         socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    private nonisolated static func parseOffMain(_ text: String) async -> LiveSyncMessage {
+        LiveSyncMessage(text)
     }
 }

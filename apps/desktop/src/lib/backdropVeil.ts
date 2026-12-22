@@ -18,6 +18,26 @@ const TARGETS: Record<ResolvedTheme, { canvas: number; limit: number }> = {
   light: { canvas: 245, limit: 204 },
 };
 
+let sharedSampleCtx: CanvasRenderingContext2D | null | undefined;
+
+function getSampleContext(): CanvasRenderingContext2D | null {
+  if (sharedSampleCtx !== undefined) {
+    return sharedSampleCtx;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = SAMPLE_WIDTH;
+  canvas.height = SAMPLE_HEIGHT;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  // Only cache when 2D context is available (avoid caching null in jsdom tests that mock later).
+  if (ctx) {
+    sharedSampleCtx = ctx;
+  }
+  return ctx;
+}
+
 function readCanvasBrightness(ctx: CanvasRenderingContext2D): number[] {
   const { data } = ctx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
   const out: number[] = [];
@@ -29,11 +49,10 @@ function readCanvasBrightness(ctx: CanvasRenderingContext2D): number[] {
 
 /** Brightness (0..255) of the picture on a coarse grid, row by row; empty when it cannot be read. */
 export function measureBrightness(image: HTMLImageElement): number[] {
-  const canvas = document.createElement('canvas');
-  canvas.width = SAMPLE_WIDTH;
-  canvas.height = SAMPLE_HEIGHT;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = getSampleContext();
   if (!ctx) return [];
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(image, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
   return readCanvasBrightness(ctx);
@@ -49,13 +68,12 @@ export function measureCroppedBrightness(
   if (natural.width <= 0 || natural.height <= 0 || frame.width <= 0 || frame.height <= 0) {
     return [];
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = SAMPLE_WIDTH;
-  canvas.height = SAMPLE_HEIGHT;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = getSampleContext();
   if (!ctx) return [];
   const sampleSize = { width: SAMPLE_WIDTH, height: SAMPLE_HEIGHT };
   const layout = cropLayout(crop, natural, sampleSize);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
   ctx.imageSmoothingQuality = 'high';
   ctx.translate(SAMPLE_WIDTH / 2 + layout.offsetX, SAMPLE_HEIGHT / 2 + layout.offsetY);
   ctx.scale(crop.flipped ? -1 : 1, 1);

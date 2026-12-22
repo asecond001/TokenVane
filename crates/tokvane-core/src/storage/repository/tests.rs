@@ -3836,7 +3836,6 @@ fn v24_to_v25_migration_merges_and_reprices_versionless_gemini_neon_across_local
             let ver: i64 =
                 conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
             assert_eq!(ver, crate::storage::migrations::CURRENT_SCHEMA_VERSION);
-            assert_eq!(ver, 26);
             let v25_applied: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM schema_migrations WHERE version = 25",
                 [],
@@ -5356,4 +5355,133 @@ fn incremental_legacy_gemini_neon_updates_and_tombstones_preserve_canonical_sibl
             Ok(())
         })
         .expect("verify rebuild after cache reset");
+}
+
+#[test]
+fn fifteen_minute_trends_previous_period_falls_back_to_hourly_rollups_for_remote_device() {
+    use crate::analytics::{AnalyticsFilter, StackDimension, TrendGranularity, TrendsQuery};
+
+    let storage = Storage::open_in_memory().expect("db");
+    let local_dev = storage.local_device().expect("local dev").device_id;
+    let base_hour = 1_800_000_000_000i64.div_euclid(HOUR_MS) * HOUR_MS;
+    let prev_bucket = base_hour - 2 * HOUR_MS;
+    let curr_bucket = base_hour + HOUR_MS;
+
+    // Seed one local raw event so `FifteenMinutes` stays active instead of downgrading globally.
+    let local_ev = NormalizedUsageEvent {
+        event_id: compute_event_id("claude_code", "local-s", "m1", curr_bucket + 60_000),
+        device_id: local_dev,
+        provider_id: "claude_code".to_string(),
+        session_id: "local-s".to_string(),
+        project_label: "local".to_string(),
+        model_id: "claude-sonnet-4-5".to_string(),
+        timestamp_ms: curr_bucket + 60_000,
+        input_tokens: 100,
+        output_tokens: 50,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: None,
+        ttft_ms: None,
+        output_tps: None,
+        estimated_cost_micro_usd: 500,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(&[local_ev], None, &[])
+        .expect("ingest local raw event");
+
+    // Seed a remote device with hourly rollups only (zero rows in `usage_events`).
+    let remote_env = SyncEnvelopeV1 {
+        schema_version: 1,
+        device_id: "remote-hourly-only".to_string(),
+        device_display_name: "Remote Mac".to_string(),
+        since_watermark_ms: 0,
+        generated_at_ms: curr_bucket + 120_000,
+        replace_all_rollups: false,
+        hourly_deltas: vec![
+            SyncHourlyDelta {
+                provider_id: "codex".to_string(),
+                model_id: "gpt-5.4".to_string(),
+                bucket_start_ms: prev_bucket,
+                request_count: 3,
+                observable_step_count: 0,
+                input_tokens: 4_000,
+                output_tokens: 1_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 25_000,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 0,
+                tps_sample_count: 0,
+                tps_sum: 0.0,
+                max_output_tps: 0.0,
+                updated_at_ms: prev_bucket + 1_000,
+            },
+            SyncHourlyDelta {
+                provider_id: "codex".to_string(),
+                model_id: "gpt-5.4".to_string(),
+                bucket_start_ms: curr_bucket,
+                request_count: 5,
+                observable_step_count: 0,
+                input_tokens: 8_000,
+                output_tokens: 2_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                estimated_cost_micro_usd: 50_000,
+                cache_saved_micro_usd: 0,
+                total_duration_ms: 0,
+                tps_sample_count: 0,
+                tps_sum: 0.0,
+                max_output_tps: 0.0,
+                updated_at_ms: curr_bucket + 1_000,
+            },
+        ],
+        deleted_hourly_buckets: Vec::new(),
+        subscription_snapshots: Vec::new(),
+        payg_snapshots: Vec::new(),
+    };
+    storage
+        .apply_remote_sync_envelope_v1(&remote_env, curr_bucket + 120_000)
+        .expect("apply remote rollups");
+
+    for dim in [StackDimension::Provider, StackDimension::Model] {
+        let report = storage
+            .query_trends(&TrendsQuery {
+                filter: AnalyticsFilter {
+                    start_ms: base_hour,
+                    end_ms: base_hour + 3 * HOUR_MS,
+                    provider_id: None,
+                    device_id: Some("remote-hourly-only".to_string()),
+                    tz_offset_minutes: 0,
+                    all_time: false,
+                },
+                granularity: TrendGranularity::FifteenMinutes,
+                dimension: dim,
+            })
+            .expect("query 15m trends for hourly-only remote device");
+        assert_eq!(report.comparisons.len(), 1);
+        let row = &report.comparisons[0];
+        assert_eq!(row.current_tokens, 10_000);
+        assert_eq!(row.previous_tokens, 5_000);
+        assert_eq!(row.current_cost_micro_usd, 50_000);
+        assert_eq!(row.previous_cost_micro_usd, 25_000);
+    }
+}
+
+#[test]
+fn forget_live_numbers_bumps_key_cache_generation_and_clears_cached_keys() {
+    let storage = Storage::open_in_memory().expect("db");
+    let gen0 = {
+        let mut live = storage.live_numbers().expect("live lock");
+        live.keys.insert("k1".to_string(), [0xAA; 32]);
+        live.key_cache_gen
+    };
+    storage.forget_live_numbers().expect("forget live numbers");
+    let live = storage.live_numbers().expect("live lock after forget");
+    assert!(live.keys.is_empty());
+    assert_eq!(live.key_cache_gen, gen0.wrapping_add(1));
 }

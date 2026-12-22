@@ -23,9 +23,11 @@ describe('liveRefresh', () => {
     setVisibility('visible');
   });
 
-  it('skips static query roots', () => {
+  it('skips static query roots while keeping synced metadata queries fresh', () => {
     expect(isUsageDerivedQuery({ queryKey: ['overview', 'today'] })).toBe(true);
     expect(isUsageDerivedQuery({ queryKey: ['tray_summary', 480] })).toBe(true);
+    expect(isUsageDerivedQuery({ queryKey: ['devices'] })).toBe(true);
+    expect(isUsageDerivedQuery({ queryKey: ['subscription_templates'] })).toBe(true);
     expect(isUsageDerivedQuery({ queryKey: ['preferences'] })).toBe(false);
     expect(isUsageDerivedQuery({ queryKey: ['bg-image-data-url', 'x'] })).toBe(false);
   });

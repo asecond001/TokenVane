@@ -620,8 +620,10 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
             current: subscriptions,
             nowMs: nowMs
         )
-        baselines = outcome.baselines
-        persistBaselines()
+        if outcome.baselines != baselines {
+            baselines = outcome.baselines
+            persistBaselines()
+        }
 
         guard notificationsEnabled else {
             await cancelAllScheduledNotificationsNow(nowMs: nowMs)

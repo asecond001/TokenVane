@@ -40,6 +40,7 @@ struct OverviewView: View {
             }
         }
         .scopeFilter(store)
+        .task { await store.ensureOverviewLoaded() }
         .sheet(item: $quotaDetail) { QuotaWindowDetailSheet(store: store, subscription: $0) }
     }
 
@@ -280,34 +281,31 @@ enum OverviewQuotaRanking {
     static let recentExhaustionWindowMs: Int64 = 2 * 3_600_000
 
     static func rank(_ items: [RemoteSubscriptionSnapshotDTO], nowMs: Int64) -> [RemoteSubscriptionSnapshotDTO] {
-        items.sorted { lhs, rhs in
-            let lt = tier(lhs, nowMs: nowMs)
-            let rt = tier(rhs, nowMs: nowMs)
-            if lt != rt { return lt < rt }
-
-            let lc = lhs.changedAtMs ?? 0
-            let rc = rhs.changedAtMs ?? 0
-            if lc != rc { return lc > rc }
-
-            if lt == 1 {
-                if lhs.usedPercent != rhs.usedPercent { return lhs.usedPercent > rhs.usedPercent }
-                let lf = lhs.observedAtMs ?? lhs.updatedAtMs
-                let rf = rhs.observedAtMs ?? rhs.updatedAtMs
-                if lf != rf { return lf > rf }
-            } else {
-                let lf = lhs.observedAtMs ?? lhs.updatedAtMs
-                let rf = rhs.observedAtMs ?? rhs.updatedAtMs
-                if lf != rf { return lf > rf }
-
-                let le = lhs.usedPercent >= 99.95
-                let re = rhs.usedPercent >= 99.95
-                if le != re { return !le }
-
-                if lhs.usedPercent != rhs.usedPercent { return lhs.usedPercent > rhs.usedPercent }
-            }
-            if lhs.planName != rhs.planName { return lhs.planName < rhs.planName }
-            return lhs.windowId < rhs.windowId
+        // Precompute sort keys once (O(N)) rather than re-parsing window IDs during O(N log N) comparisons.
+        let keyed = items.map { item in
+            (
+                item: item,
+                tier: tier(item, nowMs: nowMs),
+                changed: item.changedAtMs ?? 0,
+                freshness: item.observedAtMs ?? item.updatedAtMs,
+                exhausted: item.usedPercent >= 99.95
+            )
         }
+        return keyed.sorted { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if lhs.changed != rhs.changed { return lhs.changed > rhs.changed }
+            if lhs.tier == 1 {
+                if lhs.item.usedPercent != rhs.item.usedPercent { return lhs.item.usedPercent > rhs.item.usedPercent }
+                if lhs.freshness != rhs.freshness { return lhs.freshness > rhs.freshness }
+            } else {
+                if lhs.freshness != rhs.freshness { return lhs.freshness > rhs.freshness }
+                if lhs.exhausted != rhs.exhausted { return !lhs.exhausted }
+                if lhs.item.usedPercent != rhs.item.usedPercent { return lhs.item.usedPercent > rhs.item.usedPercent }
+            }
+            if lhs.item.planName != rhs.item.planName { return lhs.item.planName < rhs.item.planName }
+            return lhs.item.windowId < rhs.item.windowId
+        }
+        .map(\.item)
     }
 
     private static func windowHours(_ windowId: String) -> Int64 {
@@ -402,7 +400,7 @@ private struct OverviewQuotaRow: View {
             )
             .accessibilityHidden(true)
             HStack(spacing: 5) {
-                ResetText(resetsAtMs: item.resetsAtMs)
+                ResetText(resetsAtMs: item.resetsAtMs, now: now)
                 if let changedAt = item.changedAtMs, changedAt > 0 {
                     Text(verbatim: "·")
                     Text(L10n.trFormat(

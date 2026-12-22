@@ -24,7 +24,7 @@ public struct RootSplitOrTabView: View {
         .environment(\.workspaceOpacity, reduceTransparency || contrast == .increased || !store.appearance.translucent
                      ? 1 : store.appearance.hasCustomBackground ? store.appearance.cardOpacity : 0.85)
         .task { await store.appearance.load() }
-        .tint(ThemeColorCodec.controlTint(forHex: store.themeAccentHex))
+        .tint(store.themeAccentControlTint)
         .environment(\.vaneAccentColor, store.themeAccentColor)
         .environment(\.vaneAccentFill, store.themeAccentFill)
         .environment(\.vaneAccentText, store.themeAccentText)

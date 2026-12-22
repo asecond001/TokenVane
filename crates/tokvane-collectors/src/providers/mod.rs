@@ -78,6 +78,32 @@ pub struct FileParseContext {
     /// Usage percentage accompanying `last_long_cycle_reset_ms` to detect mid-cycle drops when `resets_at` is omitted.
     pub last_long_cycle_used_percent: Option<f64>,
     pub line_number: u64,
+    /// Cached raw `cwd` string to skip redundant `sanitize_project_label` work when unchanged.
+    pub last_raw_cwd: Option<String>,
+    /// Cached result of `cindy::is_private_log` computed once in `init_context`.
+    pub is_cindy_private_log: Option<bool>,
+    /// Cached result of `cindy::codex_login_shared_since` computed once in `init_context`.
+    pub codex_shared_since_ms: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedResumeState {
+    session_id: String,
+    session_id_logged: bool,
+    project_label: String,
+    current_model: Option<String>,
+    detected_plan_hint: Option<String>,
+    plan_hint_emitted: bool,
+    session_title: Option<(String, String, i64)>,
+    last_emitted_title_session_id: Option<String>,
+    is_background_session: bool,
+    last_long_cycle_reset_ms: Option<i64>,
+    last_long_cycle_used_percent: Option<f64>,
+    line_number: u64,
+    #[serde(default)]
+    last_codex_totals: Option<CodexRawTotals>,
+    #[serde(default)]
+    last_context_tokens: Option<i64>,
 }
 
 impl FileParseContext {
@@ -182,6 +208,68 @@ impl FileParseContext {
         }
     }
 
+    /// Whether a `"derived"` (first user message) title at `ts_ms` could still replace the current
+    /// `session_title`. Allows parsers to skip deserializing bulky `message.content` payloads on
+    /// subsequent user turns once a title is already known or locked.
+    pub fn would_accept_derived_title(&self, ts_ms: i64) -> bool {
+        if self.lock_non_explicit_title {
+            return false;
+        }
+        let derived_rank = session_title_rank("derived");
+        match &self.session_title {
+            None => true,
+            Some((_, prev_source, prev_ts)) => {
+                let prev_rank = session_title_rank(prev_source);
+                derived_rank > prev_rank || (derived_rank == prev_rank && ts_ms < *prev_ts)
+            }
+        }
+    }
+
+    /// Serialize minimal durable parser checkpoint state for fast O(1) cold-start resume.
+    pub fn to_resume_state_json(&self) -> Option<String> {
+        let state = PersistedResumeState {
+            session_id: self.session_id.clone(),
+            session_id_logged: self.session_id_logged,
+            project_label: self.project_label.clone(),
+            current_model: self.current_model.clone(),
+            detected_plan_hint: self.detected_plan_hint.clone(),
+            plan_hint_emitted: self.plan_hint_emitted,
+            session_title: self.session_title.clone(),
+            last_emitted_title_session_id: self.last_emitted_title_session_id.clone(),
+            is_background_session: self.is_background_session,
+            last_long_cycle_reset_ms: self.last_long_cycle_reset_ms,
+            last_long_cycle_used_percent: self.last_long_cycle_used_percent,
+            line_number: self.line_number,
+            last_codex_totals: self.last_codex_totals,
+            last_context_tokens: self.last_context_tokens,
+        };
+        serde_json::to_string(&state).ok()
+    }
+
+    /// Restore minimal durable parser checkpoint state written on an earlier tail flush.
+    pub fn apply_resume_state_json(&mut self, raw: &str) -> bool {
+        let Ok(state) = serde_json::from_str::<PersistedResumeState>(raw) else {
+            return false;
+        };
+        self.session_id = state.session_id;
+        self.session_id_logged = state.session_id_logged;
+        self.project_label = state.project_label;
+        self.current_model = state.current_model;
+        self.detected_plan_hint = state.detected_plan_hint;
+        self.plan_hint_emitted = state.plan_hint_emitted;
+        self.session_title = state.session_title;
+        self.last_emitted_title_session_id = state.last_emitted_title_session_id;
+        self.is_background_session = state.is_background_session;
+        self.last_long_cycle_reset_ms = state.last_long_cycle_reset_ms;
+        self.last_long_cycle_used_percent = state.last_long_cycle_used_percent;
+        self.line_number = state.line_number;
+        self.last_codex_totals = state.last_codex_totals;
+        self.last_context_tokens = state.last_context_tokens;
+        self.session_title_dirty = false;
+        self.lock_non_explicit_title = true;
+        true
+    }
+
     /// Build a [`SessionTitleRecord`] using the latest resolved `session_id` if dirty or if `session_id` changed.
     pub fn take_session_title_record(&mut self, provider_id: &str) -> Option<SessionTitleRecord> {
         let sid = self.session_id.trim();
@@ -227,6 +315,26 @@ pub(crate) fn logged_session_name(entry: &Value) -> Option<(&str, &'static str)>
     }
 }
 
+#[inline]
+pub(crate) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        if haystack[i] == first && &haystack[i..i + needle.len()] == needle {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Top-level keys that tell which session a line belongs to.
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -240,6 +348,13 @@ pub(crate) struct LoggedSessionIds {
 
 impl LoggedSessionIds {
     pub(crate) fn read(line: &[u8]) -> Self {
+        if !bytes_contains(line, b"\"sessionId\"")
+            && !bytes_contains(line, b"\"session_id\"")
+            && !bytes_contains(line, b"\"conversation_id\"")
+            && !bytes_contains(line, b"\"chat_id\"")
+        {
+            return Self::default();
+        }
         serde_json::from_slice(line).unwrap_or_default()
     }
 
@@ -260,7 +375,7 @@ impl LoggedSessionIds {
 
 /// Cheap test for lines that may hold a session name: `…title"` ends the key or type of all of them.
 pub(crate) fn may_hold_session_name(line: &[u8]) -> bool {
-    line.windows(5).any(|w| w == b"itle\"")
+    bytes_contains(line, b"itle\"")
 }
 
 /// Extract readable plain text from OpenAI/Anthropic/Kimi `content` or `user_input` fields (string, object, or block array).
@@ -302,7 +417,7 @@ pub(crate) fn extract_text_from_content(content: Option<&Value>) -> Option<Strin
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CodexRawTotals {
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
@@ -372,6 +487,24 @@ pub(crate) fn collapse_duplicate_events_keep_last(
     deduped
 }
 
+/// Parse a timestamp string into Unix epoch milliseconds.
+pub(crate) fn parse_timestamp_str_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_millis());
+    }
+    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y/%m/%d %H:%M:%S") {
+        return Some(ndt.and_utc().timestamp_millis());
+    }
+    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Some(ndt.and_utc().timestamp_millis());
+    }
+    None
+}
+
 /// Parse an ISO-8601 / RFC-3339 timestamp string or epoch seconds/ms number into Unix epoch milliseconds.
 pub fn parse_timestamp_ms(val: Option<&Value>) -> Option<i64> {
     let v = val?;
@@ -392,20 +525,7 @@ pub fn parse_timestamp_ms(val: Option<&Value>) -> Option<i64> {
             return Some(ms);
         }
     }
-    let s = v.as_str()?.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.timestamp_millis());
-    }
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y/%m/%d %H:%M:%S") {
-        return Some(ndt.and_utc().timestamp_millis());
-    }
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return Some(ndt.and_utc().timestamp_millis());
-    }
-    None
+    parse_timestamp_str_ms(v.as_str()?)
 }
 
 pub(crate) fn user_home_dir() -> Option<PathBuf> {

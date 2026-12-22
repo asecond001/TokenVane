@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -12,9 +13,117 @@ use tokvane_core::domain::{
 use crate::error::CollectorResult;
 use crate::providers::{
     cindy, collapse_duplicate_events_keep_last, compute_tps, extract_text_from_content, get_i64,
-    logged_session_name, now_ms, parse_timestamp_ms, user_home_dir, FileParseContext, ParsedLineResult,
+    now_ms, parse_timestamp_str_ms, user_home_dir, FileParseContext, ParsedLineResult,
     ProviderLogParser,
 };
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FastTimestamp<'a> {
+    Int(i64),
+    Float(f64),
+    Str(Cow<'a, str>),
+}
+
+impl FastTimestamp<'_> {
+    fn to_ms(&self) -> Option<i64> {
+        match self {
+            Self::Int(num) => Some(if num.abs() < 10_000_000_000 {
+                num * 1000
+            } else {
+                *num
+            }),
+            Self::Float(num_f) if num_f.is_finite() => {
+                Some(if num_f.abs() < 10_000_000_000.0 {
+                    (num_f * 1000.0).round() as i64
+                } else {
+                    num_f.round() as i64
+                })
+            }
+            Self::Str(s) => parse_timestamp_str_ms(s),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FastClaudeUsage {
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    cache_creation_input_tokens: Option<i64>,
+    cache_read_input_tokens: Option<i64>,
+    thinking_tokens: Option<i64>,
+    reasoning_tokens: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FastClaudeMessage<'a> {
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    usage: Option<FastClaudeUsage>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FastClaudePayload<'a> {
+    #[serde(borrow, rename = "customTitle")]
+    custom_title: Option<Cow<'a, str>>,
+}
+
+/// Zero-DOM typed projection of a Claude Code JSONL line. Skips bulky `message.content`
+/// arrays/blocks completely unless a line actually needs to extract the session's initial title.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FastClaudeLine<'a> {
+    #[serde(borrow, rename = "type")]
+    entry_type: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    subtype: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "sessionId")]
+    session_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    cwd: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    timestamp: Option<FastTimestamp<'a>>,
+    #[serde(borrow)]
+    uuid: Option<Cow<'a, str>>,
+    #[serde(rename = "isMeta")]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary")]
+    is_compact: bool,
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error: bool,
+    #[serde(rename = "isSidechain")]
+    is_sidechain: bool,
+    #[serde(borrow, rename = "customTitle")]
+    custom_title: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "aiTitle")]
+    ai_title: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    title: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    summary: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "systemPayload")]
+    system_payload: Option<FastClaudePayload<'a>>,
+    #[serde(borrow)]
+    message: Option<FastClaudeMessage<'a>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UserMessageContentOnly {
+    message: Option<UserContentHolder>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UserContentHolder {
+    content: Option<Value>,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct ClaudeCodeParser;
@@ -78,34 +187,33 @@ impl ProviderLogParser for ClaudeCodeParser {
         if trimmed.is_empty() {
             return None;
         }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        let Ok(parsed) = serde_json::from_str::<FastClaudeLine<'_>>(trimmed) else {
             return None;
         };
 
-        if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
-            if !sid.trim().is_empty() {
-                ctx.enter_session(sid.trim());
+        if let Some(sid) = parsed.session_id.as_deref() {
+            let sid_trimmed = sid.trim();
+            if !sid_trimmed.is_empty() {
+                ctx.enter_session(sid_trimmed);
             }
         }
-        if let Some(cwd) = val.get("cwd").and_then(|v| v.as_str()) {
-            ctx.project_label = sanitize_project_label(Some(cwd));
+        if let Some(cwd) = parsed.cwd.as_deref() {
+            if ctx.last_raw_cwd.as_deref() != Some(cwd) {
+                ctx.project_label = sanitize_project_label(Some(cwd));
+                ctx.last_raw_cwd = Some(cwd.to_string());
+            }
         }
 
-        let ts_ms = parse_timestamp_ms(val.get("timestamp")).unwrap_or_else(now_ms);
-        let entry_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        let is_meta = val.get("isMeta").and_then(|v| v.as_bool()).unwrap_or(false);
-        let is_compact = val
-            .get("isCompactSummary")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_api_error = val
-            .get("isApiErrorMessage")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_sidechain = val
-            .get("isSidechain")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let ts_ms = parsed
+            .timestamp
+            .as_ref()
+            .and_then(FastTimestamp::to_ms)
+            .unwrap_or_else(now_ms);
+        let entry_type = parsed.entry_type.as_deref().unwrap_or("");
+        let is_meta = parsed.is_meta;
+        let is_compact = parsed.is_compact;
+        let is_api_error = parsed.is_api_error;
+        let is_sidechain = parsed.is_sidechain;
         if is_sidechain
             && (ctx.file_path.contains("/subagents/") || ctx.file_path.contains("\\subagents\\"))
             && ctx.session_id.to_ascii_lowercase().starts_with("agent-")
@@ -113,21 +221,49 @@ impl ProviderLogParser for ClaudeCodeParser {
             ctx.mark_background_session("Claude Subagent", ts_ms);
         }
 
-        if let Some((name, source)) = logged_session_name(&val) {
+        let explicit_name: Option<(&str, &'static str)> = match entry_type {
+            "custom-title" => parsed
+                .custom_title
+                .as_deref()
+                .or(parsed.title.as_deref())
+                .map(|t| (t, "explicit")),
+            "ai-title" => parsed
+                .ai_title
+                .as_deref()
+                .or(parsed.title.as_deref())
+                .map(|t| (t, "generated")),
+            _ if parsed.subtype.as_deref() == Some("custom_title") => parsed
+                .system_payload
+                .as_ref()
+                .and_then(|p| p.custom_title.as_deref())
+                .map(|t| (t, "explicit")),
+            _ => None,
+        };
+
+        if let Some((name, source)) = explicit_name {
             ctx.record_session_title(name, source, ts_ms);
-        } else if let Some(name) = val.get("customTitle").and_then(|v| v.as_str()) {
+        } else if let Some(name) = parsed.custom_title.as_deref() {
             ctx.record_session_title(name, "explicit", ts_ms);
         } else if entry_type == "summary" {
             // Older versions name a session by its summary.
-            if let Some(name) = val.get("summary").and_then(|v| v.as_str()) {
+            if let Some(name) = parsed.summary.as_deref() {
                 ctx.record_session_title(name, "generated", ts_ms);
             }
         }
 
         if entry_type == "user" || entry_type == "tool_result" {
-            if entry_type == "user" && !is_meta && !is_compact && !is_sidechain {
-                if let Some(text) = extract_text_from_content(val.pointer("/message/content")) {
-                    ctx.record_session_title(&text, "derived", ts_ms);
+            if entry_type == "user"
+                && !is_meta
+                && !is_compact
+                && !is_sidechain
+                && ctx.would_accept_derived_title(ts_ms)
+            {
+                if let Ok(holder) = serde_json::from_str::<UserMessageContentOnly>(trimmed) {
+                    if let Some(text) =
+                        extract_text_from_content(holder.message.as_ref().and_then(|m| m.content.as_ref()))
+                    {
+                        ctx.record_session_title(&text, "derived", ts_ms);
+                    }
                 }
             }
             if !is_meta && !is_compact {
@@ -140,21 +276,25 @@ impl ProviderLogParser for ClaudeCodeParser {
             return None;
         }
 
-        let message = val.get("message")?;
-        let usage = message.get("usage")?;
+        let message = parsed.message.as_ref()?;
+        let usage = message.usage.as_ref()?;
         let model_id = message
-            .get("model")
-            .and_then(|v| v.as_str())
+            .model
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("claude-sonnet-4-5")
             .to_string();
 
-        let input_tokens = get_i64(usage, &["input_tokens"]);
-        let output_tokens = get_i64(usage, &["output_tokens"]);
-        let cache_write_tokens = get_i64(usage, &["cache_creation_input_tokens"]);
-        let cache_read_tokens = get_i64(usage, &["cache_read_input_tokens"]);
-        let reasoning_tokens = get_i64(usage, &["thinking_tokens", "reasoning_tokens"]);
+        let input_tokens = usage.input_tokens.unwrap_or(0).max(0);
+        let output_tokens = usage.output_tokens.unwrap_or(0).max(0);
+        let cache_write_tokens = usage.cache_creation_input_tokens.unwrap_or(0).max(0);
+        let cache_read_tokens = usage.cache_read_input_tokens.unwrap_or(0).max(0);
+        let reasoning_tokens = usage
+            .thinking_tokens
+            .or(usage.reasoning_tokens)
+            .unwrap_or(0)
+            .max(0);
 
         let total = input_tokens
             + output_tokens
@@ -167,8 +307,8 @@ impl ProviderLogParser for ClaudeCodeParser {
 
         let effective_output = output_tokens + reasoning_tokens;
         let message_id = message
-            .get("id")
-            .and_then(|v| v.as_str())
+            .id
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
@@ -229,23 +369,14 @@ impl ProviderLogParser for ClaudeCodeParser {
 
         // Prefer Anthropic's globally unique `message.id` so multi-block assistant records
         // referencing the same API response collapse idempotently rather than double-counting.
-        let step_key = message_id
-            .map(|id| (id.to_string(), 0i64))
-            .unwrap_or_else(|| {
-                let uuid = val
-                    .get("uuid")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("line-{}", ctx.line_number));
-                (uuid, ts_ms)
-            });
-
-        let event_id = compute_event_id(
-            provider_ids::CLAUDE_CODE,
-            &ctx.session_id,
-            &step_key.0,
-            step_key.1,
-        );
+        let event_id = if let Some(id) = message_id {
+            compute_event_id(provider_ids::CLAUDE_CODE, &ctx.session_id, id, 0)
+        } else if let Some(uuid) = parsed.uuid.as_deref() {
+            compute_event_id(provider_ids::CLAUDE_CODE, &ctx.session_id, uuid, ts_ms)
+        } else {
+            let step = format!("line-{}", ctx.line_number);
+            compute_event_id(provider_ids::CLAUDE_CODE, &ctx.session_id, &step, ts_ms)
+        };
 
         Some(ParsedLineResult {
             event: Some(NormalizedUsageEvent {

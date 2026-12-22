@@ -8,7 +8,7 @@ use tokvane_core::domain::{
 
 use crate::providers::compatible_common::{
     appdata_dir, extract_usage_tokens, init_generic_context, local_appdata_dir,
-    parse_compatible_jsonl_line, CompatibleParserProfile,
+    CompatibleParserProfile,
 };
 use crate::providers::{
     collapse_duplicate_events_keep_last, compute_tps, now_ms, parse_timestamp_ms, user_home_dir,
@@ -344,17 +344,20 @@ impl ProviderLogParser for KimiCodeParser {
     }
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
-        if let Some(parsed) = parse_compatible_jsonl_line(line, ctx, KIMI_PROFILE) {
-            // `usage.record` carries tokens but no timing; keep it until the matching `step.end`.
-            ctx.pending_kimi_step_event = parsed.event.clone();
-            return Some(parsed);
-        }
-
+        ctx.line_number += 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
         }
         let val: Value = serde_json::from_str(trimmed).ok()?;
+
+        if let Some(parsed) =
+            crate::providers::compatible_common::parse_compatible_jsonl_value(&val, ctx, KIMI_PROFILE)
+        {
+            // `usage.record` carries tokens but no timing; keep it until the matching `step.end`.
+            ctx.pending_kimi_step_event = parsed.event.clone();
+            return Some(parsed);
+        }
 
         if let Some(timed) = apply_kimi_step_end_timing(&val, ctx) {
             return Some(ParsedLineResult {

@@ -89,6 +89,15 @@ public enum AppGroupPaths {
         to customURL: URL? = nil,
         fileManager: FileManager = .default
     ) throws {
+        let data = try JSONEncoder().encode(snapshot)
+        try writeWidgetSnapshotData(data, to: customURL, fileManager: fileManager)
+    }
+
+    public static func writeWidgetSnapshotData(
+        _ data: Data,
+        to customURL: URL? = nil,
+        fileManager: FileManager = .default
+    ) throws {
         let targetURL: URL
         if let customURL {
             try ensureProtectedDirectory(customURL.deletingLastPathComponent(), fileManager: fileManager)
@@ -96,7 +105,6 @@ public enum AppGroupPaths {
         } else {
             targetURL = try widgetSnapshotFileURL(fileManager: fileManager)
         }
-        let data = try JSONEncoder().encode(snapshot)
         try data.write(to: targetURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 

@@ -1,3 +1,5 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import ImageIO
 import SwiftUI
 import UIKit
@@ -172,6 +174,42 @@ struct WallpaperStyle: Equatable, Sendable {
     }
 }
 
+private struct PreblurredWallpaper {
+    let wallpaperId: UUID
+    let radius: Double
+    let image: UIImage
+}
+
+private final class WallpaperBlurRenderer: @unchecked Sendable {
+    static let shared = WallpaperBlurRenderer()
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func renderBlurred(_ source: UIImage, pointRadius: Double, viewportMaxPoints: CGFloat) -> UIImage? {
+        guard pointRadius > 0.1, let cgImage = source.cgImage else { return nil }
+        let srcW = CGFloat(cgImage.width)
+        let srcH = CGFloat(cgImage.height)
+        guard srcW > 0, srcH > 0 else { return nil }
+
+        // Downscale blurred backdrops to save VRAM/GPU while matching the visual Gaussian kernel.
+        let targetMax: CGFloat = 1024
+        let downscale = min(1.0, targetMax / max(srcW, srcH))
+        var ci = CIImage(cgImage: cgImage)
+        if downscale < 0.999 {
+            ci = ci.transformed(by: CGAffineTransform(scaleX: downscale, y: downscale))
+        }
+        let extent = ci.extent
+        let pxPerPoint = max(extent.width, extent.height) / max(1, viewportMaxPoints)
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = ci.clampedToExtent()
+        filter.radius = Float(max(0.5, pointRadius * Double(pxPerPoint)))
+        guard let output = filter.outputImage?.cropped(to: extent),
+              let rendered = context.createCGImage(output, from: extent) else {
+            return nil
+        }
+        return UIImage(cgImage: rendered)
+    }
+}
+
 @MainActor @Observable
 final class WorkspaceAppearance {
     private let defaults: UserDefaults
@@ -184,19 +222,28 @@ final class WorkspaceAppearance {
     private static let dimInDarkKey = "tokenvane.wallpaper.dim_in_dark"
 
     private(set) var wallpaper: Wallpaper?
+    private var preblurredWallpaper: PreblurredWallpaper?
     private(set) var saving = false
     private var revision = 0
+    @ObservationIgnored private var blurTask: Task<Void, Never>?
 
     var translucent: Bool {
-        didSet { defaults.set(translucent, forKey: Self.key) }
+        didSet {
+            guard translucent != oldValue else { return }
+            defaults.set(translucent, forKey: Self.key)
+        }
     }
     var presetId: String? {
-        didSet { defaults.set(presetId, forKey: Self.presetKey) }
+        didSet {
+            guard presetId != oldValue else { return }
+            defaults.set(presetId, forKey: Self.presetKey)
+        }
     }
     var wallpaperOpacity: Double {
         didSet {
             let clamped = min(WallpaperStyle.opacityRange.upperBound, max(WallpaperStyle.opacityRange.lowerBound, wallpaperOpacity))
             if clamped != wallpaperOpacity { wallpaperOpacity = clamped; return }
+            guard clamped != oldValue else { return }
             defaults.set(clamped, forKey: Self.opacityKey)
         }
     }
@@ -204,21 +251,27 @@ final class WorkspaceAppearance {
         didSet {
             let clamped = min(WallpaperStyle.blurRange.upperBound, max(WallpaperStyle.blurRange.lowerBound, wallpaperBlur)).rounded()
             if clamped != wallpaperBlur { wallpaperBlur = clamped; return }
+            guard clamped != oldValue else { return }
             defaults.set(clamped, forKey: Self.blurKey)
+            scheduleBlurUpdate(debounce: true)
         }
     }
     var cardOpacity: Double {
         didSet {
             let clamped = min(WallpaperStyle.cardOpacityRange.upperBound, max(WallpaperStyle.cardOpacityRange.lowerBound, cardOpacity))
             if clamped != cardOpacity { cardOpacity = clamped; return }
+            guard clamped != oldValue else { return }
             defaults.set(clamped, forKey: Self.cardOpacityKey)
         }
     }
     var dimInDark: Bool {
-        didSet { defaults.set(dimInDark, forKey: Self.dimInDarkKey) }
+        didSet {
+            guard dimInDark != oldValue else { return }
+            defaults.set(dimInDark, forKey: Self.dimInDarkKey)
+        }
     }
 
-    var viewport: CGSize = CGSize(width: 390, height: 844)
+    @ObservationIgnored var viewport: CGSize = CGSize(width: 390, height: 844)
 
     var preset: WallpaperPreset? {
         presetId.flatMap(WallpaperPreset.init(rawValue:))
@@ -268,7 +321,10 @@ final class WorkspaceAppearance {
         let result = await Task.detached(priority: .userInitiated) { [file] in
             try? Wallpaper(data: Data(contentsOf: file))
         }.value
-        if start == revision { wallpaper = result }
+        if start == revision {
+            wallpaper = result
+            scheduleBlurUpdate(debounce: false)
+        }
     }
 
     func save(_ source: Wallpaper, crop: WallpaperCrop, aspect: CGFloat, style newStyle: WallpaperStyle? = nil) async throws {
@@ -288,6 +344,7 @@ final class WorkspaceAppearance {
         if let newStyle {
             style = newStyle
         }
+        scheduleBlurUpdate(debounce: false)
     }
 
     func selectPreset(_ next: WallpaperPreset?, style newStyle: WallpaperStyle? = nil) throws {
@@ -302,6 +359,7 @@ final class WorkspaceAppearance {
         if let newStyle {
             style = newStyle
         }
+        scheduleBlurUpdate(debounce: false)
     }
 
     func resetEffects() {
@@ -315,6 +373,63 @@ final class WorkspaceAppearance {
         revision += 1
         wallpaper = nil
         presetId = nil
+        scheduleBlurUpdate(debounce: false)
+    }
+
+    func cachedBlurredImage(for picture: Wallpaper) -> UIImage? {
+        guard wallpaperBlur > 0.5,
+              let cached = preblurredWallpaper,
+              cached.wallpaperId == picture.id,
+              abs(cached.radius - wallpaperBlur) < 0.5 else {
+            return nil
+        }
+        return cached.image
+    }
+
+    private func scheduleBlurUpdate(debounce: Bool) {
+        blurTask?.cancel()
+        blurTask = nil
+        guard let picture = wallpaper, wallpaperBlur > 0.5 else {
+            if preblurredWallpaper != nil { preblurredWallpaper = nil }
+            return
+        }
+        if let cached = preblurredWallpaper,
+           cached.wallpaperId == picture.id,
+           abs(cached.radius - wallpaperBlur) < 0.5 {
+            return
+        }
+        let targetId = picture.id
+        let targetRadius = wallpaperBlur
+        let sourceImage = picture.image
+        let viewportMax = max(viewport.width, viewport.height)
+        blurTask = Task { [weak self] in
+            if debounce {
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard !Task.isCancelled else { return }
+            let renderTask = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return Optional<UIImage>.none }
+                return WallpaperBlurRenderer.shared.renderBlurred(
+                    sourceImage,
+                    pointRadius: targetRadius,
+                    viewportMaxPoints: viewportMax
+                )
+            }
+            let rendered = await withTaskCancellationHandler {
+                await renderTask.value
+            } onCancel: {
+                renderTask.cancel()
+            }
+            guard !Task.isCancelled, let self else { return }
+            guard self.wallpaper?.id == targetId, abs(self.wallpaperBlur - targetRadius) < 0.5 else { return }
+            if let rendered {
+                self.preblurredWallpaper = PreblurredWallpaper(
+                    wallpaperId: targetId,
+                    radius: targetRadius,
+                    image: rendered
+                )
+            }
+        }
     }
 
     /// Maps user opacity + optional dark-mode dimming to effective wallpaper opacity over the canvas.
@@ -373,12 +488,24 @@ struct WorkspaceBackdrop: View {
                         reduceTransparency: reduceTransparency,
                         increasedContrast: contrast == .increased
                     )
-                    Image(uiImage: picture.image).resizable().scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                        .scaleEffect(blurScale)
-                        .blur(radius: blur)
-                        .clipped()
-                        .opacity(effectiveOpacity)
+                    if blur < 0.5 {
+                        Image(uiImage: picture.image).resizable().scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    } else if let preblurred = appearance.cachedBlurredImage(for: picture) {
+                        Image(uiImage: preblurred).resizable().scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    } else {
+                        Image(uiImage: picture.image).resizable().scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .scaleEffect(blurScale)
+                            .blur(radius: blur)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    }
                     if effectiveOpacity > 0.45 {
                         LinearGradient(
                             colors: [SemanticColors.surfaceCanvas.opacity(0.42 * effectiveOpacity), .clear],
@@ -394,12 +521,19 @@ struct WorkspaceBackdrop: View {
                         reduceTransparency: reduceTransparency,
                         increasedContrast: contrast == .increased
                     )
-                    WallpaperPresetLayer(preset: preset, isDark: isDark)
-                        .frame(width: size.width, height: size.height)
-                        .scaleEffect(blurScale)
-                        .blur(radius: blur)
-                        .clipped()
-                        .opacity(effectiveOpacity)
+                    if blur < 0.5 {
+                        WallpaperPresetLayer(preset: preset, isDark: isDark)
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    } else {
+                        WallpaperPresetLayer(preset: preset, isDark: isDark)
+                            .frame(width: size.width, height: size.height)
+                            .scaleEffect(blurScale)
+                            .blur(radius: blur)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    }
                 } else if !reduceTransparency && contrast != .increased {
                     let radius = max(size.width, size.height) * 0.64
                     RadialGradient(colors: [accent.opacity(0.24), .clear], center: focus,
@@ -409,7 +543,7 @@ struct WorkspaceBackdrop: View {
                                    startRadius: 0, endRadius: radius)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.48), value: tab)
+            .animation(reduceMotion || appearance.hasCustomBackground ? nil : .easeInOut(duration: 0.48), value: tab)
             .onChange(of: size, initial: true) { _, new in
                 if new.width > 0 && new.height > 0 { appearance.viewport = new }
             }

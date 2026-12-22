@@ -210,6 +210,8 @@ public final class SyncCoordinator {
     private var pullSilentWhileRunning = true
     private static var didRegisterBackgroundTasks = false
     private var isForeground = false
+    private var isNetworkSatisfied = true
+    private var hasCompletedForegroundPull = false
     private var backgroundPullWaiters = Set<UUID>()
     private var lastEmittedState: SyncConnectionState = .offline
     private var lastBalanceFetchAtMs: [String: Int64] = [:]
@@ -233,6 +235,8 @@ public final class SyncCoordinator {
 
     /// Live numbers were stored. Far more frequent than `onDataUpdated`.
     var onLiveDataUpdated: (() async -> Void)?
+    /// Periodic foreground tick while live channel is healthy (checks midnight rollover without DB queries).
+    var onClockTick: (() -> Void)?
     public var onStateChanged: ((SyncConnectionState) -> Void)?
     public var onDataUpdated: (() async -> Void)?
     public var onBackgroundSyncCompleted: (() async -> Void)?
@@ -353,8 +357,8 @@ public final class SyncCoordinator {
                 guard !Task.isCancelled, let self, self.isForeground else { break }
                 if self.isLiveConnected, let last = self.lastPullAt,
                    ContinuousClock.now - last < Self.liveCatchUpInterval {
-                    // Nothing to ask for, but "today" and countdowns move on with the clock.
-                    await self.onLiveDataUpdated?()
+                    // Countdowns run via SwiftUI TimelineViews; only check calendar day rollover here.
+                    self.onClockTick?()
                 } else {
                     _ = await self.pullIncremental(silent: true)
                 }
@@ -383,6 +387,10 @@ public final class SyncCoordinator {
         taskBag.setLiveTask(Task { [weak self] in
             var failures = 0
             while !Task.isCancelled {
+                if self?.isNetworkSatisfied == false {
+                    try? await Task.sleep(for: .seconds(5))
+                    continue
+                }
                 let openedAt = ContinuousClock.now
                 await LiveSyncChannel(session: session, request: request).run { [weak self] message in
                     await self?.receiveLive(message, from: target)
@@ -406,6 +414,7 @@ public final class SyncCoordinator {
 
     private func dropConnection() {
         connectionGeneration += 1
+        hasCompletedForegroundPull = false
         updateLiveChannel(nil)
     }
 
@@ -483,6 +492,7 @@ public final class SyncCoordinator {
             try Task.checkCancellation()
             if generation != connectionGeneration { throw CancellationError() }
         }
+        var appliedAny = false
         do {
             let (bootstrap, savedToken, passphrase) = try await core.syncConnection(secrets: secrets)
             try checkStillWanted()
@@ -536,8 +546,15 @@ public final class SyncCoordinator {
                 let outcome = try await core.ingestPullResponse(
                     bodyJSON: bodyText,
                     e2eePassphrase: passphrase,
-                    workerURL: rawURL
+                    workerURL: rawURL,
+                    refreshSnapshot: false
                 )
+                if outcome.envelopesApplied > 0
+                    || outcome.hourlyBucketsApplied > 0
+                    || outcome.subscriptionSnapshotsApplied > 0
+                    || outcome.paygSnapshotsApplied > 0 {
+                    appliedAny = true
+                }
                 hasMore = outcome.hasMore
                 sinceMs = outcome.nextSinceMs
             }
@@ -549,15 +566,30 @@ public final class SyncCoordinator {
                 updateLiveChannel(
                     LiveTarget(workerURL: rawURL, token: token, passphrase: passphrase, deviceId: viewerId)
                 )
-                await onDataUpdated?()
+                let shouldRefreshUI = appliedAny || !silent || !hasCompletedForegroundPull
+                hasCompletedForegroundPull = true
+                if shouldRefreshUI {
+                    if let onDataUpdated {
+                        await onDataUpdated()
+                    } else if appliedAny {
+                        _ = try? await core.refreshWidgetSnapshot(reloadTimelines: false)
+                    }
+                }
             } else {
                 if !silent || lastEmittedState == .syncing {
                     emitState(.offline)
                 }
-                await onBackgroundSyncCompleted?()
+                if let onBackgroundSyncCompleted {
+                    await onBackgroundSyncCompleted()
+                } else if appliedAny {
+                    _ = try? await core.refreshWidgetSnapshot(reloadTimelines: false)
+                }
             }
             return !Task.isCancelled
         } catch {
+            if appliedAny {
+                _ = try? await core.refreshWidgetSnapshot(reloadTimelines: false)
+            }
             // Running out of background time or switching to another Worker is not a sync error worth showing.
             emitState(Task.isCancelled || error is CancellationError ? .offline : .error(error.localizedDescription))
             return false
@@ -685,66 +717,21 @@ public final class SyncCoordinator {
             return (now - lastMs) >= Self.exchangeRateThrottleMs
         }
 
-        var updatedRate: Double?
-        if force || ((bootstrap?.preferences.exchangeRateAuto ?? false) && needsSync(bootstrap?.preferences.lastRateSyncAtMs)) {
-            updatedRate = await fetchAndApplyExchangeRate(nowMs: now)
-        }
+        let shouldSyncRate = force || ((bootstrap?.preferences.exchangeRateAuto ?? false) && needsSync(bootstrap?.preferences.lastRateSyncAtMs))
+        let shouldSyncPricing = force || ((bootstrap?.preferences.autoSyncPricing ?? false) && needsSync(bootstrap?.preferences.lastPricingSyncAtMs))
+        let shouldSyncSubs = force || ((bootstrap?.preferences.autoSyncPricing ?? false) && needsSync(bootstrap?.preferences.lastSubscriptionSyncAtMs))
 
-        var updatedPricing: UInt64?
-        if force || ((bootstrap?.preferences.autoSyncPricing ?? false) && needsSync(bootstrap?.preferences.lastPricingSyncAtMs)) {
-            let effectiveDate = TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(now) / 1000.0))
-            let pricingSources: [(String, String)] = [
-                ("models_dev", "https://models.dev/api.json"),
-                ("litellm", "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")
-            ]
-            for (source, urlString) in pricingSources {
-                guard let url = URL(string: urlString) else { continue }
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 20
-                guard let (data, response) = try? await session.data(for: req),
-                      let http = response as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode),
-                      let bodyText = String(data: data, encoding: .utf8),
-                      let count = try? await core.applyPricingCatalogPayload(
-                          source: source,
-                          bodyJSON: bodyText,
-                          effectiveDate: effectiveDate,
-                          nowMs: now
-                      ),
-                      count > 0 else {
-                    continue
-                }
-                updatedPricing = count
-                break
-            }
-        }
+        async let rateTask: Double? = shouldSyncRate
+            ? fetchAndApplyExchangeRate(nowMs: now)
+            : nil
+        async let pricingTask: UInt64? = shouldSyncPricing
+            ? fetchAndApplyPricingCatalog(nowMs: now)
+            : nil
+        async let subsTask: UInt64? = shouldSyncSubs
+            ? fetchAndApplySubscriptionCatalog(nowMs: now)
+            : nil
 
-        var updatedSubscriptions: UInt64?
-        if force || ((bootstrap?.preferences.autoSyncPricing ?? false) && needsSync(bootstrap?.preferences.lastSubscriptionSyncAtMs)) {
-            let subURLs = [
-                "https://asecond001.github.io/ai-subscription-catalog/v1/plans.json",
-                "https://cdn.jsdelivr.net/gh/asecond001/ai-subscription-catalog@main/catalog/subscription-plans.json",
-                "https://raw.githubusercontent.com/asecond001/ai-subscription-catalog/main/catalog/subscription-plans.json"
-            ]
-            for urlString in subURLs {
-                guard let url = URL(string: urlString) else { continue }
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 15
-                guard let (data, response) = try? await session.data(for: req),
-                      let http = response as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode),
-                      let bodyText = String(data: data, encoding: .utf8),
-                      let count = try? await core.applySubscriptionCatalogPayload(
-                          bodyJSON: bodyText,
-                          nowMs: now
-                      ),
-                      count > 0 else {
-                    continue
-                }
-                updatedSubscriptions = count
-                break
-            }
-        }
+        let (updatedRate, updatedPricing, updatedSubscriptions) = await (rateTask, pricingTask, subsTask)
 
         if updatedRate != nil || updatedPricing != nil || updatedSubscriptions != nil {
             await onDataUpdated?()
@@ -754,6 +741,60 @@ public final class SyncCoordinator {
             pricingCount: updatedPricing,
             subscriptionCount: updatedSubscriptions
         )
+    }
+
+    private func fetchAndApplyPricingCatalog(nowMs now: Int64) async -> UInt64? {
+        let effectiveDate = TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(now) / 1000.0))
+        let pricingSources: [(String, String)] = [
+            ("models_dev", "https://models.dev/api.json"),
+            ("litellm", "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")
+        ]
+        for (source, urlString) in pricingSources {
+            guard let url = URL(string: urlString) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 20
+            guard let (data, response) = try? await session.data(for: req),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let bodyText = String(data: data, encoding: .utf8),
+                  let count = try? await core.applyPricingCatalogPayload(
+                      source: source,
+                      bodyJSON: bodyText,
+                      effectiveDate: effectiveDate,
+                      nowMs: now
+                  ),
+                  count > 0 else {
+                continue
+            }
+            return count
+        }
+        return nil
+    }
+
+    private func fetchAndApplySubscriptionCatalog(nowMs now: Int64) async -> UInt64? {
+        let subURLs = [
+            "https://asecond001.github.io/ai-subscription-catalog/v1/plans.json",
+            "https://cdn.jsdelivr.net/gh/asecond001/ai-subscription-catalog@main/catalog/subscription-plans.json",
+            "https://raw.githubusercontent.com/asecond001/ai-subscription-catalog/main/catalog/subscription-plans.json"
+        ]
+        for urlString in subURLs {
+            guard let url = URL(string: urlString) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            guard let (data, response) = try? await session.data(for: req),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let bodyText = String(data: data, encoding: .utf8),
+                  let count = try? await core.applySubscriptionCatalogPayload(
+                      bodyJSON: bodyText,
+                      nowMs: now
+                  ),
+                  count > 0 else {
+                continue
+            }
+            return count
+        }
+        return nil
     }
 
     public static func balanceEndpoints(for providerId: String, apiKey: String = "") -> [String] {
@@ -1280,9 +1321,17 @@ public final class SyncCoordinator {
         // `@Sendable` keeps this handler nonisolated: the system calls it on a background queue, and a
         // MainActor-inferred closure would trip Swift 6's runtime isolation check (dispatch_assert_queue crash).
         pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
-            guard path.status == .satisfied else { return }
+            let satisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
-                guard let self, self.isForeground else { return }
+                guard let self else { return }
+                let wasOffline = !self.isNetworkSatisfied
+                self.isNetworkSatisfied = satisfied
+                guard satisfied, self.isForeground else { return }
+                if wasOffline, let target = self.liveTarget, !self.isLiveConnected {
+                    // Restart the live channel immediately instead of sitting in exponential backoff.
+                    self.liveTarget = nil
+                    self.updateLiveChannel(target)
+                }
                 await self.pullIncremental(silent: true)
             }
         }

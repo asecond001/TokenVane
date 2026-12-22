@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -7,25 +7,26 @@ use std::time::UNIX_EPOCH;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use tokvane_core::domain::{
-    is_session_name, IngestionCursor, NormalizedUsageEvent, ObservedRateLimitWindow, ProviderBalanceSnapshot,
-    SessionTitleRecord,
+    is_session_name, CursorResumeMeta, IngestionCursor, NormalizedUsageEvent,
+    ObservedRateLimitWindow, ProviderBalanceSnapshot, SessionTitleRecord,
 };
 use tokvane_core::Storage;
 
 use crate::error::CollectorResult;
-use crate::providers::{may_hold_session_name, FileParseContext, ProviderLogParser};
+use crate::providers::{bytes_contains, may_hold_session_name, FileParseContext, ProviderLogParser};
 
-const FLUSH_BATCH_EVENTS: usize = 2_000;
+const FLUSH_BATCH_EVENTS: usize = 4_000;
 const READ_BUF_CAPACITY: usize = 64 * 1024;
 const WARMUP_TAIL_BYTES: u64 = 64 * 1024;
 const HEADER_SCAN_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const HEADER_SCAN_MAX_LINES: usize = 256;
-const MAX_CACHED_PARSE_CONTEXTS: usize = 16;
+const MAX_CACHED_PARSE_CONTEXTS: usize = 128;
 
 /// Cursor lookup strategy for incremental tailing.
 pub enum CursorLookup<'a> {
     QueryStorage,
     Preloaded(Option<&'a IngestionCursor>),
+    PreloadedWithMeta(Option<(&'a IngestionCursor, &'a CursorResumeMeta)>),
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +59,11 @@ pub struct TailCache {
 impl TailCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn prune_missing_paths(&mut self, live_paths: &HashSet<String>) {
+        self.stat_cache.retain(|k, _| live_paths.contains(k));
+        self.parse_contexts.retain(|k, _| live_paths.contains(k));
     }
 
     fn is_unchanged(
@@ -265,26 +271,57 @@ pub fn tail_file_incremental_cached(
     mut cache: Option<&mut TailCache>,
 ) -> CollectorResult<TailFileOutcome> {
     let source_path = path.to_string_lossy().to_string();
-    let existing_cursor: Option<IngestionCursor> = match cursor_lookup {
-        CursorLookup::QueryStorage => storage.get_cursor(&source_path)?,
-        CursorLookup::Preloaded(opt) => opt.cloned(),
-    };
+    let (existing_cursor, existing_meta): (Option<IngestionCursor>, Option<CursorResumeMeta>) =
+        match cursor_lookup {
+            CursorLookup::QueryStorage => match storage.get_cursor_with_resume_meta(&source_path)? {
+                Some((cur, meta)) => (Some(cur), Some(meta)),
+                None => (None, None),
+            },
+            CursorLookup::Preloaded(opt) => (opt.cloned(), None),
+            CursorLookup::PreloadedWithMeta(opt) => match opt {
+                Some((cur, meta)) => (Some(cur.clone()), Some(meta.clone())),
+                None => (None, None),
+            },
+        };
 
-    if let Some(ref c) = cache {
+    // Fast path: check in-memory TailCache OR persisted cursor stat metadata via a single stat()
+    // so unchanged historical logs never need open() + read() + SHA-256 on startup or sweeps.
+    if existing_cursor.is_some() && (cache.is_some() || existing_meta.is_some()) {
         let meta = std::fs::metadata(path)?;
         let file_len = meta.len();
         if file_len == 0 {
             return Ok(TailFileOutcome::default());
         }
         let (mtime_ns, created_ns) = meta_timestamps_ns(&meta);
-        if c.is_unchanged(
-            &source_path,
-            file_len,
-            mtime_ns,
-            created_ns,
-            existing_cursor.as_ref(),
-        ) {
-            return Ok(TailFileOutcome::default());
+        if let Some(ref c) = cache {
+            if c.is_unchanged(
+                &source_path,
+                file_len,
+                mtime_ns,
+                created_ns,
+                existing_cursor.as_ref(),
+            ) {
+                return Ok(TailFileOutcome::default());
+            }
+        }
+        if let (Some(cur), Some(rmeta)) = (existing_cursor.as_ref(), existing_meta.as_ref()) {
+            if rmeta.file_len == Some(file_len)
+                && rmeta.mtime_ns == Some(mtime_ns)
+                && rmeta.created_ns == Some(created_ns)
+                && cur.byte_offset >= file_len
+            {
+                if let Some(ref mut c) = cache {
+                    c.record_stat(
+                        &source_path,
+                        file_len,
+                        mtime_ns,
+                        created_ns,
+                        &cur.file_identity,
+                        cur.byte_offset,
+                    );
+                }
+                return Ok(TailFileOutcome::default());
+            }
         }
     }
 
@@ -329,6 +366,25 @@ pub fn tail_file_incremental_cached(
             c.take_matching_context(&source_path, &file_identity, start_offset, device_id)
         }) {
             cached_ctx
+        } else if let Some(resume_json) = existing_meta
+            .as_ref()
+            .and_then(|m| m.resume_state_json.as_deref())
+        {
+            // Fast O(1) cold resume: restore durable parser state and replay ONLY the final
+            // <=64 KB slice before `start_offset` to rebuild transient streaming/delta state.
+            let mut restored = FileParseContext {
+                file_path: source_path.clone(),
+                device_id: device_id.to_string(),
+                ..Default::default()
+            };
+            if restored.apply_resume_state_json(resume_json) && restored.line_number > 0 {
+                replay_trailing_warmup_only(&mut file, parser, start_offset, &mut raw_buf, &mut restored)?;
+                restored
+            } else {
+                let mut rebuilt = parser.init_context(path, device_id);
+                reconstruct_context_to_offset(&mut file, parser, start_offset, &mut raw_buf, &mut rebuilt)?;
+                rebuilt
+            }
         } else {
             let mut rebuilt = parser.init_context(path, device_id);
             reconstruct_context_to_offset(&mut file, parser, start_offset, &mut raw_buf, &mut rebuilt)?;
@@ -340,6 +396,9 @@ pub fn tail_file_incremental_cached(
         }
         parser.init_context(path, device_id)
     };
+    // Refresh Cindy Codex login-sharing status once per incremental read pass (not per line)
+    // so account switches or auth.json relinks take effect immediately while keeping path checks cached.
+    ctx.codex_shared_since_ms = None;
 
     file.seek(SeekFrom::Start(start_offset))?;
     let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, file);
@@ -349,7 +408,7 @@ pub fn tail_file_incremental_cached(
     let mut events_inserted = 0usize;
     let mut events_deduplicated = 0usize;
     let mut rate_limits_updated = 0usize;
-    let mut last_trimmed_bytes: Vec<u8> = Vec::new();
+    let mut last_line_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut has_new_line_hash = false;
 
     let mut pending_events: Vec<NormalizedUsageEvent> = Vec::with_capacity(FLUSH_BATCH_EVENTS);
@@ -372,11 +431,6 @@ pub fn tail_file_incremental_cached(
         lines_processed += 1;
 
         let line_str = String::from_utf8_lossy(&raw_buf);
-        let trimmed = line_str.trim();
-        last_trimmed_bytes.clear();
-        last_trimmed_bytes.extend_from_slice(trimmed.as_bytes());
-        has_new_line_hash = true;
-
         let prev_cycle_before_line = ctx.last_long_cycle_reset_ms;
         if let Some(parsed) = parser.parse_line(&line_str, &mut ctx) {
             if let Some(ev) = parsed.event {
@@ -474,13 +528,19 @@ pub fn tail_file_incremental_cached(
                 }
             }
         }
+        drop(line_str);
+        // Zero-copy swap so we only trim & hash the final line once per batch flush.
+        std::mem::swap(&mut raw_buf, &mut last_line_buf);
+        has_new_line_hash = true;
+
         if let Some(title_rec) = ctx.take_session_title_record(parser.provider_id()) {
             pending_titles.push(title_rec);
         }
 
         if pending_events.len() >= FLUSH_BATCH_EVENTS {
             if has_new_line_hash {
-                last_line_hash = sha256_hex(&last_trimmed_bytes);
+                let trimmed = String::from_utf8_lossy(&last_line_buf);
+                last_line_hash = sha256_hex(trimmed.trim().as_bytes());
                 has_new_line_hash = false;
             }
             let batch_events = parser.finalize_batch(std::mem::take(&mut pending_events));
@@ -495,9 +555,16 @@ pub fn tail_file_incremental_cached(
                 last_line_hash: last_line_hash.clone(),
                 updated_at_ms: Utc::now().timestamp_millis(),
             };
-            let outcome = storage.ingest_events_with_cursor_and_titles(
+            let resume_meta = CursorResumeMeta {
+                file_len: Some(file_len),
+                mtime_ns: Some(mtime_ns),
+                created_ns: Some(created_ns),
+                resume_state_json: ctx.to_resume_state_json(),
+            };
+            let outcome = storage.ingest_events_with_cursor_meta_and_titles(
                 &batch_events,
                 Some(&cursor),
+                Some(&resume_meta),
                 &batch_rates,
                 &batch_titles,
             )?;
@@ -522,7 +589,8 @@ pub fn tail_file_incremental_cached(
         || latest_balance.is_some()
     {
         if has_new_line_hash {
-            last_line_hash = sha256_hex(&last_trimmed_bytes);
+            let trimmed = String::from_utf8_lossy(&last_line_buf);
+            last_line_hash = sha256_hex(trimmed.trim().as_bytes());
         }
         let final_events = parser.finalize_batch(pending_events);
         let final_rate_count = pending_rates.len();
@@ -534,9 +602,16 @@ pub fn tail_file_incremental_cached(
             last_line_hash,
             updated_at_ms: Utc::now().timestamp_millis(),
         };
-        let outcome = storage.ingest_events_with_cursor_and_titles(
+        let resume_meta = CursorResumeMeta {
+            file_len: Some(file_len),
+            mtime_ns: Some(mtime_ns),
+            created_ns: Some(created_ns),
+            resume_state_json: ctx.to_resume_state_json(),
+        };
+        let outcome = storage.ingest_events_with_cursor_meta_and_titles(
             &final_events,
             Some(&cursor),
+            Some(&resume_meta),
             &pending_rates,
             &pending_titles,
         )?;
@@ -619,6 +694,68 @@ pub(crate) fn read_session_names(
     names
 }
 
+/// Replay only the final <=64 KB before `start_offset` when durable parser state was restored
+/// from SQLite, preserving exact `line_number` and transient turn/delta state in O(1) time.
+fn replay_trailing_warmup_only(
+    file: &mut File,
+    parser: &dyn ProviderLogParser,
+    start_offset: u64,
+    raw_buf: &mut Vec<u8>,
+    ctx: &mut FileParseContext,
+) -> CollectorResult<()> {
+    let target_line_number = ctx.line_number;
+    let saved_title = ctx.session_title.clone();
+    let saved_emitted_sid = ctx.last_emitted_title_session_id.clone();
+    let saved_codex_totals = ctx.last_codex_totals;
+    let saved_context_tokens = ctx.last_context_tokens;
+
+    let mut warmup_pos = start_offset.saturating_sub(WARMUP_TAIL_BYTES);
+    file.seek(SeekFrom::Start(warmup_pos))?;
+    let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
+    if warmup_pos > 0 {
+        raw_buf.clear();
+        let skipped = reader.read_until(b'\n', raw_buf)?;
+        if skipped == 0 || warmup_pos + (skipped as u64) > start_offset {
+            ctx.line_number = target_line_number;
+            return Ok(());
+        }
+        warmup_pos += skipped as u64;
+    }
+
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    while warmup_pos < start_offset {
+        raw_buf.clear();
+        let n = reader.read_until(b'\n', raw_buf)?;
+        if n == 0 || warmup_pos + (n as u64) > start_offset || !raw_buf.ends_with(b"\n") {
+            break;
+        }
+        warmup_pos += n as u64;
+        lines.push(raw_buf.clone());
+    }
+
+    ctx.line_number = target_line_number.saturating_sub(lines.len() as u64);
+    ctx.lock_non_explicit_title = true;
+    for line_bytes in &lines {
+        let line_str = String::from_utf8_lossy(line_bytes);
+        let _ = parser.parse_line(&line_str, ctx);
+    }
+    ctx.line_number = target_line_number;
+    // Preserve persisted final cumulative baselines so partial warmup windows never regress them
+    // to an earlier intermediate line or lose them after >64 KB of non-usage log output.
+    if saved_codex_totals.is_some() {
+        ctx.last_codex_totals = saved_codex_totals;
+    }
+    if saved_context_tokens.is_some() {
+        ctx.last_context_tokens = saved_context_tokens;
+    }
+    // Restore persisted title dirty/emitted tracking so warmup replay does not re-emit unchanged titles.
+    if ctx.session_title == saved_title {
+        ctx.session_title_dirty = false;
+        ctx.last_emitted_title_session_id = saved_emitted_sid;
+    }
+    Ok(())
+}
+
 fn reconstruct_context_to_offset(
     file: &mut File,
     parser: &dyn ProviderLogParser,
@@ -636,6 +773,8 @@ fn reconstruct_context_to_offset(
     // replays from there under real line numbers: parsers fall back to the line number for event
     // ids, and those must match the ids of a full read (or an earlier resume) of the same file.
     let mut warmup_from = (warmup_start == 0).then_some((0u64, 0u64));
+    let mut cumulative_at_warmup_start: Option<(Option<crate::providers::CodexRawTotals>, Option<i64>)> =
+        (warmup_start == 0).then_some((None, None));
     {
         let mut header_reader = BufReader::with_capacity(READ_BUF_CAPACITY, &mut *file);
         while header_pos < header_limit && header_lines < HEADER_SCAN_MAX_LINES {
@@ -646,11 +785,12 @@ fn reconstruct_context_to_offset(
             }
             header_pos += n as u64;
             header_lines += 1;
-            if warmup_from.is_none() && header_pos >= warmup_start {
-                warmup_from = Some((header_pos, header_lines as u64));
-            }
             let line_str = String::from_utf8_lossy(raw_buf);
             let _ = parser.parse_line(&line_str, ctx);
+            if warmup_from.is_none() && header_pos >= warmup_start {
+                warmup_from = Some((header_pos, header_lines as u64));
+                cumulative_at_warmup_start = Some((ctx.last_codex_totals, ctx.last_context_tokens));
+            }
             if !ctx.session_id.trim().is_empty()
                 && (ctx.session_title.is_some() || ctx.is_background_session)
                 && ctx.current_model.is_some()
@@ -665,8 +805,8 @@ fn reconstruct_context_to_offset(
     ctx.lock_non_explicit_title = true;
 
     // 1b. Fast byte pre-filtered scan across any gap [header_pos, warmup_start) so mid-file
-    // model switches or turn_context entries >64 KB before start_offset are never missed. Names are
-    // read too: the last one counts, and most tools log them without a time.
+    // model switches, turn_context, rate_limits, and cumulative token baselines >64 KB before
+    // start_offset are never missed on legacy cursors lacking `resume_state_json`.
     let mut scanned = (header_pos, header_lines as u64);
     if warmup_start > header_pos {
         file.seek(SeekFrom::Start(header_pos))?;
@@ -680,11 +820,13 @@ fn reconstruct_context_to_offset(
             }
             mid_pos += n as u64;
             scanned = (mid_pos, scanned.1 + 1);
-            let may_carry_model_or_quota = raw_buf.windows(12).any(|w| w == b"turn_context")
-                || raw_buf.windows(7).any(|w| w == b"\"model\"")
-                || raw_buf.windows(15).any(|w| w == b"Model Selection")
-                || raw_buf.windows(11).any(|w| w == b"rate_limits");
-            if may_carry_model_or_quota || may_hold_session_name(raw_buf) {
+            let may_carry_state = bytes_contains(raw_buf, b"turn_context")
+                || bytes_contains(raw_buf, b"\"model\"")
+                || bytes_contains(raw_buf, b"Model Selection")
+                || bytes_contains(raw_buf, b"rate_limits")
+                || bytes_contains(raw_buf, b"total_token_usage")
+                || bytes_contains(raw_buf, b"\"_usage\"");
+            if may_carry_state || may_hold_session_name(raw_buf) {
                 let line_str = String::from_utf8_lossy(raw_buf);
                 let _ = parser.parse_line(&line_str, ctx);
             } else if let Some(id) = parser.logged_session_id(raw_buf) {
@@ -695,14 +837,18 @@ fn reconstruct_context_to_offset(
     }
     ctx.lock_non_explicit_title = true;
 
-    // Clear transient timing/delta state before the trailing warmup slice right ahead of start_offset.
+    // Clear transient timing/turn state before the trailing warmup slice right ahead of
+    // start_offset, while preserving cumulative token baselines as of `warmup_pos` so lines
+    // >64 KB before `start_offset` never reset Codex/Kimi deltas on legacy v26 cursors.
     ctx.last_prompt_ts_ms = None;
     ctx.last_step_ts_ms = None;
     ctx.active_message_turns.clear();
-    ctx.last_codex_totals = None;
+    if let Some((codex_totals, context_tokens)) = cumulative_at_warmup_start {
+        ctx.last_codex_totals = codex_totals;
+        ctx.last_context_tokens = context_tokens;
+    }
     ctx.codex_first_output_ts_ms = None;
     ctx.codex_response_end_ts_ms = None;
-    ctx.last_context_tokens = None;
     ctx.pending_antigravity_event = None;
     ctx.pending_kimi_step_event = None;
     let (mut warmup_pos, lines_before_warmup) = warmup_from.unwrap_or(scanned);
@@ -1032,5 +1178,262 @@ mod tests {
         assert!(names(&parser, &kimi).is_empty());
         std::fs::write(session.join("state.json"), r#"{"title":"Name in Kimi"}"#).expect("write");
         assert_eq!(names(&parser, &kimi), [pair("kimi_code:k1", "Name in Kimi")]);
+    }
+
+    #[test]
+    fn codex_cold_resume_after_large_non_usage_gap_preserves_cumulative_delta() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("rollout-codex-gap.jsonl");
+        let parser = crate::providers::codex::CodexParser::new();
+
+        let header = r#"{"timestamp":"2026-12-20T10:00:00Z","type":"session_meta","payload":{"id":"codex-gap-1","cwd":"/repo/demo"}}"#;
+        let model = r#"{"timestamp":"2026-12-20T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#;
+        let first_usage = r#"{"timestamp":"2026-12-20T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100000,"cached_input_tokens":20000,"output_tokens":5000,"reasoning_output_tokens":1000}}}}"#;
+        let filler_payload = "x".repeat(4096);
+        let filler_line = format!(
+            r#"{{"timestamp":"2026-12-20T10:01:00Z","type":"event_msg","payload":{{"type":"agent_reasoning","text":"{filler_payload}"}}}}"#
+        );
+        let second_usage = r#"{"timestamp":"2026-12-20T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":101000,"cached_input_tokens":20000,"output_tokens":5200,"reasoning_output_tokens":1000}}}}"#;
+
+        // Place >80 KB of non-usage output BEFORE the saved cursor so `first_usage` sits
+        // strictly outside the 64 KB trailing warmup window on cold resume.
+        {
+            let mut f = std::fs::File::create(&log_path).expect("create log");
+            writeln!(f, "{header}").expect("write header");
+            writeln!(f, "{model}").expect("write model");
+            writeln!(f, "{first_usage}").expect("write first usage");
+            for _ in 0..20 {
+                writeln!(f, "{filler_line}").expect("write filler");
+            }
+        }
+        assert!(
+            std::fs::metadata(&log_path).expect("meta").len() > WARMUP_TAIL_BYTES + 16_384,
+            "filler must push first_usage well past the 64 KB warmup slice"
+        );
+
+        // First tail persists both the v27 cursor (`resume_state_json` populated) and a second DB
+        // simulating a legacy v26-upgraded cursor (`resume_state_json = NULL`).
+        let resumed_db = dir.path().join("resumed-v27.db");
+        let resumed_storage = Storage::open_file(&resumed_db).expect("resumed db");
+        let dev_resumed = resumed_storage.local_device().expect("dev").device_id;
+        let first = tail_file_incremental(&resumed_storage, &parser, &log_path, &dev_resumed)
+            .expect("first pass v27");
+        assert_eq!(first.events_inserted, 1);
+
+        let legacy_db = dir.path().join("resumed-v26-legacy.db");
+        let legacy_storage = Storage::open_file(&legacy_db).expect("legacy db");
+        let dev_legacy = legacy_storage.local_device().expect("dev").device_id;
+        let first_legacy = tail_file_incremental(&legacy_storage, &parser, &log_path, &dev_legacy)
+            .expect("first pass legacy");
+        assert_eq!(first_legacy.events_inserted, 1);
+        {
+            let conn = rusqlite::Connection::open(&legacy_db).expect("open legacy db");
+            conn.execute("UPDATE ingestion_cursors SET resume_state_json = NULL", [])
+                .expect("clear resume_state_json to simulate v26 upgrade");
+        }
+
+        // Now append a cumulative-only `total_token_usage` record (no `last_token_usage`).
+        {
+            let mut f = OpenOptions::new().append(true).open(&log_path).expect("append");
+            writeln!(f, "{second_usage}").expect("write second usage");
+        }
+
+        // Cold resume with no in-memory TailCache on BOTH v27 and v26-migrated cursors.
+        let second = tail_file_incremental(&resumed_storage, &parser, &log_path, &dev_resumed)
+            .expect("cold resume v27");
+        assert_eq!(second.events_inserted, 1);
+
+        let second_legacy =
+            tail_file_incremental(&legacy_storage, &parser, &log_path, &dev_legacy)
+                .expect("cold resume legacy v26");
+        assert_eq!(second_legacy.events_inserted, 1);
+
+        // Compare both cold-resume paths against a fresh continuous full-file parse.
+        let continuous_db = dir.path().join("continuous.db");
+        let continuous_storage = Storage::open_file(&continuous_db).expect("continuous db");
+        let dev_cont = continuous_storage.local_device().expect("dev").device_id;
+        let full = tail_file_incremental(&continuous_storage, &parser, &log_path, &dev_cont)
+            .expect("continuous parse");
+        assert_eq!(full.events_inserted, 2);
+
+        let totals = |db: &Path| -> (i64, i64, i64) {
+            let conn = rusqlite::Connection::open(db).expect("open db");
+            conn.query_row(
+                "SELECT COUNT(*), SUM(input_tokens + output_tokens + cache_read_tokens + reasoning_tokens), SUM(estimated_cost_micro_usd) FROM usage_events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("query totals")
+        };
+        let continuous_totals = totals(&continuous_db);
+        let resumed_totals = totals(&resumed_db);
+        let legacy_totals = totals(&legacy_db);
+
+        assert_eq!(resumed_totals, continuous_totals);
+        assert_eq!(legacy_totals, continuous_totals);
+        // Codex splits `cached` out of `input` and `reasoning` out of `output`,
+        // so total tokens across both events equals 101,000 + 5,200 = 106,200 (not 212,200).
+        assert_eq!(resumed_totals.0, 2);
+        assert_eq!(resumed_totals.1, 106_200);
+        assert_eq!(legacy_totals.0, 2);
+        assert_eq!(legacy_totals.1, 106_200);
+    }
+
+    #[test]
+    fn cindy_cached_context_refreshes_codex_shared_login_across_tail_passes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let own_home = dir.path().join(".codex");
+        let cindy_home = dir.path().join(".codex-cindy-test");
+        let sessions = cindy_home.join("sessions");
+        std::fs::create_dir_all(&own_home).expect("own home");
+        std::fs::create_dir_all(&sessions).expect("cindy sessions");
+        let own_auth = own_home.join("auth.json");
+        std::fs::write(&own_auth, r#"{"tokens":{"access_token":"own"}}"#).expect("own auth");
+
+        // Unconditionally verify that reusing a cached context resets `codex_shared_since_ms`
+        // at the start of every incremental read pass (even without symlink creation privileges).
+        let log_path = sessions.join("rollout-cindy-switch.jsonl");
+        let future_ts = "2099-01-01T00:00:00Z";
+        let mk_rate_line = |used: f64, sec: u32| {
+            format!(
+                r#"{{"timestamp":"2099-01-01T00:00:{sec:02}Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":{used},"window_minutes":300,"resets_at":4102462800}}}}}}}}"#
+            )
+        };
+        std::fs::write(
+            &log_path,
+            format!(
+                r#"{{"timestamp":"{future_ts}","type":"session_meta","payload":{{"id":"cindy-1","cwd":"/repo"}}}}"#
+            ) + "\n"
+                + &mk_rate_line(12.0, 1)
+                + "\n",
+        )
+        .expect("write log");
+
+        let parser = crate::providers::codex::CodexParser::with_own_home(own_home);
+        let storage = Storage::open_in_memory().expect("db");
+        let dev = storage.local_device().expect("dev").device_id;
+        let mut cache = TailCache::default();
+
+        // Inject a stale cached `Some(Some(0))` (falsely claiming shared login) into TailCache
+        // after an initial read with no symlink; the next pass must clear and re-evaluate it.
+        let initial = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("initial unshared pass");
+        assert_eq!(initial.rate_limits_updated, 0);
+        if let Some(cached) = cache
+            .parse_contexts
+            .get_mut(&log_path.to_string_lossy().to_string())
+        {
+            cached.ctx.codex_shared_since_ms = Some(Some(0));
+        }
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| writeln!(f, "{}", mk_rate_line(50.0, 2)))
+            .expect("append stale-cache test");
+        let refreshed = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("refreshed unshared pass");
+        assert_eq!(
+            refreshed.rate_limits_updated, 0,
+            "stale cached codex_shared_since_ms must be cleared on each incremental read pass"
+        );
+
+        let cindy_auth = cindy_home.join("auth.json");
+        let link_auth = |target: &Path, link: &Path| -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, link)
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(target, link)
+            }
+        };
+        match link_auth(&own_auth, &cindy_auth) {
+            Ok(()) => {}
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                eprintln!("skipping symlink assertions due to OS symlink privilege restriction: {err}");
+                return;
+            }
+            Err(err) => panic!("unexpected symlink creation error: {err}"),
+        }
+
+        // 1. Shared login -> quota reading belongs to user's own account.
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| writeln!(f, "{}", mk_rate_line(18.0, 3)))
+            .expect("append pass1");
+        let pass1 = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("pass1");
+        assert_eq!(pass1.rate_limits_updated, 1);
+
+        // 2. Switch Cindy to an independent auth.json while reusing the cached TailCache context.
+        std::fs::remove_file(&cindy_auth).expect("remove symlink");
+        std::fs::write(&cindy_auth, r#"{"tokens":{"access_token":"other-account"}}"#)
+            .expect("independent auth");
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| writeln!(f, "{}", mk_rate_line(88.0, 4)))
+            .expect("append pass2");
+        let pass2 = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("pass2");
+        assert_eq!(
+            pass2.rate_limits_updated, 0,
+            "switching away from shared auth.json must stop attributing quotas to own account"
+        );
+
+        // 3. Re-share login -> subsequent quota reading is accepted again.
+        std::fs::remove_file(&cindy_auth).expect("remove independent auth");
+        link_auth(&own_auth, &cindy_auth).expect("relink shared auth");
+        OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| writeln!(f, "{}", mk_rate_line(25.0, 5)))
+            .expect("append pass3");
+        let pass3 = tail_file_incremental_cached(
+            &storage,
+            &parser,
+            &log_path,
+            &dev,
+            CursorLookup::QueryStorage,
+            Some(&mut cache),
+        )
+        .expect("pass3");
+        assert_eq!(
+            pass3.rate_limits_updated, 1,
+            "re-sharing auth.json must resume attributing quotas to own account"
+        );
     }
 }

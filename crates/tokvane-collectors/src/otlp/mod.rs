@@ -129,8 +129,10 @@ async fn handle_otlp_metrics(
     State(state): State<OtlpState>,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    match ingest_otlp_metrics_payload(&state.storage, &payload) {
-        Ok(out) => (
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || ingest_otlp_metrics_payload(&storage, &payload)).await
+    {
+        Ok(Ok(out)) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "accepted": out.received,
@@ -138,9 +140,13 @@ async fn handle_otlp_metrics(
                 "deduplicated": out.deduplicated
             })),
         ),
-        Err(e) => (
+        Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("OTLP worker panicked: {e}") })),
         ),
     }
 }
@@ -149,8 +155,9 @@ async fn handle_otlp_logs(
     State(state): State<OtlpState>,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    match ingest_otlp_logs_payload(&state.storage, &payload) {
-        Ok(out) => (
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || ingest_otlp_logs_payload(&storage, &payload)).await {
+        Ok(Ok(out)) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "accepted": out.received,
@@ -158,9 +165,13 @@ async fn handle_otlp_logs(
                 "deduplicated": out.deduplicated
             })),
         ),
-        Err(e) => (
+        Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("OTLP worker panicked: {e}") })),
         ),
     }
 }

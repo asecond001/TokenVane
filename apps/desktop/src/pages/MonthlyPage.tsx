@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionMenu } from '../components/ActionMenu';
 import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
-import { ShareReceiptDialog } from '../components/ShareReceiptDialog';
 import { ActionNotice } from '../components/ActionNotice';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { TimeRangeControl } from '../components/TimeRangeControl';
+
+const ShareReceiptDialog = lazy(() =>
+  import('../components/ShareReceiptDialog').then((m) => ({ default: m.ShareReceiptDialog }))
+);
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 import {
   createColumnHelper,
@@ -39,6 +43,7 @@ import {
 import type { HeatmapDayCell, MonthlyDailyLedgerRow, MonthlyQuery } from '../types/ipc';
 
 const colHelper = createColumnHelper<MonthlyDailyLedgerRow>();
+const EMPTY_DAILY_LEDGER: MonthlyDailyLedgerRow[] = [];
 
 export function computeHeatmapIntensityLevels(cells: HeatmapDayCell[]): Map<string, number> {
   const levels = new Map<string, number>();
@@ -223,7 +228,23 @@ export function MonthlyPage() {
     currency,
     usdToCnyRate,
     tzOffsetMinutes,
-  } = useWorkspaceStore();
+    windowVisible,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      timePreset: s.timePreset,
+      customStartDate: s.customStartDate,
+      customEndDate: s.customEndDate,
+      customPrecise: s.customPrecise,
+      customStartMs: s.customStartMs,
+      customEndMs: s.customEndMs,
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      windowVisible: s.windowVisible,
+    }))
+  );
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
@@ -249,7 +270,7 @@ export function MonthlyPage() {
     queryKey: ['monthly', timePreset, customRangeKey, providerFilter, deviceFilter, tzOffsetMinutes],
     queryFn: () => ipc.getMonthly(buildQuery()),
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const costFormatter = useCallback(
@@ -314,10 +335,10 @@ export function MonthlyPage() {
     [heatmapWidth, heatmapRange.weeks]
   );
 
-  const heatmapOption = useMemo<EChartsOption>(() => {
+  const heatmapSeriesData = useMemo(() => {
     const cells = data?.heatmap_365d ?? [];
     const intensityLevels = computeHeatmapIntensityLevels(cells);
-    const seriesData = cells.map((c) => [
+    return cells.map((c) => [
       c.date,
       intensityLevels.get(c.date) ?? 0,
       c.total_tokens,
@@ -325,7 +346,9 @@ export function MonthlyPage() {
       c.top_model ?? '—',
       c.requests,
     ]);
+  }, [data?.heatmap_365d]);
 
+  const heatmapOption = useMemo<EChartsOption>(() => {
     return {
       backgroundColor: 'transparent',
       animationDuration: 280,
@@ -388,11 +411,11 @@ export function MonthlyPage() {
               borderWidth: 1.5,
             },
           },
-          data: seriesData,
+          data: heatmapSeriesData,
         },
       ],
     };
-  }, [data, currency, usdToCnyRate, chartTheme, heatmapLayout, heatmapRange]);
+  }, [heatmapSeriesData, currency, usdToCnyRate, chartTheme, heatmapLayout, heatmapRange]);
 
   const columns = useMemo(
     () => [
@@ -462,7 +485,7 @@ export function MonthlyPage() {
   );
 
   const table = useReactTable({
-    data: data?.daily_ledger ?? [],
+    data: data?.daily_ledger ?? EMPTY_DAILY_LEDGER,
     columns,
     state: { sorting },
     onSortingChange: setSorting,
@@ -556,13 +579,15 @@ export function MonthlyPage() {
 
       <ActionNotice text={exportNotice} kind="success" onClose={clearExportNotice} />
       {shareOpen && data && (
-        <ShareReceiptDialog
-          report={data}
-          currency={currency}
-          usdToCnyRate={usdToCnyRate}
-          periodLabel={spanLabel}
-          onClose={closeShare}
-        />
+        <Suspense fallback={null}>
+          <ShareReceiptDialog
+            report={data}
+            currency={currency}
+            usdToCnyRate={usdToCnyRate}
+            periodLabel={spanLabel}
+            onClose={closeShare}
+          />
+        </Suspense>
       )}
 
       <StatStrip>
@@ -819,7 +844,7 @@ export function MonthlyPage() {
                 {table.getRowModel().rows.map((row) => (
                   <tr
                     key={row.id}
-                    className="row-interactive"
+                    className="row-interactive cv-table-row"
                     style={{ borderBottom: '1px solid var(--border-hairline)' }}
                   >
                     {row.getVisibleCells().map((cell) => (
@@ -884,11 +909,12 @@ export function MonthlyPage() {
                   style={{ backgroundColor: 'var(--border-hairline)' }}
                 >
                   <div
-                    className="h-full rounded-full"
+                    className="h-full w-full rounded-full"
                     style={{
-                      width: `${apiBarWidth}%`,
+                      transform: `scaleX(${Math.max(0, Math.min(1, apiBarWidth / 100))})`,
+                      transformOrigin: 'left center',
                       backgroundColor: 'var(--accent-emerald)',
-                      transition: 'width 280ms cubic-bezier(0.16, 1, 0.3, 1)',
+                      transition: 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
                   />
                 </div>
@@ -909,11 +935,12 @@ export function MonthlyPage() {
                   style={{ backgroundColor: 'var(--border-hairline)' }}
                 >
                   <div
-                    className="h-full rounded-full"
+                    className="h-full w-full rounded-full"
                     style={{
-                      width: `${feeBarWidth}%`,
+                      transform: `scaleX(${Math.max(0, Math.min(1, feeBarWidth / 100))})`,
+                      transformOrigin: 'left center',
                       backgroundColor: 'var(--accent-primary)',
-                      transition: 'width 280ms cubic-bezier(0.16, 1, 0.3, 1)',
+                      transition: 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
                   />
                 </div>

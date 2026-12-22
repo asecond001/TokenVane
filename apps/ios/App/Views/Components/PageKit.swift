@@ -267,13 +267,14 @@ struct Headline: View {
 
 /// "↑ 12.4% vs yesterday"; nothing when there is no earlier period to compare with.
 struct ChangeText: View {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
     let percent: Double?
     let reference: String
 
     var body: some View {
         if let percent, percent.isFinite {
             let arrow = percent > 0 ? "↑ " : percent < 0 ? "↓ " : ""
-            let amount = String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), abs(percent))
+            let amount = String(format: "%.1f%%", locale: Self.posixLocale, abs(percent))
             Text("\(Text(arrow + amount).fontWeight(.semibold).foregroundStyle(.primary)) \(reference)")
                 .monospacedDigit()
                 .accessibilityLabel(percent == 0
@@ -297,8 +298,16 @@ extension TokenVaneFormatters {
     /// Window names with room to spell out the unit: "5h" becomes "5 小时".
     static func windowTitle(_ raw: String) -> String {
         let label = formatWindowLabel(raw)
-        guard let match = label.wholeMatch(of: /(\d+)\s*([hHdD])/), let count = Int64(match.1) else { return label }
-        return match.2.lowercased() == "h"
+        guard let unit = label.last, unit == "h" || unit == "H" || unit == "d" || unit == "D" else {
+            return label
+        }
+        let prefix = label.dropLast().trimmingCharacters(in: .whitespaces)
+        guard !prefix.isEmpty,
+              prefix.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
+              let count = Int64(prefix) else {
+            return label
+        }
+        return (unit == "h" || unit == "H")
             ? L10n.trFormat("quota.window.hours", default: "%lld 小时", count)
             : L10n.trFormat("quota.window.days", default: "%lld 天", count)
     }
@@ -314,20 +323,30 @@ extension TokenVaneFormatters {
 /// "3 小时后重置", refreshed by the minute: calmer in a list than a ticking clock.
 struct ResetText: View {
     let resetsAtMs: Int64?
+    var now: Date? = nil
 
     var body: some View {
-        TimelineView(.everyMinute) { timeline in
-            if let resetsAtMs, resetsAtMs > 0 {
-                let date = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
-                if date.timeIntervalSince(timeline.date) < 60 {
-                    Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
-                } else {
-                    Text(L10n.trFormat("quota.resets_relative", default: "%@重置",
-                                       Self.formatter.localizedString(for: date, relativeTo: timeline.date)))
-                }
-            } else {
-                Text(L10n.tr("quota.new_cycle", default: "新周期"))
+        if let now {
+            content(at: now)
+        } else {
+            TimelineView(.everyMinute) { timeline in
+                content(at: timeline.date)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func content(at date: Date) -> some View {
+        if let resetsAtMs, resetsAtMs > 0 {
+            let target = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
+            if target.timeIntervalSince(date) < 60 {
+                Text(L10n.tr("quota.resetting_soon", default: "即将重置"))
+            } else {
+                Text(L10n.trFormat("quota.resets_relative", default: "%@重置",
+                                   Self.formatter.localizedString(for: target, relativeTo: date)))
+            }
+        } else {
+            Text(L10n.tr("quota.new_cycle", default: "新周期"))
         }
     }
 

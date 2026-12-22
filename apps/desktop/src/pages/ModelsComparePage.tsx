@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { TimeRangeControl } from '../components/TimeRangeControl';
@@ -31,8 +32,13 @@ import {
   useWorkspaceStore,
 } from '../stores/workspaceStore';
 import type { AnalyticsFilter } from '../types/ipc';
-import { ModelsPricingPage } from './ModelsPricingPage';
-import { SpeedLatencyPage } from './SpeedLatencyPage';
+
+const ModelsPricingPage = lazy(() =>
+  import('./ModelsPricingPage').then((m) => ({ default: m.ModelsPricingPage }))
+);
+const SpeedLatencyPage = lazy(() =>
+  import('./SpeedLatencyPage').then((m) => ({ default: m.SpeedLatencyPage }))
+);
 
 type CompareView = 'compare' | 'cost' | 'speed' | 'catalog';
 
@@ -86,9 +92,13 @@ export function ModelsComparePage() {
       </div>
 
       {view === 'compare' && <ComparisonView />}
-      {view === 'cost' && <ModelsPricingPage embedded view="efficiency" />}
-      {view === 'speed' && <SpeedLatencyPage embedded />}
-      {view === 'catalog' && <ModelsPricingPage embedded view="catalog" />}
+      {view !== 'compare' && (
+        <Suspense fallback={null}>
+          {view === 'cost' && <ModelsPricingPage embedded view="efficiency" />}
+          {view === 'speed' && <SpeedLatencyPage embedded />}
+          {view === 'catalog' && <ModelsPricingPage embedded view="catalog" />}
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -106,8 +116,25 @@ function ComparisonView() {
     tzOffsetMinutes,
     currency,
     usdToCnyRate,
+    windowVisible,
     getFilter,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      timePreset: s.timePreset,
+      customStartDate: s.customStartDate,
+      customEndDate: s.customEndDate,
+      customPrecise: s.customPrecise,
+      customStartMs: s.customStartMs,
+      customEndMs: s.customEndMs,
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      windowVisible: s.windowVisible,
+      getFilter: s.getFilter,
+    }))
+  );
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
@@ -115,16 +142,10 @@ function ComparisonView() {
   const [sortDesc, setSortDesc] = useState(true);
   const [priceBasis, setPriceBasis] = useState<PriceBasis>('actual');
 
-  const filter = useMemo(
-    () => getFilter(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timePreset, customRangeKey, providerFilter, deviceFilter]
-  );
-
-  // Same query keys as the 开销 / 速度 views so switching views reuses the cache.
+  // Same primitive query keys as the 开销 / 速度 views so switching views reuses the cache.
   const { data: models, isLoading: modelsLoading } = useQuery({
-    queryKey: ['models_pricing', filter],
-    queryFn: () => ipc.getModelsPricing(filter),
+    queryKey: ['models_pricing', timePreset, customRangeKey, providerFilter, deviceFilter, tzOffsetMinutes],
+    queryFn: () => ipc.getModelsPricing(getFilter()),
     placeholderData: keepPreviousData,
   });
   const { data: speed, isLoading: speedLoading } = useQuery({
@@ -142,7 +163,7 @@ function ComparisonView() {
       return ipc.getSpeedLatency(f);
     },
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const modelRows = useMemo(() => buildModelComparison(models, speed), [models, speed]);

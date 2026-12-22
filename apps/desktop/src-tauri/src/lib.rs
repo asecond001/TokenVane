@@ -148,26 +148,36 @@ pub fn run() {
                 refresh_rate::use_native_refresh_rate(&main);
             }
             let state = app.state::<AppState>();
-            if let Ok(prefs) = state.storage.get_preferences() {
+            let initial_otlp = if let Ok(prefs) = state.storage.get_preferences() {
+                state.set_minimize_to_tray(prefs.minimize_to_tray);
                 commands::apply_theme_to_app(app.handle(), &prefs.theme);
-                // Always build the floating window now (hidden unless enabled): creating
-                // it later, while the workspace is on screen, flashes the main window black.
+                // On Windows, prewarm the hidden floating WebView2 ahead of the first toggle to
+                // prevent a brief black flash on the main window. On macOS, skip prewarming when
+                // disabled to save ~40-100 MB RAM and avoid startup CPU contention.
                 let show_floating = prefs.floating_window_enabled;
                 let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if show_floating {
+                if show_floating {
+                    tauri::async_runtime::spawn(async move {
                         let _ = tray::set_floating_window_visible(&handle, true);
-                    } else {
+                    });
+                } else if cfg!(windows) {
+                    tauri::async_runtime::spawn(async move {
                         tray::prewarm_floating_window(&handle);
-                    }
-                });
-                if prefs.launch_at_startup {
-                    if let Err(err) = app.autolaunch().enable() {
-                        tracing::warn!("Failed to re-sync autostart on startup: {err}");
-                    }
+                    });
                 }
-            }
-            state.start_background_services(app.handle().clone());
+                if prefs.launch_at_startup {
+                    let autostart_handle = app.handle().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(err) = autostart_handle.autolaunch().enable() {
+                            tracing::warn!("Failed to re-sync autostart on startup: {err}");
+                        }
+                    });
+                }
+                Some((prefs.otlp_enabled, prefs.otlp_port))
+            } else {
+                None
+            };
+            state.start_background_services(app.handle().clone(), initial_otlp);
             // Safety fallback so the main window still reveals if WebView bootstrap stalls.
             let reveal_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -181,17 +191,15 @@ pub fn run() {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         let state = window.state::<AppState>();
-                        let minimize = state
-                            .storage
-                            .get_preferences()
-                            .map(|p| p.minimize_to_tray)
-                            .unwrap_or(true);
+                        let minimize = state.minimize_to_tray();
                         if minimize {
                             api.prevent_close();
                             tray::hide_main_window(window);
-                            let _ = window
-                                .app_handle()
-                                .emit_to("main", tray::MAIN_VISIBILITY_EVENT, false);
+                            if state.set_main_visible(false) {
+                                let _ = window
+                                    .app_handle()
+                                    .emit_to("main", tray::MAIN_VISIBILITY_EVENT, false);
+                            }
                         } else if cfg!(target_os = "macos") {
                             // The pre-built floating window would otherwise keep a windowless app
                             // in the Dock that can no longer reopen its workspace.
@@ -202,9 +210,12 @@ pub fn run() {
                         if window.is_visible().unwrap_or(false)
                             && !window.is_minimized().unwrap_or(false)
                         {
-                            let _ = window
-                                .app_handle()
-                                .emit_to("main", tray::MAIN_VISIBILITY_EVENT, true);
+                            let state = window.state::<AppState>();
+                            if state.set_main_visible(true) {
+                                let _ = window
+                                    .app_handle()
+                                    .emit_to("main", tray::MAIN_VISIBILITY_EVENT, true);
+                            }
                         }
                     }
                     WindowEvent::Resized(size) => {
@@ -212,11 +223,14 @@ pub fn run() {
                             && size.height > 0
                             && window.is_visible().unwrap_or(false)
                             && !window.is_minimized().unwrap_or(false);
-                        let _ = window.app_handle().emit_to(
-                            "main",
-                            tray::MAIN_VISIBILITY_EVENT,
-                            visible,
-                        );
+                        let state = window.state::<AppState>();
+                        if state.set_main_visible(visible) {
+                            let _ = window.app_handle().emit_to(
+                                "main",
+                                tray::MAIN_VISIBILITY_EVENT,
+                                visible,
+                            );
+                        }
                     }
                     _ => {}
                 }

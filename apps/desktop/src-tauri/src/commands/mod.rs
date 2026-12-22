@@ -114,28 +114,10 @@ fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
+use base64::Engine as _;
+
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    base64::engine::general_purpose::STANDARD.encode(input)
 }
 
 /// Whether `name` is one this app gives to stored pictures: `wallpaper_<digits>.<ext>`.
@@ -681,6 +663,7 @@ pub async fn update_preferences(
     }
 
     let updated = run_storage(&state, |s| Ok(s.get_preferences()?)).await?;
+    state.set_minimize_to_tray(updated.minimize_to_tray);
     if previous_device_name.as_deref() != Some(updated.device_display_name.as_str()) {
         state.sync_client.notify_force_push();
     } else {
@@ -1724,7 +1707,8 @@ pub async fn provision_cloud_sync_worker(
             .record_sync_error(None, Utc::now().timestamp_millis());
     }
 
-    let status = state.sync_client.status_view().map_err(IpcError::from)?;
+    let sync_for_status = state.sync_client.clone();
+    let status = run_blocking(move || sync_for_status.status_view().map_err(IpcError::from)).await?;
     let pairing = {
         let storage = state.storage.clone();
         let credentials = Arc::clone(&state.credentials);

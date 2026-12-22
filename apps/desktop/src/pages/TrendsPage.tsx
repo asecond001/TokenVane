@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import type { EChartsOption } from 'echarts';
 import { BarChart2, LineChart } from 'lucide-react';
 import { EChartBox } from '../components/EChartBox';
@@ -116,7 +117,23 @@ export function TrendsPage() {
     currency,
     usdToCnyRate,
     tzOffsetMinutes,
-  } = useWorkspaceStore();
+    windowVisible,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      timePreset: s.timePreset,
+      customStartDate: s.customStartDate,
+      customEndDate: s.customEndDate,
+      customPrecise: s.customPrecise,
+      customStartMs: s.customStartMs,
+      customEndMs: s.customEndMs,
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      windowVisible: s.windowVisible,
+    }))
+  );
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
@@ -154,11 +171,11 @@ export function TrendsPage() {
       return ipc.getTrends({ filter, granularity, dimension });
     },
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const isAllTime = timePreset === 'all';
-  const previousEnabled = comparePrevious && !isAllTime;
+  const previousEnabled = comparePrevious && !isAllTime && metric !== 'cache_hit';
 
   // Same span immediately before the current window (mirrors the backend's
   // comparison rows), used for the dashed "上一周期" overlay.
@@ -188,7 +205,7 @@ export function TrendsPage() {
     },
     enabled: previousEnabled,
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const effectiveGranularity: TrendGranularity = data?.effective_granularity ?? granularity;
@@ -273,7 +290,7 @@ export function TrendsPage() {
   ]);
 
   const previousOverlay = useMemo(() => {
-    if (!previousEnabled || !previousData || metric === 'cache_hit') return null;
+    if (!previousEnabled || !previousData) return null;
     const bucketCount = data?.buckets.length ?? 0;
     if (bucketCount === 0) return null;
     const source = activeFocusedKey

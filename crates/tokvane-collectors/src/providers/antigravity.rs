@@ -894,10 +894,16 @@ fn spawn_agy_cli_once(
                     match reader.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            let prev_len = buf.len();
                             buf.extend_from_slice(&chunk[..n]);
-                            let text = String::from_utf8_lossy(&buf);
-                            if stderr_indicates_interactive_auth_prompt(&text) {
-                                auth_flag_writer.store(true, Ordering::Release);
+                            if !auth_flag_writer.load(Ordering::Relaxed) {
+                                // Inspect only the newly read bytes plus a small overlap window
+                                // to catch phrases split across reads without O(N^2) scanning.
+                                let scan_start = prev_len.saturating_sub(128);
+                                let slice = String::from_utf8_lossy(&buf[scan_start..]);
+                                if stderr_indicates_interactive_auth_prompt(&slice) {
+                                    auth_flag_writer.store(true, Ordering::Release);
+                                }
                             }
                         }
                     }
@@ -1313,6 +1319,7 @@ impl ProviderLogParser for AntigravityParser {
             detected_plan_hint,
             session_title: initial_meta.initial_title,
             session_title_dirty: has_initial_title,
+            is_cindy_private_log: Some(cindy::is_private_log(path)),
             ..Default::default()
         };
         if initial_meta.is_background_session {
@@ -1323,7 +1330,10 @@ impl ProviderLogParser for AntigravityParser {
 
     fn parse_line(&self, line: &str, ctx: &mut FileParseContext) -> Option<ParsedLineResult> {
         let mut parsed = self.parse_step(line, ctx)?;
-        if cindy::is_private_log(Path::new(&ctx.file_path)) {
+        let is_private = *ctx
+            .is_cindy_private_log
+            .get_or_insert_with(|| cindy::is_private_log(Path::new(&ctx.file_path)));
+        if is_private {
             parsed.rate_limits.clear();
             parsed.event.as_ref()?;
         }

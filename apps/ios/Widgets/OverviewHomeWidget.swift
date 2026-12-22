@@ -32,7 +32,7 @@ public struct DashboardTimelineProvider: TimelineProvider {
         let base = loaded ?? .placeholder
         let isPlaceholder = (loaded == nil)
 
-        let nextRefresh = cal.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+        let nextRefresh = cal.date(byAdding: .hour, value: 1, to: now) ?? now.addingTimeInterval(3600)
         let nextMidnight = cal.nextDate(
             after: now,
             matching: DateComponents(hour: 0, minute: 0, second: 0),

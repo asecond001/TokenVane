@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
 
 use chrono::Utc;
 use tokvane_core::domain::{CatalogSyncResult, SubscriptionPlanTemplate};
@@ -26,7 +25,6 @@ pub const DEFAULT_SUBSCRIPTION_CATALOG_RAW_URL: &str =
 pub const RATE_SYNC_TTL_MS: i64 = 12 * 3_600_000;
 pub const PRICING_SYNC_TTL_MS: i64 = 24 * 3_600_000;
 pub const SUBSCRIPTION_SYNC_TTL_MS: i64 = 24 * 3_600_000;
-const CONNECT_TIMEOUT_SECS: u64 = 5;
 const REQUEST_TIMEOUT_SECS: u64 = 12;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -72,11 +70,7 @@ pub struct ReqwestTextFetcher {
 
 impl ReqwestTextFetcher {
     pub fn new() -> Result<Self, String> {
-        let client = crate::http_client_builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
-            .build()
+        let client = crate::shared_http_client(REQUEST_TIMEOUT_SECS)
             .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
         Ok(Self { client })
     }

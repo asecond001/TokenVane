@@ -220,6 +220,33 @@ public struct IslandContent: Sendable {
     }
 }
 
+private final class IslandResetFormatterCache: @unchecked Sendable {
+    static let shared = IslandResetFormatterCache()
+    private let lock = NSLock()
+    private var formatters: [String: DateFormatter] = [:]
+
+    func format(_ date: Date, locale: Locale, timeZone: TimeZone, template: String) -> String {
+        let key = "\(locale.identifier)|\(timeZone.identifier)|\(template)"
+        lock.lock()
+        defer { lock.unlock() }
+        let formatter: DateFormatter
+        if let existing = formatters[key] {
+            formatter = existing
+        } else {
+            let created = DateFormatter()
+            created.locale = locale
+            created.timeZone = timeZone
+            created.setLocalizedDateFormatFromTemplate(template)
+            if formatters.count >= 16 {
+                formatters.removeAll(keepingCapacity: true)
+            }
+            formatters[key] = created
+            formatter = created
+        }
+        return formatter.string(from: date)
+    }
+}
+
 public enum IslandReset: Equatable, Sendable {
     /// Under a day: the system keeps the clock running.
     case countdown(ClosedRange<Date>)
@@ -236,12 +263,9 @@ public enum IslandReset: Equatable, Sendable {
         } else if left < 86_400 {
             self = .countdown(now...resetsAt)
         } else {
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            formatter.timeZone = timeZone
             // A weekday is only unambiguous within the week. Beyond it the hour matters less than the room it takes.
-            formatter.setLocalizedDateFormatFromTemplate(left < 6 * 86_400 ? "EEEjmm" : "MMMd")
-            self = .moment(formatter.string(from: resetsAt))
+            let template = left < 6 * 86_400 ? "EEEjmm" : "MMMd"
+            self = .moment(IslandResetFormatterCache.shared.format(resetsAt, locale: locale, timeZone: timeZone, template: template))
         }
     }
 }

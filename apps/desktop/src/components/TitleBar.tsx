@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Minus,
   Square,
@@ -50,7 +51,7 @@ const THEME_LABELS: Record<ThemeMode, string> = {
 export function TitleBar({
   collectorWatching,
   isScanning,
-  livePulseSeq = 0,
+  livePulseSeq: livePulseSeqProp,
   floatingEnabled,
   onScanNow,
   onPersistCurrency,
@@ -61,18 +62,35 @@ export function TitleBar({
     deviceFilter,
     currency,
     theme,
+    storeLivePulseSeq,
     setProviderFilter,
     setDeviceFilter,
     setCurrency,
     setTheme,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      currency: s.currency,
+      theme: s.theme,
+      storeLivePulseSeq: s.livePulseSeq,
+      setProviderFilter: s.setProviderFilter,
+      setDeviceFilter: s.setDeviceFilter,
+      setCurrency: s.setCurrency,
+      setTheme: s.setTheme,
+    }))
+  );
+  const livePulseSeq = livePulseSeqProp ?? storeLivePulseSeq;
 
   const parentQueryClient = useContext(QueryClientContext);
   const fallbackQueryClient = useMemo(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-    []
+    () =>
+      parentQueryClient
+        ? null
+        : new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    [parentQueryClient]
   );
-  const queryClient = parentQueryClient ?? fallbackQueryClient;
+  const queryClient = parentQueryClient ?? fallbackQueryClient!;
 
   const { data: customRules = [] } = useQuery(
     {
@@ -96,6 +114,7 @@ export function TitleBar({
     {
       queryKey: ['floating-visible'],
       queryFn: () => ipc.getFloatingWindowVisible(),
+      enabled: floatingEnabled === undefined,
       staleTime: 5_000,
     },
     queryClient
@@ -137,7 +156,14 @@ export function TitleBar({
   }, [customRules]);
 
   const [livePulseActive, setLivePulseActive] = useState(false);
-  const updater = useUpdaterStore();
+  const updater = useUpdaterStore(
+    useShallow((s) => ({
+      status: s.status,
+      availableUpdate: s.availableUpdate,
+      downloadedBytes: s.downloadedBytes,
+      totalBytes: s.totalBytes,
+    }))
+  );
   const updateDownloadPercent =
     updater.totalBytes && updater.totalBytes > 0
       ? Math.min(100, (updater.downloadedBytes / updater.totalBytes) * 100)

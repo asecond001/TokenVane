@@ -34,12 +34,13 @@ export function InlineProgressBar({
       }}
     >
       <div
-        className="progress-fill h-full rounded-full"
+        className="progress-fill h-full w-full rounded-full"
         style={{
-          width: `${clamped}%`,
+          transform: `scaleX(${clamped / 100})`,
+          transformOrigin: 'left center',
           backgroundColor: fillColor,
           transition:
-            'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+            'transform 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 280ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       />
     </div>

@@ -167,7 +167,7 @@ public struct ModelsCompareView: View {
 
 extension AppStore {
     var modelComparison: [ModelComparisonRow] {
-        ModelComparisonBuilder.buildModelComparison(models: modelsReport, speed: speedReport)
+        cachedModelComparison
     }
 }
 

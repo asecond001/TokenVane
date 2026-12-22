@@ -1,4 +1,5 @@
-use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use std::collections::HashMap;
+use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 pub mod balance_parsers;
@@ -134,6 +135,157 @@ pub fn default_pricing_catalog() -> Vec<ModelPricingEntry> {
 /// 4. Provider-level `_default_<provider>` fallback.
 type PricingRank = (u8, u8, u8, usize);
 
+/// Pre-indexed pricing catalog for fast repeated lookups during ingestion and cost recomputation.
+#[derive(Debug, Clone)]
+pub struct PricingIndex {
+    entries: Vec<ModelPricingEntry>,
+    /// Lowercased `(model_pattern, provider_id, is_user_override, idx)` for non-default rules.
+    patterns: Vec<(String, String, bool, usize)>,
+    has_any_override: bool,
+    /// Fast exact-match lookup keyed by `provider_lower -> model_lower -> best catalog index`.
+    exact_by_provider: HashMap<String, HashMap<String, usize>>,
+    /// Fast exact-match lookup for cross-provider / wildcard fallback keyed by `model_lower` -> best index.
+    exact_cross_provider: HashMap<String, usize>,
+    /// `_default_<provider>` fallback index keyed by `provider_lower`.
+    default_by_provider: HashMap<String, usize>,
+    /// First entry per `provider_lower` as last-resort fallback.
+    first_by_provider: HashMap<String, usize>,
+}
+
+impl PricingIndex {
+    pub fn new(entries: Vec<ModelPricingEntry>) -> Self {
+        let mut patterns = Vec::with_capacity(entries.len());
+        let mut has_any_override = false;
+        let mut exact_by_provider: HashMap<String, HashMap<String, (PricingRank, usize)>> =
+            HashMap::new();
+        let mut exact_cross_provider: HashMap<String, (PricingRank, usize)> = HashMap::new();
+        let mut default_by_provider: HashMap<String, usize> = HashMap::new();
+        let mut first_by_provider: HashMap<String, usize> = HashMap::new();
+
+        for (idx, item) in entries.iter().enumerate() {
+            let pat_lower = item.model_pattern.trim().to_ascii_lowercase();
+            let prov_lower = item.provider_id.trim().to_ascii_lowercase();
+            if !prov_lower.is_empty() {
+                first_by_provider.entry(prov_lower.clone()).or_insert(idx);
+            }
+            if pat_lower.is_empty() {
+                continue;
+            }
+            if let Some(def_prov) = pat_lower.strip_prefix("_default_") {
+                default_by_provider.entry(def_prov.to_string()).or_insert(idx);
+                continue;
+            }
+            if item.is_user_override {
+                has_any_override = true;
+            }
+            let override_rank = u8::from(item.is_user_override);
+            let is_wildcard = prov_lower.is_empty() || prov_lower == "*";
+            if !is_wildcard {
+                let same_score: PricingRank = (override_rank, 1, 3, pat_lower.len());
+                let prov_map = exact_by_provider.entry(prov_lower.clone()).or_default();
+                match prov_map.get(&pat_lower) {
+                    Some((best, _)) if *best >= same_score => {}
+                    _ => {
+                        prov_map.insert(pat_lower.clone(), (same_score, idx));
+                    }
+                }
+            }
+            let cross_provider_rank = u8::from(is_wildcard);
+            let cross_score: PricingRank = (override_rank, cross_provider_rank, 3, pat_lower.len());
+            match exact_cross_provider.get(&pat_lower) {
+                Some((best, _)) if *best >= cross_score => {}
+                _ => {
+                    exact_cross_provider.insert(pat_lower.clone(), (cross_score, idx));
+                }
+            }
+            patterns.push((pat_lower, prov_lower, item.is_user_override, idx));
+        }
+
+        Self {
+            entries,
+            patterns,
+            has_any_override,
+            exact_by_provider: exact_by_provider
+                .into_iter()
+                .map(|(p, m)| (p, m.into_iter().map(|(k, (_, i))| (k, i)).collect()))
+                .collect(),
+            exact_cross_provider: exact_cross_provider
+                .into_iter()
+                .map(|(k, (_, i))| (k, i))
+                .collect(),
+            default_by_provider,
+            first_by_provider,
+        }
+    }
+
+    pub fn entries(&self) -> &[ModelPricingEntry] {
+        &self.entries
+    }
+
+    pub fn resolve(&self, provider_id: &str, model_id: &str) -> Option<&ModelPricingEntry> {
+        let model_trimmed = model_id.trim();
+        let prov_trimmed = provider_id.trim();
+        let model_lower = if model_trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(model_trimmed.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(model_trimmed)
+        };
+        let provider_lower = if prov_trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(prov_trimmed.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(prov_trimmed)
+        };
+
+        // Fast path: O(1) exact same-provider hit with zero heap allocations.
+        if let Some(&idx) = self
+            .exact_by_provider
+            .get(provider_lower.as_ref())
+            .and_then(|m| m.get(model_lower.as_ref()))
+        {
+            let entry = &self.entries[idx];
+            if entry.is_user_override || !self.has_any_override {
+                return Some(entry);
+            }
+        }
+
+        let mut best: Option<(PricingRank, usize)> = None;
+        for (pat_lower, item_prov, is_override, idx) in &self.patterns {
+            let match_kind = if model_lower.as_ref() == pat_lower.as_str() {
+                Some(3u8)
+            } else if model_lower.starts_with(pat_lower.as_str()) {
+                Some(2u8)
+            } else if model_lower.contains(pat_lower.as_str()) {
+                Some(1u8)
+            } else {
+                None
+            };
+            if let Some(kind) = match_kind {
+                let provider_match = item_prov.as_str() == provider_lower.as_ref()
+                    || item_prov.is_empty()
+                    || item_prov == "*";
+                let score = (u8::from(*is_override), u8::from(provider_match), kind, pat_lower.len());
+                if best.is_none_or(|(best_score, _)| score > best_score) {
+                    best = Some((score, *idx));
+                }
+            }
+        }
+
+        if let Some((_, idx)) = best {
+            return Some(&self.entries[idx]);
+        }
+
+        if let Some(&idx) = self.exact_cross_provider.get(model_lower.as_ref()) {
+            return Some(&self.entries[idx]);
+        }
+        if let Some(&idx) = self.default_by_provider.get(provider_lower.as_ref()) {
+            return Some(&self.entries[idx]);
+        }
+        self.first_by_provider
+            .get(provider_lower.as_ref())
+            .map(|&idx| &self.entries[idx])
+    }
+}
+
 pub fn resolve_pricing<'a>(
     catalog: &'a [ModelPricingEntry],
     provider_id: &str,
@@ -145,19 +297,27 @@ pub fn resolve_pricing<'a>(
     let mut best: Option<(PricingRank, &'a ModelPricingEntry)> = None;
 
     for item in catalog {
-        let pat_lower = item.model_pattern.trim().to_ascii_lowercase();
-        if pat_lower.is_empty() || pat_lower.starts_with("_default_") {
+        let pat_raw = item.model_pattern.trim();
+        if pat_raw.is_empty() {
+            continue;
+        }
+        let pat_lower = if pat_raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(pat_raw.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(pat_raw)
+        };
+        if pat_lower.starts_with("_default_") {
             continue;
         }
         let provider_match = item.provider_id.eq_ignore_ascii_case(&provider_lower)
             || item.provider_id.is_empty()
             || item.provider_id == "*";
 
-        let match_kind = if model_lower == pat_lower {
+        let match_kind = if model_lower == pat_lower.as_ref() {
             Some(3u8)
-        } else if model_lower.starts_with(&pat_lower) {
+        } else if model_lower.starts_with(pat_lower.as_ref()) {
             Some(2u8)
-        } else if model_lower.contains(&pat_lower) {
+        } else if model_lower.contains(pat_lower.as_ref()) {
             Some(1u8)
         } else {
             None
@@ -195,7 +355,8 @@ pub struct ComputedCost {
     pub cache_saved_micro_usd: i64,
 }
 
-/// Compute cost and prompt-cache savings using exact `rust_decimal::Decimal` arithmetic.
+/// Compute cost and prompt-cache savings using exact fixed-point integer arithmetic
+/// (equivalent to `Decimal` division by 1,000,000 with `MidpointAwayFromZero` rounding).
 pub fn compute_event_cost(
     pricing: &ModelPricingEntry,
     input_tokens: i64,
@@ -204,37 +365,72 @@ pub fn compute_event_cost(
     cache_write_tokens: i64,
     reasoning_tokens: i64,
 ) -> CoreResult<ComputedCost> {
-    let million = Decimal::from(ONE_MILLION);
+    const MILLION_128: i128 = ONE_MILLION as i128;
+    const HALF_MILLION_128: i128 = MILLION_128 / 2;
 
-    let term = |tokens: i64, rate_per_m: i64| -> Decimal {
-        let t = Decimal::from(tokens.max(0));
-        let r = Decimal::from(rate_per_m.max(0));
-        (t * r) / million
+    let term = |tokens: i64, rate_per_m: i64| -> i128 {
+        i128::from(tokens.max(0)) * i128::from(rate_per_m.max(0))
     };
 
-    let total_micro_dec = term(input_tokens, pricing.input_per_m_micro_usd)
-        + term(output_tokens, pricing.output_per_m_micro_usd)
-        + term(cache_read_tokens, pricing.cache_read_per_m_micro_usd)
-        + term(cache_write_tokens, pricing.cache_write_per_m_micro_usd)
-        + term(reasoning_tokens, pricing.reasoning_per_m_micro_usd);
-
-    let rounded_cost = total_micro_dec
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
-        .to_i64()
+    let total_raw = term(input_tokens, pricing.input_per_m_micro_usd)
+        .checked_add(term(output_tokens, pricing.output_per_m_micro_usd))
+        .and_then(|v| v.checked_add(term(cache_read_tokens, pricing.cache_read_per_m_micro_usd)))
+        .and_then(|v| v.checked_add(term(cache_write_tokens, pricing.cache_write_per_m_micro_usd)))
+        .and_then(|v| v.checked_add(term(reasoning_tokens, pricing.reasoning_per_m_micro_usd)))
+        .and_then(|v| v.checked_add(HALF_MILLION_128))
         .ok_or_else(|| CoreError::Validation("Cost overflowed i64 micro-USD".to_string()))?;
 
+    let rounded_cost = i64::try_from(total_raw / MILLION_128)
+        .map_err(|_| CoreError::Validation("Cost overflowed i64 micro-USD".to_string()))?;
+
     let saved_rate_diff =
-        (pricing.input_per_m_micro_usd - pricing.cache_read_per_m_micro_usd).max(0);
-    let saved_dec = term(cache_read_tokens, saved_rate_diff);
-    let rounded_saved = saved_dec
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
-        .to_i64()
-        .ok_or_else(|| CoreError::Validation("Cache savings overflowed i64 micro-USD".to_string()))?;
+        (i128::from(pricing.input_per_m_micro_usd.max(0))
+            - i128::from(pricing.cache_read_per_m_micro_usd.max(0)))
+        .max(0);
+    let saved_raw = (i128::from(cache_read_tokens.max(0)) * saved_rate_diff)
+        .checked_add(HALF_MILLION_128)
+        .ok_or_else(|| {
+            CoreError::Validation("Cache savings overflowed i64 micro-USD".to_string())
+        })?;
+    let rounded_saved = i64::try_from(saved_raw / MILLION_128).map_err(|_| {
+        CoreError::Validation("Cache savings overflowed i64 micro-USD".to_string())
+    })?;
 
     Ok(ComputedCost {
         estimated_cost_micro_usd: rounded_cost,
         cache_saved_micro_usd: rounded_saved,
     })
+}
+
+/// Enrich a `NormalizedUsageEvent` with calculated cost and cache savings using a pre-indexed catalog.
+pub fn apply_pricing_to_event_indexed(
+    event: &mut NormalizedUsageEvent,
+    catalog: &PricingIndex,
+) -> CoreResult<()> {
+    if event.observable_only && event.total_tokens() == 0 {
+        event.estimated_cost_micro_usd = 0;
+        event.cache_saved_micro_usd = 0;
+        return Ok(());
+    }
+
+    let Some(rule) = catalog.resolve(&event.provider_id, &event.model_id) else {
+        event.estimated_cost_micro_usd = 0;
+        event.cache_saved_micro_usd = 0;
+        return Ok(());
+    };
+
+    let computed = compute_event_cost(
+        rule,
+        event.input_tokens,
+        event.output_tokens,
+        event.cache_read_tokens,
+        event.cache_write_tokens,
+        event.reasoning_tokens,
+    )?;
+
+    event.estimated_cost_micro_usd = computed.estimated_cost_micro_usd;
+    event.cache_saved_micro_usd = computed.cache_saved_micro_usd;
+    Ok(())
 }
 
 /// Enrich a `NormalizedUsageEvent` with calculated cost and cache savings.

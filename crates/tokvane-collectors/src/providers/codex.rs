@@ -498,14 +498,18 @@ impl CodexParser {
 
     /// Whether a quota reading logged at `read_at_ms` belongs to the user's own Codex account. In
     /// Cindy's logs that takes a login shared since before the reading, so an undated one never counts.
-    fn is_own_quota(&self, log: &Path, read_at_ms: Option<i64>) -> bool {
-        if !cindy::is_private_log(log) {
+    fn is_own_quota(&self, ctx: &mut FileParseContext, read_at_ms: Option<i64>) -> bool {
+        let is_private = *ctx
+            .is_cindy_private_log
+            .get_or_insert_with(|| cindy::is_private_log(Path::new(&ctx.file_path)));
+        if !is_private {
             return true;
         }
-        let shared_since = self
-            .own_home
-            .as_deref()
-            .and_then(|own| cindy::codex_login_shared_since(log, own));
+        let shared_since = *ctx.codex_shared_since_ms.get_or_insert_with(|| {
+            self.own_home
+                .as_deref()
+                .and_then(|own| cindy::codex_login_shared_since(Path::new(&ctx.file_path), own))
+        });
         matches!((shared_since, read_at_ms), (Some(since), Some(read_at)) if read_at >= since)
     }
 }
@@ -546,6 +550,16 @@ impl ProviderLogParser for CodexParser {
             .to_string();
         let meta = scan_initial_codex_metadata(path);
 
+        let is_private = cindy::is_private_log(path);
+        let shared_since = if is_private {
+            Some(
+                self.own_home
+                    .as_deref()
+                    .and_then(|own| cindy::codex_login_shared_since(path, own)),
+            )
+        } else {
+            None
+        };
         let mut ctx = FileParseContext {
             file_path: path.to_string_lossy().to_string(),
             device_id: device_id.to_string(),
@@ -553,6 +567,8 @@ impl ProviderLogParser for CodexParser {
             project_label: meta.project_label.unwrap_or_else(|| "workspace".to_string()),
             current_model: meta.model,
             session_title: meta.initial_title,
+            is_cindy_private_log: Some(is_private),
+            codex_shared_since_ms: shared_since,
             ..Default::default()
         };
         if meta.is_background {
@@ -692,8 +708,7 @@ impl CodexParser {
                     return None;
                 }
 
-                let (rate_limits, balance) =
-                    if self.is_own_quota(Path::new(&ctx.file_path), logged_at_ms) {
+                let (rate_limits, balance) = if self.is_own_quota(ctx, logged_at_ms) {
                         (
                             extract_rate_limits(payload, ts_ms),
                             extract_codex_credits(payload, ts_ms),

@@ -89,6 +89,7 @@ export function BackgroundImageDialog({
   const imageRef = useRef<HTMLImageElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const measuredInitialBrightnessRef = useRef(false);
 
   useEffect(() => {
     if (file) {
@@ -128,9 +129,21 @@ export function BackgroundImageDialog({
   }, [natural]);
 
   useEffect(() => {
+    measuredInitialBrightnessRef.current = false;
+  }, [src]);
+
+  useEffect(() => {
     const img = imageRef.current;
     if (!img || !natural) return;
-    setBrightness(measureCroppedBrightness(img, crop, frame));
+    if (!measuredInitialBrightnessRef.current) {
+      measuredInitialBrightnessRef.current = true;
+      setBrightness(measureCroppedBrightness(img, crop, frame));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setBrightness(measureCroppedBrightness(img, crop, frame));
+    }, 100);
+    return () => window.clearTimeout(timer);
   }, [natural, crop, frame]);
   // Keep the keyboard inside the dialog, and hand it back afterwards.
   useEffect(() => {

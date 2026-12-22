@@ -32,24 +32,27 @@ public struct QuotasAndModelsView: View {
         self.store = store
     }
 
-    private var isEmpty: Bool {
-        planGroups.isEmpty && store.localSubscriptions.isEmpty && visibleLocalPayg.isEmpty && filteredRemotePayg.isEmpty
-    }
-
     public var body: some View {
+        let subs = filteredSubscriptions
+        let groups = makePlanGroups(from: subs)
+        let localPayg = visibleLocalPayg
+        let remotePayg = filteredRemotePayg
+        let empty = groups.isEmpty && store.localSubscriptions.isEmpty && localPayg.isEmpty && remotePayg.isEmpty
+        let summary = empty ? nil : subscriptionSummary(from: subs)
+
         List {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !isEmpty {
+                    if let summary {
                         Text(L10n.trFormat("quotas.summary", default: "%lld 项订阅 · 每月 %@",
-                                           Int64(uniqueSubscriptionCount), store.money(totalMonthlyCommitmentMicroUsd)))
+                                           Int64(summary.count), store.money(summary.monthlyMicroUsd)))
                             .font(.subheadline)
                             .monospacedDigit()
                             .foregroundStyle(SemanticColors.textSecondary)
                     }
                     PageNotices(store: store, includesProvider: false)
                     LiveActivityFeedbackCard(store: store)
-                    if isEmpty {
+                    if empty {
                         EmptyPage(
                             icon: "creditcard",
                             title: L10n.tr("quotas.empty.title", default: "还没有订阅或余额"),
@@ -67,7 +70,7 @@ public struct QuotasAndModelsView: View {
                 .listRowSeparator(.hidden)
             }
 
-            ForEach(planGroups) { group in
+            ForEach(groups) { group in
                 Section {
                     ForEach(group.items) { windowRow($0) }
                 } header: {
@@ -85,10 +88,10 @@ public struct QuotasAndModelsView: View {
                 .quotaRows()
             }
 
-            if !visibleLocalPayg.isEmpty || !filteredRemotePayg.isEmpty {
+            if !localPayg.isEmpty || !remotePayg.isEmpty {
                 Section {
-                    ForEach(visibleLocalPayg) { localPaygRow($0) }
-                    ForEach(filteredRemotePayg) { remote in
+                    ForEach(localPayg) { localPaygRow($0) }
+                    ForEach(remotePayg) { remote in
                         NavigationLink { RemotePaygDetail(store: store, account: remote) } label: {
                             remotePaygRow(remote)
                         }
@@ -107,6 +110,7 @@ public struct QuotasAndModelsView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .refreshable { await store.triggerManualSync() }
         .pageBackdrop(store)
+        .task { await store.ensureQuotasLoaded() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { addingAccount = true } label: { Image(systemName: "plus") }
@@ -169,29 +173,27 @@ public struct QuotasAndModelsView: View {
         return merged.filter { localCovered.isDisjoint(with: $0.memberIds) }
     }
 
-    private var uniqueSubscriptionCount: Int {
-        let remotePlans = Set(filteredSubscriptions.map { "\($0.deviceId)::\($0.planId)" })
-        let localPlans = Set(store.localSubscriptions.filter { !isListedAbove($0) }.map(\.plan.planId))
-        return remotePlans.count + localPlans.count
-    }
-
-    private var totalMonthlyCommitmentMicroUsd: Int64 {
+    private func subscriptionSummary(from subs: [RemoteSubscriptionSnapshotDTO]) -> (count: Int, monthlyMicroUsd: Int64) {
         var seenRemote = Set<String>()
+        var seenLocal = Set<String>()
         var sum: Int64 = 0
-        for sub in filteredSubscriptions where sub.monthlyFeeMicroUsd > 0 {
+        for sub in subs {
             let key = "\(sub.deviceId)::\(sub.planId)"
-            if seenRemote.insert(key).inserted {
+            if seenRemote.insert(key).inserted && sub.monthlyFeeMicroUsd > 0 {
                 sum += sub.monthlyFeeMicroUsd
             }
         }
-        for local in store.localSubscriptions where local.plan.enabled && local.plan.monthlyFeeMicroUsd > 0 && !isListedAbove(local) {
-            sum += local.plan.monthlyFeeMicroUsd
+        for local in store.localSubscriptions where !isListedAbove(local) {
+            seenLocal.insert(local.plan.planId)
+            if local.plan.enabled && local.plan.monthlyFeeMicroUsd > 0 {
+                sum += local.plan.monthlyFeeMicroUsd
+            }
         }
-        return sum
+        return (seenRemote.count + seenLocal.count, sum)
     }
 
-    private var planGroups: [RemotePlanGroup] {
-        let grouped = Dictionary(grouping: filteredSubscriptions) { sub in
+    private func makePlanGroups(from subs: [RemoteSubscriptionSnapshotDTO]) -> [RemotePlanGroup] {
+        let grouped = Dictionary(grouping: subs) { sub in
             "\(sub.deviceId)::\(sub.providerId)::\(sub.planId)"
         }
         return grouped.compactMap { key, rows in
@@ -206,8 +208,8 @@ public struct QuotasAndModelsView: View {
             )
         }
         .sorted { lhs, rhs in
-            let lMax = lhs.items.map(\.usedPercent).max() ?? 0
-            let rMax = rhs.items.map(\.usedPercent).max() ?? 0
+            let lMax = lhs.items.first?.usedPercent ?? 0
+            let rMax = rhs.items.first?.usedPercent ?? 0
             if lMax != rMax { return lMax > rMax }
             return lhs.planName < rhs.planName
         }

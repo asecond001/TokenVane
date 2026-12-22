@@ -119,6 +119,7 @@ public struct TimeRangeControlBar: View {
     @State private var scrubEndMs: Int64 = 0
     @State private var lastLiveCommitTime: TimeInterval = 0
     @State private var pendingThrottleTask: Task<Void, Never>?
+    @State private var commitTask: Task<Void, Never>?
 
     public init(store: AppStore) {
         self.store = store
@@ -174,6 +175,8 @@ public struct TimeRangeControlBar: View {
         .onDisappear {
             pendingThrottleTask?.cancel()
             pendingThrottleTask = nil
+            commitTask?.cancel()
+            commitTask = nil
         }
         .sheet(isPresented: $showingCustomSheet) {
             TimeRangePickerSheet(store: store) {
@@ -322,7 +325,8 @@ public struct TimeRangeControlBar: View {
     private func commitScrubToStore(start: Int64, end: Int64) {
         let isLive = (windowEndMs - end) < windowSpan.stepMs
         lastLiveCommitTime = Date.timeIntervalSinceReferenceDate
-        Task {
+        commitTask?.cancel()
+        commitTask = Task {
             await store.applyPreciseTimeRange(startMs: start, endMs: isLive ? nil : end)
         }
     }
@@ -355,12 +359,37 @@ private struct TimeRangeScrubberTrack: View {
     @State private var dragState: ScrubberDragState?
     @State private var lastEmitted: (start: Int64, end: Int64)?
     @State private var scrubStepTick = 0
+    @State private var cachedTicks: [ScrubberTick]
+
+    init(
+        windowStartMs: Int64,
+        windowEndMs: Int64,
+        stepMs: Int64,
+        startMs: Int64,
+        endMs: Int64,
+        accentColor: Color,
+        onChange: @escaping (Int64, Int64) -> Void,
+        onCommit: @escaping (Int64, Int64) -> Void
+    ) {
+        self.windowStartMs = windowStartMs
+        self.windowEndMs = windowEndMs
+        self.stepMs = stepMs
+        self.startMs = startMs
+        self.endMs = endMs
+        self.accentColor = accentColor
+        self.onChange = onChange
+        self.onCommit = onCommit
+        self._cachedTicks = State(initialValue: TimeRangeScrubberMath.buildTicks(
+            windowStartMs: windowStartMs,
+            windowEndMs: windowEndMs
+        ))
+    }
 
     var body: some View {
         let span = max(Int64(1), windowEndMs - windowStartMs)
         let s = min(max(startMs, windowStartMs), windowEndMs)
         let e = min(max(endMs, s + stepMs), windowEndMs)
-        let ticks = TimeRangeScrubberMath.buildTicks(windowStartMs: windowStartMs, windowEndMs: windowEndMs)
+        let ticks = cachedTicks
 
         VStack(spacing: 4) {
             GeometryReader { geo in
@@ -483,6 +512,12 @@ private struct TimeRangeScrubberTrack: View {
                 }
             }
             .frame(height: 14)
+        }
+        .onChange(of: windowStartMs) { _, nextStart in
+            cachedTicks = TimeRangeScrubberMath.buildTicks(windowStartMs: nextStart, windowEndMs: windowEndMs)
+        }
+        .onChange(of: windowEndMs) { _, nextEnd in
+            cachedTicks = TimeRangeScrubberMath.buildTicks(windowStartMs: windowStartMs, windowEndMs: nextEnd)
         }
     }
 

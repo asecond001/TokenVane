@@ -22,21 +22,24 @@ struct RecentActivitySection: View {
     let store: AppStore
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { timeline in
-            let rows = (store.overview?.activeSessions ?? []).filter { $0.status(at: timeline.date) != nil }
-            if !rows.isEmpty {
-                PageSection(L10n.tr("activity.title", default: "最近活动")) {
-                    if rows.count > 2 {
-                        NavigationLink {
-                            RecentActivityList(store: store)
-                        } label: {
-                            TextLinkLabel(title: L10n.trFormat("activity.all", default: "全部 %lld 项", Int64(rows.count)))
+        let sessions = store.overview?.activeSessions ?? []
+        if !sessions.isEmpty {
+            TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                let rows = sessions.filter { $0.status(at: timeline.date) != nil }
+                if !rows.isEmpty {
+                    PageSection(L10n.tr("activity.title", default: "最近活动")) {
+                        if rows.count > 2 {
+                            NavigationLink {
+                                RecentActivityList(store: store)
+                            } label: {
+                                TextLinkLabel(title: L10n.trFormat("activity.all", default: "全部 %lld 项", Int64(rows.count)))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                    }
-                } content: {
-                    CardList {
-                        ForEach(rows.prefix(2)) { ActivityRow(store: store, session: $0, now: timeline.date) }
+                    } content: {
+                        CardList {
+                            ForEach(rows.prefix(2)) { ActivityRow(store: store, session: $0, now: timeline.date) }
+                        }
                     }
                 }
             }
@@ -48,14 +51,23 @@ private struct RecentActivityList: View {
     let store: AppStore
 
     var body: some View {
+        let sessions = store.overview?.activeSessions ?? []
         PageScroll(store: store) {
-            TimelineView(.periodic(from: .now, by: 15)) { timeline in
-                let rows = (store.overview?.activeSessions ?? []).filter { $0.status(at: timeline.date) != nil }
-                CardList {
-                    if rows.isEmpty {
+            Group {
+                if sessions.isEmpty {
+                    CardList {
                         ValueRow(title: L10n.tr("activity.empty", default: "近 15 分钟没有活动"))
                     }
-                    ForEach(rows) { ActivityRow(store: store, session: $0, now: timeline.date) }
+                } else {
+                    TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                        let rows = sessions.filter { $0.status(at: timeline.date) != nil }
+                        CardList {
+                            if rows.isEmpty {
+                                ValueRow(title: L10n.tr("activity.empty", default: "近 15 分钟没有活动"))
+                            }
+                            ForEach(rows) { ActivityRow(store: store, session: $0, now: timeline.date) }
+                        }
+                    }
                 }
             }
             .faded(unless: store.overviewIsCurrent, store)

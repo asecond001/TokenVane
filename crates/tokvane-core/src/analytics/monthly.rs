@@ -43,11 +43,54 @@ impl Storage {
             let provider = normalized_optional_filter(&query.provider_id);
             let device_id = normalized_optional_filter(&query.device_id);
 
-            // Query hourly rollups for exact local-timezone day grouping.
-            let rows = fetch_hourly_rows(conn, start_ms, end_ms, provider, device_id)?;
-            // Open-ended ranges (e.g. "all history" starting at epoch 0) prorate
-            // subscription fees from the first observed bucket instead.
-            let first_bucket_ms = rows.iter().map(|r| r.bucket_start_ms).min();
+            // Compute 365-day heatmap bounds upfront so we can collapse overlapping scans into
+            // SQL-grouped daily queries and format each YYYY-MM-DD key once per distinct day.
+            let end_date = if custom_range.is_some() {
+                local_date_from_ms(end_ms, offset).unwrap_or(month_start_date)
+            } else {
+                next_month_date.pred_opt().unwrap_or(month_start_date)
+            };
+            let heatmap_start_date = end_date - chrono::Duration::days(364);
+            let heatmap_start_str = heatmap_start_date.format("%Y-%m-%d").to_string();
+            let end_date_str = end_date.format("%Y-%m-%d").to_string();
+            let heatmap_start_ms = heatmap_start_date
+                .and_hms_opt(0, 0, 0)
+                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
+                .map(|d| d.timestamp_millis())
+                .unwrap_or_else(|| end_ms.saturating_sub(365 * DAY_MS));
+
+            // SQL-side local-day aggregation avoids loading tens of thousands of hourly rows into Rust
+            // and formats each YYYY-MM-DD date string once per day bucket instead of once per hour.
+            let single_scan_covers_both = custom_range.is_none() && start_ms >= heatmap_start_ms;
+            let (rows, hm_rows_opt, first_bucket_ms) = if single_scan_covers_both {
+                let (daily_rows, min_b) = fetch_daily_rows_with_min_bucket(
+                    conn,
+                    heatmap_start_ms,
+                    end_ms,
+                    provider,
+                    device_id,
+                    query.tz_offset_minutes,
+                )?;
+                (daily_rows, None, min_b)
+            } else {
+                let (period_rows, min_b) = fetch_daily_rows_with_min_bucket(
+                    conn,
+                    start_ms,
+                    end_ms,
+                    provider,
+                    device_id,
+                    query.tz_offset_minutes,
+                )?;
+                let (hm_rows, _) = fetch_daily_rows_with_min_bucket(
+                    conn,
+                    heatmap_start_ms,
+                    end_ms,
+                    provider,
+                    device_id,
+                    query.tz_offset_minutes,
+                )?;
+                (period_rows, Some(hm_rows), min_b)
+            };
 
             #[derive(Default)]
             struct DayAccum {
@@ -63,7 +106,16 @@ impl Storage {
                 model_tokens: HashMap<String, i64>,
             }
 
+            let mut day_key_cache: HashMap<i64, String> = HashMap::new();
+            let mut resolve_day_key = |day_bucket_ms: i64| -> String {
+                day_key_cache
+                    .entry(day_bucket_ms)
+                    .or_insert_with(|| date_key_from_ms(day_bucket_ms, offset))
+                    .clone()
+            };
+
             let mut by_day: BTreeMap<String, DayAccum> = BTreeMap::new();
+            let mut hm_by_day: BTreeMap<String, DayAccum> = BTreeMap::new();
             let mut by_provider: HashMap<String, (i64, i64)> = HashMap::new();
             let mut by_model: HashMap<String, (i64, i64)> = HashMap::new();
             let mut month_cost = 0i64;
@@ -72,7 +124,30 @@ impl Storage {
             let mut month_saved = 0i64;
 
             for r in rows {
-                let day_key = date_key_from_ms(r.bucket_start_ms, offset);
+                let day_key = resolve_day_key(r.bucket_start_ms);
+                let tok = r.total_tokens();
+
+                if single_scan_covers_both
+                    && day_key >= heatmap_start_str
+                    && day_key <= end_date_str
+                {
+                    let hm_acc = hm_by_day.entry(day_key.clone()).or_default();
+                    hm_acc.requests += r.requests;
+                    hm_acc.observable_steps += r.observable_steps;
+                    hm_acc.input += r.input_tokens;
+                    hm_acc.output += r.output_tokens;
+                    hm_acc.cache_read += r.cache_read_tokens;
+                    hm_acc.cache_write += r.cache_write_tokens;
+                    hm_acc.reasoning += r.reasoning_tokens;
+                    hm_acc.cost += r.cost_micro_usd;
+                    *hm_acc.model_tokens.entry(r.model_id.clone()).or_default() +=
+                        tok.max(r.requests).max(1);
+                }
+
+                if single_scan_covers_both && r.bucket_start_ms < start_ms {
+                    continue;
+                }
+
                 let acc = by_day.entry(day_key).or_default();
                 acc.requests += r.requests;
                 acc.observable_steps += r.observable_steps;
@@ -83,7 +158,6 @@ impl Storage {
                 acc.reasoning += r.reasoning_tokens;
                 acc.cost += r.cost_micro_usd;
                 acc.saved += r.cache_saved_micro_usd;
-                let tok = r.total_tokens();
                 *acc.model_tokens.entry(r.model_id.clone()).or_default() += tok;
 
                 let p_entry = by_provider.entry(r.provider_id).or_default();
@@ -98,6 +172,26 @@ impl Storage {
                 month_tokens += tok;
                 month_requests += r.requests;
                 month_saved += r.cache_saved_micro_usd;
+            }
+
+            if let Some(hm_rows) = hm_rows_opt {
+                for r in hm_rows {
+                    let day_key = resolve_day_key(r.bucket_start_ms);
+                    if day_key < heatmap_start_str || day_key > end_date_str {
+                        continue;
+                    }
+                    let acc = hm_by_day.entry(day_key).or_default();
+                    acc.requests += r.requests;
+                    acc.observable_steps += r.observable_steps;
+                    acc.input += r.input_tokens;
+                    acc.output += r.output_tokens;
+                    acc.cache_read += r.cache_read_tokens;
+                    acc.cache_write += r.cache_write_tokens;
+                    acc.reasoning += r.reasoning_tokens;
+                    acc.cost += r.cost_micro_usd;
+                    let tok = r.total_tokens();
+                    *acc.model_tokens.entry(r.model_id).or_default() += tok.max(r.requests).max(1);
+                }
             }
 
             let mut provider_shares: Vec<UsageShareItem> = by_provider
@@ -198,40 +292,6 @@ impl Storage {
                 None
             };
 
-            // 365-day heatmap ending at the last local day of the statistics range, aligned via hourly rollups.
-            let end_date = if custom_range.is_some() {
-                local_date_from_ms(end_ms, offset).unwrap_or(month_start_date)
-            } else {
-                next_month_date.pred_opt().unwrap_or(month_start_date)
-            };
-            let heatmap_start_date = end_date - chrono::Duration::days(364);
-            let heatmap_start_str = heatmap_start_date.format("%Y-%m-%d").to_string();
-            let end_date_str = end_date.format("%Y-%m-%d").to_string();
-            let heatmap_start_ms = heatmap_start_date
-                .and_hms_opt(0, 0, 0)
-                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
-                .map(|d| d.timestamp_millis())
-                .unwrap_or_else(|| end_ms.saturating_sub(365 * DAY_MS));
-
-            let hm_rows = fetch_hourly_rows(conn, heatmap_start_ms, end_ms, provider, device_id)?;
-            let mut hm_by_day: BTreeMap<String, DayAccum> = BTreeMap::new();
-            for r in hm_rows {
-                let day_key = date_key_from_ms(r.bucket_start_ms, offset);
-                if day_key < heatmap_start_str || day_key > end_date_str {
-                    continue;
-                }
-                let acc = hm_by_day.entry(day_key).or_default();
-                acc.requests += r.requests;
-                acc.observable_steps += r.observable_steps;
-                acc.input += r.input_tokens;
-                acc.output += r.output_tokens;
-                acc.cache_read += r.cache_read_tokens;
-                acc.cache_write += r.cache_write_tokens;
-                acc.reasoning += r.reasoning_tokens;
-                acc.cost += r.cost_micro_usd;
-                let tok = r.total_tokens();
-                *acc.model_tokens.entry(r.model_id).or_default() += tok.max(r.requests).max(1);
-            }
             let heatmap_365d = hm_by_day
                 .into_iter()
                 .filter_map(|(date, acc)| {

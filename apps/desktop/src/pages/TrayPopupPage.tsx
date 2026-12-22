@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { ExternalLink, PictureInPicture2, RefreshCw } from 'lucide-react';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
 import { QuotaList } from '../components/QuotaList';
@@ -32,7 +33,15 @@ export function TrayPopupPage() {
     usdToCnyRate: storeRate,
     setCurrency,
     setUsdToCnyRate,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      setCurrency: s.setCurrency,
+      setUsdToCnyRate: s.setUsdToCnyRate,
+    }))
+  );
 
   const [onScreen, setOnScreen] = useState(true);
   useEffect(() => {
@@ -54,6 +63,7 @@ export function TrayPopupPage() {
   const { data: prefs } = useQuery({
     queryKey: ['preferences'],
     queryFn: () => ipc.getPreferences(),
+    enabled: onScreen,
   });
 
   useEffect(() => {
@@ -77,6 +87,8 @@ export function TrayPopupPage() {
       await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
     },
   });
+
+  const quotas = useMemo(() => quotaGroups(summary), [summary]);
 
   if (!onScreen) {
     return null;
@@ -200,7 +212,7 @@ export function TrayPopupPage() {
       </div>
 
       <QuotaList
-        groups={quotaGroups(summary)}
+        groups={quotas}
         emptyText={summary ? '等待官方配额同步' : isError ? '摘要加载失败' : '正在加载配额…'}
       />
       <TraySessions sessions={summary?.active_sessions ?? []} currency={currency} rate={rate} />

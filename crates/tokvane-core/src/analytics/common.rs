@@ -324,14 +324,16 @@ pub(super) fn resolve_effective_window(
         "SELECT MIN(timestamp_ms) FROM usage_events{where_clause}",
         where_clause = scope.sql_where
     );
-    let events_min: Option<i64> =
-        conn.query_row(&events_sql, params_from_iter(scope.params.clone()), |r| r.get(0))?;
+    let events_min: Option<i64> = conn
+        .prepare_cached(&events_sql)?
+        .query_row(params_from_iter(scope.params.clone()), |r| r.get(0))?;
     let rollups_sql = format!(
         "SELECT MIN(bucket_start_ms) FROM usage_hourly_rollups{where_clause}",
         where_clause = scope.sql_where
     );
-    let rollups_min: Option<i64> =
-        conn.query_row(&rollups_sql, params_from_iter(scope.params), |r| r.get(0))?;
+    let rollups_min: Option<i64> = conn
+        .prepare_cached(&rollups_sql)?
+        .query_row(params_from_iter(scope.params), |r| r.get(0))?;
 
     let min_ts = match (events_min, rollups_min) {
         (Some(e), Some(r)) => Some(e.min(r)),

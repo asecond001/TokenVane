@@ -172,6 +172,7 @@ impl SyncClientHandle {
         let mut pull_again = false;
         let mut pull_failures = 0usize;
         let mut retry_pull_at = None;
+        let mut cached_passphrase: Option<Option<String>> = None;
         let _ = outgoing.send(watch_message(*viewing_rx.borrow_and_update()));
 
         let end = loop {
@@ -191,13 +192,29 @@ impl SyncClientHandle {
                             viewers = count;
                         }
                         Ok(ServerMessage::Usage { item }) => {
-                            let applied = {
-                                // Held meanwhile, so the configuration cannot change in between.
-                                let epoch = self.reconfig_tx.borrow();
+                            if *self.reconfig_tx.borrow() != config_epoch {
+                                break LiveEnd::Reconfigured;
+                            }
+                            let handle = self.clone();
+                            let pass_cache = cached_passphrase.clone();
+                            let blocking_res = tokio::task::spawn_blocking(move || {
+                                // Held on blocking thread so configuration cannot change mid-apply
+                                // without stalling Tokio async workers during PBKDF2/SQLite.
+                                let epoch = handle.reconfig_tx.borrow();
                                 if *epoch != config_epoch {
-                                    break LiveEnd::Reconfigured;
+                                    return (pass_cache, None);
                                 }
-                                self.apply_live_item(&item)
+                                let mut next_pass = pass_cache;
+                                let applied = handle.apply_live_item_cached(&item, &mut next_pass);
+                                (next_pass, Some(applied))
+                            })
+                            .await;
+                            let Ok((next_pass, maybe_applied)) = blocking_res else {
+                                break LiveEnd::Closed { lasted: connected_at.elapsed() };
+                            };
+                            cached_passphrase = next_pass;
+                            let Some(applied) = maybe_applied else {
+                                break LiveEnd::Reconfigured;
                             };
                             match applied {
                                 Ok(Some(report)) => on_remote_applied(&report),
@@ -246,12 +263,28 @@ impl SyncClientHandle {
                 _ = tokio::time::sleep_until(next_send_at), if unsent_changes && viewers > 0 => {
                     unsent_changes = false;
                     next_send_at = Instant::now() + SEND_MIN_INTERVAL;
-                    let message = {
-                        let epoch = self.reconfig_tx.borrow();
+                    if *self.reconfig_tx.borrow() != config_epoch {
+                        break LiveEnd::Reconfigured;
+                    }
+                    let handle = self.clone();
+                    let mut moved_key = send_key.take();
+                    let mut moved_last = last_sent.take();
+                    let blocking_res = tokio::task::spawn_blocking(move || {
+                        let epoch = handle.reconfig_tx.borrow();
                         if *epoch != config_epoch {
-                            break LiveEnd::Reconfigured;
+                            return (moved_key, moved_last, None);
                         }
-                        self.live_usage_message(&mut send_key, &mut last_sent)
+                        let msg = handle.live_usage_message(&mut moved_key, &mut moved_last);
+                        (moved_key, moved_last, Some(msg))
+                    })
+                    .await;
+                    let Ok((ret_key, ret_last, maybe_msg)) = blocking_res else {
+                        break LiveEnd::Closed { lasted: connected_at.elapsed() };
+                    };
+                    send_key = ret_key;
+                    last_sent = ret_last;
+                    let Some(message) = maybe_msg else {
+                        break LiveEnd::Reconfigured;
                     };
                     match message {
                         Ok(Some(message)) => {
@@ -356,9 +389,18 @@ impl SyncClientHandle {
     }
 
     /// `None` if newer numbers of that device are known already.
-    fn apply_live_item(&self, item: &SyncPullItemV1) -> CollectorResult<Option<SyncRunReport>> {
+    fn apply_live_item_cached(
+        &self,
+        item: &SyncPullItemV1,
+        cached_passphrase: &mut Option<Option<String>>,
+    ) -> CollectorResult<Option<SyncRunReport>> {
         let passphrase = match item.mode.as_str() {
-            "e2ee" => self.sync_passphrase()?,
+            "e2ee" => {
+                if cached_passphrase.is_none() {
+                    *cached_passphrase = Some(self.sync_passphrase()?);
+                }
+                cached_passphrase.as_ref().and_then(|p| p.clone())
+            }
             _ => None,
         };
         let now_ms = Utc::now().timestamp_millis();

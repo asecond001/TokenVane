@@ -60,6 +60,7 @@ export function WorkspaceBackdrop({
         <img
           src={src}
           alt=""
+          decoding="async"
           draggable={false}
           onLoad={(event) => setBrightness(measureBrightness(event.currentTarget))}
           style={{
@@ -285,6 +286,7 @@ export function WorkspaceMiniPreview({
           <img
             src={src}
             alt=""
+            decoding="async"
             draggable={false}
             onLoad={(event) => setBrightness(measureBrightness(event.currentTarget))}
             className="absolute inset-0 w-full h-full object-cover"

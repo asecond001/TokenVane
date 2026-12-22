@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
 import { createPortal } from 'react-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import {
   createColumnHelper,
   flexRender,
@@ -34,6 +35,7 @@ import {
 import type { ModelPricingEntry, ModelStatRow } from '../types/ipc';
 
 const colHelper = createColumnHelper<ModelStatRow>();
+const EMPTY_MODEL_ROWS: ModelStatRow[] = [];
 
 interface PricingFormState {
   model_pattern: string;
@@ -82,11 +84,28 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
     customEndMs,
     providerFilter,
     deviceFilter,
+    tzOffsetMinutes,
     currency,
     usdToCnyRate,
     setUsdToCnyRate,
     getFilter,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      timePreset: s.timePreset,
+      customStartDate: s.customStartDate,
+      customEndDate: s.customEndDate,
+      customPrecise: s.customPrecise,
+      customStartMs: s.customStartMs,
+      customEndMs: s.customEndMs,
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      setUsdToCnyRate: s.setUsdToCnyRate,
+      getFilter: s.getFilter,
+    }))
+  );
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRangeKey = buildCustomRangeKey(rangeFields);
 
@@ -108,15 +127,11 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
   const clearFeedback = useCallback(() => setFeedback(null), []);
   const chartTheme = useChartTheme();
 
-  const filter = useMemo(
-    () => getFilter(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timePreset, customRangeKey, providerFilter, deviceFilter]
-  );
+  const deferredCatalogSearch = useDeferredValue(catalogSearch);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['models_pricing', filter],
-    queryFn: () => ipc.getModelsPricing(filter),
+    queryKey: ['models_pricing', timePreset, customRangeKey, providerFilter, deviceFilter, tzOffsetMinutes],
+    queryFn: () => ipc.getModelsPricing(getFilter()),
     placeholderData: keepPreviousData,
   });
 
@@ -186,7 +201,9 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         kind: 'success',
         text: `已手动锁定全局汇率：1 USD = ${savedRate} CNY`,
       });
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== 'bg-image-data-url',
+      });
     },
     onError: (err: unknown) => {
       setFeedback({
@@ -310,7 +327,9 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         kind: 'success',
         text: `已保存定价覆盖（重算历史事件 ${updatedCount} 条）`,
       });
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== 'bg-image-data-url',
+      });
     },
     onError: (err: unknown) => {
       setFeedback({
@@ -327,7 +346,9 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         kind: 'success',
         text: `已恢复默认公开定价（重算历史事件 ${updatedCount} 条）`,
       });
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== 'bg-image-data-url',
+      });
     },
     onError: (err: unknown) => {
       setFeedback({
@@ -459,7 +480,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
   );
 
   const table = useReactTable({
-    data: data?.rows ?? [],
+    data: data?.rows ?? EMPTY_MODEL_ROWS,
     columns,
     state: { sorting },
     onSortingChange: setSorting,
@@ -662,7 +683,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
   }, [data]);
 
   const filteredCatalog = useMemo(() => {
-    const needle = catalogSearch.trim().toLowerCase();
+    const needle = deferredCatalogSearch.trim().toLowerCase();
     return (data?.catalog ?? []).filter((entry) => {
       if (entry.model_pattern.startsWith('_default_')) {
         return false;
@@ -679,7 +700,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         providerDisplayName(entry.provider_id).toLowerCase().includes(needle)
       );
     });
-  }, [data, catalogSearch, catalogProvider]);
+  }, [data, deferredCatalogSearch, catalogProvider]);
 
   return (
     <div className="relative space-y-4">
@@ -984,7 +1005,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
                   {filteredCatalog.map((entry) => (
                     <tr
                       key={`${entry.provider_id}-${entry.model_pattern}`}
-                      className="row-interactive"
+                      className="row-interactive cv-table-row"
                       style={{ borderBottom: '1px solid var(--border-hairline)' }}
                     >
                       <td className="py-2.5 px-2 font-mono text-[12px]">{entry.model_pattern}</td>
@@ -1052,7 +1073,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
       {drawerOpen &&
         createPortal(
           <div
-            className="drawer-backdrop-enter fixed inset-0 z-50 flex justify-end backdrop-blur-sm"
+            className="drawer-backdrop-enter fixed inset-0 z-50 flex justify-end"
           style={{ backgroundColor: 'rgba(6, 8, 14, 0.42)' }}
           onClick={(e) => {
             if (e.target === e.currentTarget) {

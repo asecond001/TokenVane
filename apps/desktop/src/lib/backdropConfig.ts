@@ -211,6 +211,16 @@ export function loadBackdropConfig(): BackdropConfig {
 export function saveBackdropConfig(patch: Partial<BackdropConfig>): BackdropConfig {
   const base = memoryBackdropConfig ?? loadBackdropConfig();
   const next = normalizeBackdropConfig({ ...base, ...patch });
+  if (
+    memoryBackdropConfig &&
+    memoryBackdropConfig.opacity === next.opacity &&
+    memoryBackdropConfig.blurPx === next.blurPx &&
+    memoryBackdropConfig.cardOpacity === next.cardOpacity &&
+    memoryBackdropConfig.dimInDark === next.dimInDark &&
+    memoryBackdropConfig.presetId === next.presetId
+  ) {
+    return memoryBackdropConfig;
+  }
   memoryBackdropConfig = next;
   if (typeof window !== 'undefined') {
     try {

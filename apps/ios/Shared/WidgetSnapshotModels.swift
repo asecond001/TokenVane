@@ -233,6 +233,26 @@ public struct WidgetDashboardSnapshot: Codable, Equatable, Sendable {
         self.paygAccounts = try container.decodeIfPresent([WidgetPaygItem].self, forKey: .paygAccounts) ?? []
     }
 
+    /// Compares all widget-visible fields while ignoring `generatedAtMs` so unchanged syncs
+    /// avoid burning WidgetKit's daily timeline reload budget.
+    public func semanticallyEquals(_ other: WidgetDashboardSnapshot) -> Bool {
+        schemaVersion == other.schemaVersion
+            && dayKey == other.dayKey
+            && currency == other.currency
+            && usdToCnyRate == other.usdToCnyRate
+            && todayTokens == other.todayTokens
+            && todayCostMicroUsd == other.todayCostMicroUsd
+            && todayRequests == other.todayRequests
+            && monthTokens == other.monthTokens
+            && monthCostMicroUsd == other.monthCostMicroUsd
+            && activeDeviceCount == other.activeDeviceCount
+            && latestOutputTps == other.latestOutputTps
+            && lastSyncAtMs == other.lastSyncAtMs
+            && topProviders == other.topProviders
+            && primaryQuotas == other.primaryQuotas
+            && paygAccounts == other.paygAccounts
+    }
+
     /// Returns a display-safe snapshot that zeroes daily/monthly counters across midnight or month
     /// boundaries and resets quota windows whose reset timestamp has already elapsed.
     public func effectiveForDisplay(at now: Date, calendar: Calendar = .current) -> WidgetDashboardSnapshot {

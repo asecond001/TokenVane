@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{compiler_fence, Ordering};
 
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,8 @@ pub mod worker_bundle;
 pub use worker_bundle::{build_cloudflare_worker_upload_bundle, CloudflareWorkerUploadBundle};
 
 use crate::account_quota::{
-    load_synced_account_groups, merged_rows, MergedPaygSnapshot, MergedSubscriptionSnapshot,
+    apply_shared_account_balances, load_merged_synced_payg, load_synced_account_groups,
+    merged_rows, refresh_inferred_account_links, MergedPaygSnapshot, MergedSubscriptionSnapshot,
 };
 use crate::analytics::{
     date_key_from_ms, local_day_bounds_ms, local_offset, query_provider_shares,
@@ -21,10 +23,13 @@ use crate::domain::{
 use crate::error::{CoreError, CoreResult};
 use crate::pricing::remote_sync::{format_exchange_rate, parse_remote_exchange_rate_json};
 use crate::storage::repository::{
-    query_local_device, rebuild_remote_daily_rollups_tx, HOUR_MS,
+    load_preferences, load_remote_payg_snapshots, load_remote_subscription_snapshots,
+    query_local_device, query_own_payg_accounts_conn, rebuild_remote_daily_rollups_tx, HOUR_MS,
 };
 use crate::storage::Storage;
-use crate::sync_crypto::{clear_key_cache, decrypt_sync_envelope_v1_cached};
+use crate::sync_crypto::{
+    decrypt_sync_envelope_v1_with_key, derive_e2ee_key, e2ee_cache_key,
+};
 
 /// Wire representation of one record returned by Cloudflare Worker `GET /v1/sync/pull`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,128 +203,180 @@ struct RollupTotals {
     requests: i64,
 }
 
-fn query_hourly_totals(
+fn query_today_and_month_hourly_totals(
     conn: &Connection,
-    start_ms: i64,
+    today_start_ms: i64,
+    month_start_ms: i64,
     end_ms: i64,
-    device_id: Option<&str>,
-) -> CoreResult<RollupTotals> {
-    let aligned_start = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
-    if let Some(dev_id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
-        conn.query_row(
-            r#"
-            SELECT
-                COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0),
-                COALESCE(SUM(estimated_cost_micro_usd), 0),
-                COALESCE(SUM(request_count), 0)
-            FROM usage_hourly_rollups
-            WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2 AND device_id = ?3
-            "#,
-            params![aligned_start, end_ms, dev_id],
-            |r| {
-                Ok(RollupTotals {
+) -> CoreResult<(RollupTotals, RollupTotals)> {
+    let aligned_today = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let aligned_month = month_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let min_start = aligned_today.min(aligned_month);
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?2 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?2 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?2 THEN request_count ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?3 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?3 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?3 THEN request_count ELSE 0 END), 0)
+        FROM usage_hourly_rollups
+        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?4
+        "#,
+    )?;
+    stmt.query_row(
+        params![min_start, aligned_today, aligned_month, end_ms],
+        |r| {
+            Ok((
+                RollupTotals {
                     tokens: r.get(0)?,
                     cost_micro_usd: r.get(1)?,
                     requests: r.get(2)?,
-                })
-            },
-        )
-        .map_err(CoreError::from)
-    } else {
-        conn.query_row(
-            r#"
-            SELECT
-                COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0),
-                COALESCE(SUM(estimated_cost_micro_usd), 0),
-                COALESCE(SUM(request_count), 0)
-            FROM usage_hourly_rollups
-            WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2
-            "#,
-            params![aligned_start, end_ms],
-            |r| {
-                Ok(RollupTotals {
-                    tokens: r.get(0)?,
-                    cost_micro_usd: r.get(1)?,
-                    requests: r.get(2)?,
-                })
-            },
-        )
-        .map_err(CoreError::from)
-    }
-}
-
-fn decode_sync_item(
-    item: &SyncPullItemV1,
-    e2ee_passphrase: Option<&str>,
-    key_cache: &mut HashMap<String, [u8; 32]>,
-) -> CoreResult<SyncEnvelopeV1> {
-    let env = match item.mode.trim() {
-        "plaintext" => item.envelope.clone().ok_or_else(|| {
-            CoreError::Validation(format!(
-                "Plaintext sync pull item for device '{}' missing envelope",
-                item.device_id
+                },
+                RollupTotals {
+                    tokens: r.get(3)?,
+                    cost_micro_usd: r.get(4)?,
+                    requests: r.get(5)?,
+                },
             ))
-        })?,
-        "e2ee" => {
-            let encrypted = item.encrypted_envelope.as_ref().ok_or_else(|| {
-                CoreError::Validation(format!(
-                    "E2EE sync pull item for device '{}' missing encrypted_envelope",
-                    item.device_id
-                ))
-            })?;
-            let pass = e2ee_passphrase
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    CoreError::Validation(
-                        "E2EE sync envelope received but no passphrase is configured".to_string(),
-                    )
-                })?;
-            decrypt_sync_envelope_v1_cached(encrypted, pass, key_cache)?
-        }
-        other => {
-            return Err(CoreError::Validation(format!(
-                "Unsupported sync pull item mode '{other}'"
-            )));
-        }
-    };
-    if !item.device_id.trim().is_empty() && env.device_id.trim() != item.device_id.trim() {
-        return Err(CoreError::Validation(format!(
-            "Sync pull device_id '{}' does not match envelope device_id '{}'",
-            item.device_id, env.device_id
-        )));
-    }
-    Ok(env)
+        },
+    )
+    .map_err(CoreError::from)
 }
 
-fn decode_pull_envelopes(
-    items: &[SyncPullItemV1],
-    e2ee_passphrase: Option<&str>,
-) -> CoreResult<Vec<SyncEnvelopeV1>> {
-    let mut key_cache: HashMap<String, [u8; 32]> = HashMap::new();
-    let envelopes = items
-        .iter()
-        .map(|item| decode_sync_item(item, e2ee_passphrase, &mut key_cache))
-        .collect();
-    clear_key_cache(&mut key_cache);
-    envelopes
+fn load_sync_config_conn(conn: &Connection) -> CoreResult<SyncConfigState> {
+    let mut stmt = conn.prepare_cached(
+        r#"
+        SELECT enabled, worker_url, e2ee_enabled, e2ee_kdf_salt_hex,
+               last_push_watermark_ms, last_pull_watermark_ms, pull_history_since_ms,
+               last_sync_at_ms, last_sync_error,
+               full_rollup_push_state, full_rollup_push_epoch, updated_at_ms
+        FROM sync_state
+        WHERE id = 1
+        "#,
+    )?;
+    stmt.query_row([], |row| {
+        Ok(SyncConfigState {
+            enabled: row.get::<_, i64>(0)? != 0,
+            worker_url: row.get(1)?,
+            e2ee_enabled: row.get::<_, i64>(2)? != 0,
+            e2ee_kdf_salt_hex: row.get(3)?,
+            last_push_watermark_ms: row.get(4)?,
+            last_pull_watermark_ms: row.get(5)?,
+            pull_history_since_ms: row.get(6)?,
+            last_sync_at_ms: row.get(7)?,
+            last_sync_error: row.get(8)?,
+            full_rollup_push_state: row.get(9)?,
+            full_rollup_push_epoch: row.get(10)?,
+            updated_at_ms: row.get(11)?,
+        })
+    })
+    .map_err(CoreError::from)
 }
 
 impl Storage {
+    /// Decrypt one sync pull/live item using `Storage`'s persistent E2EE key cache without holding
+    /// the cache mutex during the 210,000-iteration PBKDF2 derivation.
+    fn decode_sync_item_cached(
+        &self,
+        item: &SyncPullItemV1,
+        e2ee_passphrase: Option<&str>,
+    ) -> CoreResult<SyncEnvelopeV1> {
+        let env = match item.mode.trim() {
+            "plaintext" => item.envelope.clone().ok_or_else(|| {
+                CoreError::Validation(format!(
+                    "Plaintext sync pull item for device '{}' missing envelope",
+                    item.device_id
+                ))
+            })?,
+            "e2ee" => {
+                let encrypted = item.encrypted_envelope.as_ref().ok_or_else(|| {
+                    CoreError::Validation(format!(
+                        "E2EE sync pull item for device '{}' missing encrypted_envelope",
+                        item.device_id
+                    ))
+                })?;
+                if encrypted.schema_version != 1 {
+                    return Err(CoreError::Validation(format!(
+                        "Unsupported encrypted envelope schema_version {}",
+                        encrypted.schema_version
+                    )));
+                }
+                let pass = e2ee_passphrase
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        CoreError::Validation(
+                            "E2EE sync envelope received but no passphrase is configured"
+                                .to_string(),
+                        )
+                    })?;
+
+                let cache_key = e2ee_cache_key(pass, &encrypted.kdf_salt_hex);
+                let (cached_key, cache_gen) = {
+                    let live = self.live_numbers()?;
+                    (live.keys.get(&cache_key).copied(), live.key_cache_gen)
+                };
+                if let Some(mut key) = cached_key {
+                    let res = decrypt_sync_envelope_v1_with_key(encrypted, &key);
+                    key.fill(0);
+                    compiler_fence(Ordering::SeqCst);
+                    res?
+                } else {
+                    let mut derived_key = derive_e2ee_key(pass, &encrypted.kdf_salt_hex)?;
+                    let res = decrypt_sync_envelope_v1_with_key(encrypted, &derived_key);
+                    if res.is_ok() {
+                        if let Ok(mut live) = self.live_numbers() {
+                            if live.key_cache_gen == cache_gen {
+                                if live.keys.len()
+                                    >= crate::storage::repository::MAX_E2EE_KEY_CACHE_ENTRIES
+                                    && !live.keys.contains_key(&cache_key)
+                                {
+                                    crate::sync_crypto::clear_key_cache(&mut live.keys);
+                                }
+                                live.keys.insert(cache_key, derived_key);
+                            }
+                        }
+                    }
+                    derived_key.fill(0);
+                    compiler_fence(Ordering::SeqCst);
+                    res?
+                }
+            }
+            other => {
+                return Err(CoreError::Validation(format!(
+                    "Unsupported sync pull item mode '{other}'"
+                )));
+            }
+        };
+        if !item.device_id.trim().is_empty() && env.device_id.trim() != item.device_id.trim() {
+            return Err(CoreError::Validation(format!(
+                "Sync pull device_id '{}' does not match envelope device_id '{}'",
+                item.device_id, env.device_id
+            )));
+        }
+        Ok(env)
+    }
+
     /// Open (or initialize) a mobile SQLite database at `path` and set the viewer device label.
     pub fn open_mobile_file(path: &Path, local_device_name: &str) -> CoreResult<Self> {
-        let storage = Self::open_file(path)?;
+        // Mobile keeps a compact 4 MiB cache, 1 read connection, and disables mmap_size to stay
+        // safe inside iOS App Group containers.
+        let storage = Self::open_file_with_options(path, 1, 4_000, 0)?;
         let cleaned_name = local_device_name.trim();
         if !cleaned_name.is_empty() {
-            storage.with_conn(|conn| {
-                let local_dev = query_local_device(conn)?;
-                conn.execute(
-                    "UPDATE devices SET device_name = ?1 WHERE device_id = ?2",
-                    params![cleaned_name, local_dev.device_id],
-                )?;
-                Ok(())
-            })?;
-            storage.invalidate_local_device_cache();
+            let local_dev = storage.local_device()?;
+            if local_dev.device_name != cleaned_name {
+                storage.with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE devices SET device_name = ?1 WHERE device_id = ?2",
+                        params![cleaned_name, local_dev.device_id],
+                    )?;
+                    Ok(())
+                })?;
+                storage.invalidate_local_device_cache();
+            }
         }
         Ok(storage)
     }
@@ -330,75 +387,82 @@ impl Storage {
         now_ms: i64,
         tz_offset_minutes: i32,
     ) -> CoreResult<MobileBootstrapState> {
-        let preferences = self.get_preferences()?;
-        let sync_config = self.get_sync_config_state()?;
-        let remote_subscriptions = self.list_remote_subscription_snapshots()?;
-        let merged_subscriptions = self.list_merged_remote_subscriptions(now_ms)?;
-        let mut remote_payg_accounts = self.list_remote_payg_snapshots()?;
-        let merged_payg_accounts =
-            self.list_merged_remote_payg_snapshots(now_ms, tz_offset_minutes)?;
-        for raw in &mut remote_payg_accounts {
-            if raw.cycle_reset_ms.is_none() && raw.account_key.is_none() {
-                let row_id = format!("{}::{}", raw.device_id, raw.account_id);
-                if let Some(group_cycle) = merged_payg_accounts
-                    .iter()
-                    .find(|g| {
-                        g.snapshot.provider_id.eq_ignore_ascii_case(&raw.provider_id)
-                            && g.snapshot.account_key.is_none()
-                            && g.member_ids.iter().any(|m| m == &row_id)
-                    })
-                    .and_then(|g| g.snapshot.cycle_reset_ms)
-                {
-                    raw.cycle_reset_ms = Some(group_cycle);
-                }
-            }
-        }
         let (today_start_ms, _) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let today_aligned_start = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
-        let (viewer_device_id, synced_devices) = self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
+            let preferences = load_preferences(conn)?;
+            let sync_config = load_sync_config_conn(conn)?;
+            let remote_subscriptions = load_remote_subscription_snapshots(conn)?;
+            let merged_subscriptions = merged_rows(load_synced_account_groups(conn, now_ms)?);
+            let mut remote_payg_accounts = load_remote_payg_snapshots(conn)?;
+            let merged_payg_accounts = load_merged_synced_payg(conn, now_ms, tz_offset_minutes)?;
+            for raw in &mut remote_payg_accounts {
+                if raw.cycle_reset_ms.is_none() && raw.account_key.is_none() {
+                    let row_id = format!("{}::{}", raw.device_id, raw.account_id);
+                    if let Some(group_cycle) = merged_payg_accounts
+                        .iter()
+                        .find(|g| {
+                            g.snapshot.provider_id.eq_ignore_ascii_case(&raw.provider_id)
+                                && g.snapshot.account_key.is_none()
+                                && g.member_ids.iter().any(|m| m == &row_id)
+                        })
+                        .and_then(|g| g.snapshot.cycle_reset_ms)
+                    {
+                        raw.cycle_reset_ms = Some(group_cycle);
+                    }
+                }
+            }
+
             let local_dev = query_local_device(conn)?;
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT
                     d.device_id,
                     d.device_name,
                     d.platform,
-                    (
-                        SELECT MAX(ts) FROM (
-                            SELECT MAX(updated_at_ms) AS ts FROM usage_hourly_rollups u WHERE u.device_id = d.device_id
-                            UNION ALL
-                            SELECT MAX(updated_at_ms) AS ts FROM remote_subscription_snapshots s WHERE s.device_id = d.device_id
-                            UNION ALL
-                            SELECT MAX(updated_at_ms) AS ts FROM remote_payg_snapshots p WHERE p.device_id = d.device_id
+                    CASE
+                        WHEN u.last_u IS NULL AND s.last_s IS NULL AND p.last_p IS NULL THEN NULL
+                        ELSE MAX(
+                            COALESCE(u.last_u, -9223372036854775808),
+                            COALESCE(s.last_s, -9223372036854775808),
+                            COALESCE(p.last_p, -9223372036854775808)
                         )
-                    ) AS last_activity_ms,
-                    COALESCE((
-                        SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens)
-                        FROM usage_hourly_rollups u
-                        WHERE u.device_id = d.device_id AND u.bucket_start_ms >= ?2 AND u.bucket_start_ms <= ?3
-                    ), 0) AS today_tokens,
-                    COALESCE((
-                        SELECT SUM(estimated_cost_micro_usd)
-                        FROM usage_hourly_rollups u
-                        WHERE u.device_id = d.device_id AND u.bucket_start_ms >= ?2 AND u.bucket_start_ms <= ?3
-                    ), 0) AS today_cost_micro_usd,
-                    COALESCE((
-                        SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens)
-                        FROM usage_hourly_rollups u
-                        WHERE u.device_id = d.device_id
-                    ), 0) AS total_tokens,
-                    COALESCE((
-                        SELECT SUM(estimated_cost_micro_usd)
-                        FROM usage_hourly_rollups u
-                        WHERE u.device_id = d.device_id
-                    ), 0) AS total_cost_micro_usd
+                    END AS last_activity_ms,
+                    COALESCE(u.today_tokens, 0) AS today_tokens,
+                    COALESCE(u.today_cost_micro_usd, 0) AS today_cost_micro_usd,
+                    COALESCE(u.total_tokens, 0) AS total_tokens,
+                    COALESCE(u.total_cost_micro_usd, 0) AS total_cost_micro_usd
                 FROM devices d
+                LEFT JOIN (
+                    SELECT
+                        device_id,
+                        MAX(updated_at_ms) AS last_u,
+                        SUM(CASE WHEN bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+                            THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens
+                            ELSE 0 END) AS today_tokens,
+                        SUM(CASE WHEN bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+                            THEN estimated_cost_micro_usd ELSE 0 END) AS today_cost_micro_usd,
+                        SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens) AS total_tokens,
+                        SUM(estimated_cost_micro_usd) AS total_cost_micro_usd
+                    FROM usage_hourly_rollups
+                    GROUP BY device_id
+                ) u ON u.device_id = d.device_id
+                LEFT JOIN (
+                    SELECT device_id, MAX(updated_at_ms) AS last_s
+                    FROM remote_subscription_snapshots
+                    GROUP BY device_id
+                ) s ON s.device_id = d.device_id
+                LEFT JOIN (
+                    SELECT device_id, MAX(updated_at_ms) AS last_p
+                    FROM remote_payg_snapshots
+                    GROUP BY device_id
+                ) p ON p.device_id = d.device_id
                 WHERE d.device_id != ?1
                 ORDER BY COALESCE(last_activity_ms, d.created_at_ms) DESC, d.device_name ASC
                 "#,
             )?;
-            let mut pulses = Vec::new();
+            let mut synced_devices = Vec::new();
             let rows = stmt.query_map(
                 params![local_dev.device_id, today_aligned_start, now_ms],
                 |row| {
@@ -415,21 +479,20 @@ impl Storage {
                 },
             )?;
             for row in rows {
-                pulses.push(row?);
+                synced_devices.push(row?);
             }
-            Ok((local_dev.device_id, pulses))
-        })?;
 
-        Ok(MobileBootstrapState {
-            schema_version: 1,
-            viewer_device_id,
-            preferences,
-            sync_config,
-            synced_devices,
-            remote_subscriptions,
-            merged_subscriptions,
-            remote_payg_accounts,
-            merged_payg_accounts,
+            Ok(MobileBootstrapState {
+                schema_version: 1,
+                viewer_device_id: local_dev.device_id,
+                preferences,
+                sync_config,
+                synced_devices,
+                remote_subscriptions,
+                merged_subscriptions,
+                remote_payg_accounts,
+                merged_payg_accounts,
+            })
         })
     }
 
@@ -441,8 +504,7 @@ impl Storage {
         e2ee_passphrase: Option<&str>,
         now_ms: i64,
     ) -> CoreResult<Option<RemoteSyncApplyResult>> {
-        let envelope =
-            decode_sync_item(item, e2ee_passphrase, &mut self.live_numbers()?.keys)?;
+        let envelope = self.decode_sync_item_cached(item, e2ee_passphrase)?;
         self.apply_live_envelope_v1(envelope, now_ms)
     }
 
@@ -461,7 +523,10 @@ impl Storage {
             ));
         }
 
-        let envelopes = decode_pull_envelopes(&pull.items, e2ee_passphrase)?;
+        let mut envelopes = Vec::with_capacity(pull.items.len());
+        for item in &pull.items {
+            envelopes.push(self.decode_sync_item_cached(item, e2ee_passphrase)?);
+        }
         let items_received = pull.items.len();
 
         let mut live = self.live_numbers()?;
@@ -478,13 +543,14 @@ impl Storage {
 
             for (item, envelope) in pull.items.iter().zip(&envelopes) {
                 let is_e2ee = item.mode.trim() == "e2ee";
-                let outcome = live.merge_stored_tx(
+                let outcome = live.merge_stored_tx_opts(
                     &tx,
                     &local_dev.device_id,
                     envelope,
                     now_ms,
                     &mut affected_days,
                     is_e2ee,
+                    false,
                 )?;
                 if outcome.device_id != local_dev.device_id {
                     envelopes_applied += 1;
@@ -496,6 +562,9 @@ impl Storage {
                 }
             }
 
+            if envelopes_applied > 0 {
+                refresh_inferred_account_links(&tx, now_ms)?;
+            }
             rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
             let (effective_next_since, rewound) =
                 crate::storage::repository::advance_pull_watermark_with_rehydration_guard_tx(
@@ -531,45 +600,76 @@ impl Storage {
         now_ms: i64,
         tz_offset_minutes: i32,
     ) -> CoreResult<MobileWidgetSnapshot> {
-        let prefs = self.get_preferences()?;
-        let sync_cfg = self.get_sync_config_state()?;
         let (today_start_ms, month_start_ms) = local_day_bounds_ms(now_ms, tz_offset_minutes);
         let day_key = date_key_from_ms(now_ms, local_offset(tz_offset_minutes));
 
-        let mut synced_payg: Vec<_> = self
-            .list_merged_remote_payg_snapshots(now_ms, tz_offset_minutes)?
-            .into_iter()
-            .map(|m| m.snapshot)
-            .filter(|p| p.enabled)
-            .collect();
-        synced_payg.sort_by(|a, b| {
-            b.updated_at_ms
-                .cmp(&a.updated_at_ms)
-                .then_with(|| a.provider_id.cmp(&b.provider_id))
-                .then_with(|| a.account_name.cmp(&b.account_name))
-        });
-        let payg_accounts: Vec<WidgetPaygItem> = synced_payg
-            .into_iter()
-            .take(3)
-            .map(|row| WidgetPaygItem {
-                device_id: row.device_id,
-                device_display_name: row.device_display_name,
-                account_id: row.account_id,
-                provider_id: row.provider_id,
-                account_name: row.account_name,
-                enabled: row.enabled,
-                currency: row.currency,
-                total_balance_micro: row.total_balance_micro,
-                remaining_manual_balance_micro_usd: row.remaining_manual_balance_micro_usd,
-                today_cost_micro_usd: row.today_cost_micro_usd,
-                month_cost_micro_usd: row.month_cost_micro_usd,
-            })
-            .collect();
-
-        let mut snapshot = self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
+            let prefs = load_preferences(conn)?;
+            let sync_cfg = load_sync_config_conn(conn)?;
             let local_dev = query_local_device(conn)?;
-            let today_totals = query_hourly_totals(conn, today_start_ms, now_ms, None)?;
-            let month_totals = query_hourly_totals(conn, month_start_ms, now_ms, None)?;
+
+            let mut synced_payg: Vec<_> =
+                load_merged_synced_payg(conn, now_ms, tz_offset_minutes)?
+                    .into_iter()
+                    .map(|m| m.snapshot)
+                    .filter(|p| p.enabled)
+                    .collect();
+            synced_payg.sort_by(|a, b| {
+                b.updated_at_ms
+                    .cmp(&a.updated_at_ms)
+                    .then_with(|| a.provider_id.cmp(&b.provider_id))
+                    .then_with(|| a.account_name.cmp(&b.account_name))
+            });
+            let mut payg_accounts: Vec<WidgetPaygItem> = synced_payg
+                .into_iter()
+                .take(3)
+                .map(|row| WidgetPaygItem {
+                    device_id: row.device_id,
+                    device_display_name: row.device_display_name,
+                    account_id: row.account_id,
+                    provider_id: row.provider_id,
+                    account_name: row.account_name,
+                    enabled: row.enabled,
+                    currency: row.currency,
+                    total_balance_micro: row.total_balance_micro,
+                    remaining_manual_balance_micro_usd: row.remaining_manual_balance_micro_usd,
+                    today_cost_micro_usd: row.today_cost_micro_usd,
+                    month_cost_micro_usd: row.month_cost_micro_usd,
+                })
+                .collect();
+
+            if payg_accounts.len() < 3 {
+                let mut own =
+                    query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false, false)?;
+                apply_shared_account_balances(conn, &mut own, now_ms, tz_offset_minutes)?;
+                let remaining_slots = 3 - payg_accounts.len();
+                for (status, _, _) in own
+                    .into_iter()
+                    .filter(|(s, _, _)| s.account.enabled && s.shared_device_ids.is_empty())
+                    .take(remaining_slots)
+                {
+                    payg_accounts.push(WidgetPaygItem {
+                        device_id: "local".to_string(),
+                        device_display_name: prefs.device_display_name.clone(),
+                        account_id: status.account.account_id,
+                        provider_id: status.account.provider_id,
+                        account_name: status.account.account_name,
+                        enabled: status.account.enabled,
+                        currency: status.official_balance.as_ref().map(|b| b.currency.clone()),
+                        total_balance_micro: status
+                            .official_balance
+                            .as_ref()
+                            .and_then(|b| b.total_balance_micro),
+                        remaining_manual_balance_micro_usd: status
+                            .remaining_manual_balance_micro_usd,
+                        today_cost_micro_usd: status.today_cost_micro_usd,
+                        month_cost_micro_usd: status.month_cost_micro_usd,
+                    });
+                }
+            }
+
+            let (today_totals, month_totals) =
+                query_today_and_month_hourly_totals(conn, today_start_ms, month_start_ms, now_ms)?;
             let live_speeds = query_recent_rollup_live_speeds(conn, now_ms, None, None)?;
             let latest_output_tps = if live_speeds.is_empty() {
                 None
@@ -580,11 +680,9 @@ impl Storage {
                 )
             };
 
-            let active_device_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM devices WHERE device_id != ?1",
-                params![local_dev.device_id],
-                |r| r.get(0),
-            )?;
+            let active_device_count: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM devices WHERE device_id != ?1")?
+                .query_row(params![local_dev.device_id], |r| r.get(0))?;
 
             let shares = query_provider_shares(conn, today_start_ms, now_ms, None, None)?;
             let top_providers = shares
@@ -600,7 +698,9 @@ impl Storage {
                 .collect();
 
             let mut merged_quotas = merged_rows(load_synced_account_groups(conn, now_ms)?);
-            merged_quotas.sort_by(|a, b| compare_overview_quota_priority(&a.snapshot, &b.snapshot, now_ms));
+            merged_quotas.sort_by(|a, b| {
+                compare_overview_quota_priority(&a.snapshot, &b.snapshot, now_ms)
+            });
             let primary_quotas = merged_quotas
                 .into_iter()
                 .take(6)
@@ -637,38 +737,7 @@ impl Storage {
                 primary_quotas,
                 payg_accounts,
             })
-        })?;
-
-        if snapshot.payg_accounts.len() < 3 {
-            if let Ok(local_payg) = self.query_payg_accounts(now_ms, tz_offset_minutes) {
-                let remaining_slots = 3 - snapshot.payg_accounts.len();
-                for status in local_payg
-                    .into_iter()
-                    .filter(|s| s.account.enabled && s.shared_device_ids.is_empty())
-                    .take(remaining_slots)
-                {
-                    snapshot.payg_accounts.push(WidgetPaygItem {
-                        device_id: "local".to_string(),
-                        device_display_name: prefs.device_display_name.clone(),
-                        account_id: status.account.account_id,
-                        provider_id: status.account.provider_id,
-                        account_name: status.account.account_name,
-                        enabled: status.account.enabled,
-                        currency: status.official_balance.as_ref().map(|b| b.currency.clone()),
-                        total_balance_micro: status
-                            .official_balance
-                            .as_ref()
-                            .and_then(|b| b.total_balance_micro),
-                        remaining_manual_balance_micro_usd: status
-                            .remaining_manual_balance_micro_usd,
-                        today_cost_micro_usd: status.today_cost_micro_usd,
-                        month_cost_micro_usd: status.month_cost_micro_usd,
-                    });
-                }
-            }
-        }
-
-        Ok(snapshot)
+        })
     }
 
     /// Patch mobile-specific display and currency preferences.

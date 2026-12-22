@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { ActionNotice } from '../components/ActionNotice';
 import { PageHeader } from '../components/PageLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   Check,
@@ -109,11 +110,19 @@ const COLLECTION_MODES: Array<{ id: CollectionMode; label: string }> = [
 
 export function DataSourcesPage() {
   const queryClient = useQueryClient();
+  const { currency, usdToCnyRate, windowVisible, openAuthModal } = useWorkspaceStore(
+    useShallow((s) => ({
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      windowVisible: s.windowVisible,
+      openAuthModal: s.openAuthModal,
+    }))
+  );
 
   const { data: bootstrap } = useQuery({
     queryKey: ['bootstrap'],
     queryFn: () => ipc.getBootstrapState(),
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const { data: providers = [] } = useQuery({
@@ -136,8 +145,6 @@ export function DataSourcesPage() {
     queryFn: () => ipc.listCustomProviderRules(),
   });
 
-  const { currency, usdToCnyRate } = useWorkspaceStore();
-
   // A manual fold only holds for the alert it was made under; a new problem opens the source again.
   const [expandedProviders, setExpandedProviders] = useState<
     Record<string, { open: boolean; alert: string }>
@@ -152,7 +159,6 @@ export function DataSourcesPage() {
   >({});
   const [otlpPortDraft, setOtlpPortDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const openAuthModal = useWorkspaceStore((s) => s.openAuthModal);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
   const clearErrorMsg = useCallback(() => setErrorMsg(null), []);
@@ -189,17 +195,19 @@ export function DataSourcesPage() {
   ].join('\n');
 
   const invalidateAllSources = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider_configs'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider-configs'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider_balances'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider-balances'] });
-    await queryClient.invalidateQueries({ queryKey: ['custom-provider-rules'] });
-    await queryClient.invalidateQueries({ queryKey: ['ingestion_cursors'] });
-    await queryClient.invalidateQueries({ queryKey: ['overview'] });
-    await queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    await queryClient.invalidateQueries({ queryKey: ['observed_rate_limits'] });
-    await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider_configs'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider-configs'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider_balances'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider-balances'] }),
+      queryClient.invalidateQueries({ queryKey: ['custom-provider-rules'] }),
+      queryClient.invalidateQueries({ queryKey: ['ingestion_cursors'] }),
+      queryClient.invalidateQueries({ queryKey: ['overview'] }),
+      queryClient.invalidateQueries({ queryKey: ['subscriptions'] }),
+      queryClient.invalidateQueries({ queryKey: ['observed_rate_limits'] }),
+      queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] }),
+    ]);
   };
 
   const updateProviderMutation = useMutation({
@@ -1604,7 +1612,7 @@ export function DataSourcesPage() {
                 cursors.map((c) => (
                   <tr
                     key={c.source_path}
-                    className="row-interactive"
+                    className="row-interactive cv-table-row"
                     style={{ borderBottom: '1px solid var(--border-hairline)' }}
                   >
                     <td className="py-2 pr-3 font-medium whitespace-nowrap">

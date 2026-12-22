@@ -42,6 +42,11 @@ public actor CoreClientActor {
     private let snapshotURL: URL?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    /// Cached Worker URL so live messages & pull pages verify the active Worker without a full bootstrap query.
+    private var cachedWorkerURL: String??
+    /// Last written widget snapshot for disk write dedup, and last reloaded snapshot for WidgetKit budget.
+    private var lastWrittenWidgetSnapshot: WidgetDashboardSnapshot?
+    private var lastReloadedWidgetSnapshot: WidgetDashboardSnapshot?
 
     public init(dbPath: String, localDeviceName: String = "iPhone", snapshotURL: URL? = nil) throws {
         self.engine = try MobileCoreEngine.open(dbPath: dbPath, localDeviceName: localDeviceName)
@@ -67,7 +72,16 @@ public actor CoreClientActor {
             nowMs: nowMs ?? Self.nowMs(),
             tzOffsetMinutes: Self.currentTzOffsetMinutes
         )
-        return try decodeJSON(raw)
+        let dto: MobileBootstrapStateDTO = try decodeJSON(raw)
+        cachedWorkerURL = .some(dto.syncConfig.workerUrl)
+        return dto
+    }
+
+    private func currentWorkerURL() throws -> String? {
+        if let cached = cachedWorkerURL {
+            return cached
+        }
+        return try getBootstrap().syncConfig.workerUrl
     }
 
     /// - Parameter workerURL: the Worker that answered. Its position must not be stored once another Worker is
@@ -77,14 +91,16 @@ public actor CoreClientActor {
         bodyJSON: String,
         e2eePassphrase: String?,
         workerURL: String? = nil,
-        nowMs: Int64? = nil
+        nowMs: Int64? = nil,
+        refreshSnapshot: Bool = true
     ) async throws -> SyncIngestOutcomeDTO {
         try await withBackgroundTime {
             try storePullResponse(
                 bodyJSON: bodyJSON,
                 e2eePassphrase: e2eePassphrase,
                 workerURL: workerURL,
-                nowMs: nowMs
+                nowMs: nowMs,
+                refreshSnapshot: refreshSnapshot
             )
         }
     }
@@ -93,7 +109,7 @@ public actor CoreClientActor {
     /// - Returns: whether it was newer than what is known of that device.
     func ingestLiveItem(_ itemJSON: String, e2eePassphrase: String?, workerURL: String) async throws -> Bool {
         try await withBackgroundTime {
-            guard try getBootstrap().syncConfig.workerUrl == workerURL else { return false }
+            guard try currentWorkerURL() == workerURL else { return false }
             return try engine.ingestLiveItemJson(
                 itemJson: itemJSON, e2eePassphrase: e2eePassphrase, nowMs: Self.nowMs()
             )
@@ -121,9 +137,10 @@ public actor CoreClientActor {
         bodyJSON: String,
         e2eePassphrase: String?,
         workerURL: String?,
-        nowMs: Int64? = nil
+        nowMs: Int64? = nil,
+        refreshSnapshot: Bool = true
     ) throws -> SyncIngestOutcomeDTO {
-        if let workerURL, try getBootstrap().syncConfig.workerUrl != workerURL {
+        if let workerURL, try currentWorkerURL() != workerURL {
             throw CancellationError()
         }
         let outcome = try engine.ingestPullResponseJson(
@@ -131,7 +148,9 @@ public actor CoreClientActor {
             e2eePassphrase: e2eePassphrase,
             nowMs: nowMs ?? Self.nowMs()
         )
-        _ = try? refreshWidgetSnapshot(reloadTimelines: false)
+        if refreshSnapshot {
+            _ = try? refreshWidgetSnapshot(reloadTimelines: false)
+        }
         return SyncIngestOutcomeDTO(
             itemsReceived: outcome.itemsReceived,
             envelopesApplied: outcome.envelopesApplied,
@@ -239,7 +258,7 @@ public actor CoreClientActor {
     ) throws {
         let token = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let previousToken = try secrets.loadSecret(account: .syncBearerToken)
-        let previousURL = try getBootstrap().syncConfig.workerUrl
+        let previousURL = try currentWorkerURL()
         // Same clean-up as the core applies before storing the address.
         var newURL = workerURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         while newURL.hasSuffix("/") { newURL.removeLast() }
@@ -299,13 +318,17 @@ public actor CoreClientActor {
             e2eeEnabled: e2eeEnabled,
             nowMs: Self.nowMs()
         )
-        return try decodeJSON(raw)
+        let state: SyncConfigStateDTO = try decodeJSON(raw)
+        cachedWorkerURL = .some(state.workerUrl)
+        return state
     }
 
     @discardableResult
     public func resetSyncWatermark() throws -> SyncConfigStateDTO {
         let raw = try engine.resetSyncWatermark(nowMs: Self.nowMs())
         let state: SyncConfigStateDTO = try decodeJSON(raw)
+        lastWrittenWidgetSnapshot = nil
+        lastReloadedWidgetSnapshot = nil
         _ = try? refreshWidgetSnapshot(reloadTimelines: false)
         return state
     }
@@ -439,15 +462,28 @@ public actor CoreClientActor {
         return try decodeJSON(raw)
     }
 
-    /// Writes the < 8 KB App Group snapshot. Intermediate writes (each pull page, preference
-    /// patches) pass `reloadTimelines: false`; `AppStore.reloadAllData` asks WidgetKit to reload
-    /// once per refresh cycle so the system widget reload budget is not exhausted.
+    /// Writes the < 8 KB App Group snapshot. Intermediate writes (preference patches,
+    /// standalone pulls) pass `reloadTimelines: false`; `AppStore` asks WidgetKit to reload
+    /// once per refresh cycle, and skips redundant reloads when visible fields are unchanged.
     @discardableResult
     public func refreshWidgetSnapshot(reloadTimelines: Bool = true) throws -> WidgetDashboardSnapshot {
-        let snapshot = try buildWidgetSnapshot()
-        try AppGroupPaths.writeWidgetSnapshot(snapshot, to: snapshotURL)
+        let raw = try engine.buildWidgetSnapshotJson(
+            nowMs: Self.nowMs(),
+            tzOffsetMinutes: Self.currentTzOffsetMinutes
+        )
+        let rawData = Data(raw.utf8)
+        let snapshot: WidgetDashboardSnapshot = try decoder.decode(WidgetDashboardSnapshot.self, from: rawData)
+        let needsWrite = lastWrittenWidgetSnapshot.map { !$0.semanticallyEquals(snapshot) } ?? true
+        if needsWrite {
+            try AppGroupPaths.writeWidgetSnapshotData(rawData, to: snapshotURL)
+            lastWrittenWidgetSnapshot = snapshot
+        }
         if reloadTimelines {
-            WidgetCenter.shared.reloadAllTimelines()
+            let needsReload = lastReloadedWidgetSnapshot.map { !$0.semanticallyEquals(snapshot) } ?? true
+            if needsReload {
+                WidgetCenter.shared.reloadAllTimelines()
+                lastReloadedWidgetSnapshot = snapshot
+            }
         }
         return snapshot
     }

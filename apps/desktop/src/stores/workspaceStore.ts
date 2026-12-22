@@ -390,6 +390,8 @@ interface WorkspaceState {
   themeAccentHex: string;
   tzOffsetMinutes: number;
   authModalProviderId: string | null;
+  windowVisible: boolean;
+  livePulseSeq: number;
 
   setActivePage: (page: NavPage) => void;
   setTimePreset: (preset: TimePreset) => void;
@@ -403,6 +405,8 @@ interface WorkspaceState {
   setThemeAccentHex: (hex: string) => void;
   openAuthModal: (providerId: string) => void;
   closeAuthModal: () => void;
+  setWindowVisible: (visible: boolean) => void;
+  bumpLivePulseSeq: () => void;
   getFilter: () => AnalyticsFilter;
 }
 
@@ -435,6 +439,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   themeAccentHex: loadStoredThemeAccentHex(),
   tzOffsetMinutes: new Date().getTimezoneOffset() * -1,
   authModalProviderId: null,
+  windowVisible: true,
+  livePulseSeq: 0,
 
   setActivePage: (activePage) => set({ activePage }),
   setTimePreset: (timePreset) => set({ timePreset }),
@@ -462,11 +468,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   setThemeAccentHex: (rawHex) => {
     const normalized = saveStoredThemeAccentHex(rawHex);
+    if (get().themeAccentHex === normalized) {
+      applyThemeAccentToDocument(normalized, get().resolvedTheme);
+      return;
+    }
     applyThemeAccentToDocument(normalized, get().resolvedTheme);
     set({ themeAccentHex: normalized });
   },
   openAuthModal: (providerId) => set({ authModalProviderId: providerId }),
   closeAuthModal: () => set({ authModalProviderId: null }),
+  setWindowVisible: (windowVisible) => {
+    if (get().windowVisible !== windowVisible) {
+      set({ windowVisible });
+    }
+  },
+  bumpLivePulseSeq: () => set((s) => ({ livePulseSeq: s.livePulseSeq + 1 })),
 
   getFilter: () => {
     const state = get();

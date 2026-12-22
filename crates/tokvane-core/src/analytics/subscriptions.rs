@@ -26,11 +26,13 @@ impl Storage {
     ) -> CoreResult<Vec<crate::domain::SubscriptionPlanTemplate>> {
         self.with_read_conn(|conn| {
             let observed = load_observed_rate_limits(conn)?;
-            let samples_map = load_window_samples_map(conn, now_ms)?;
             let templates = load_subscription_catalog_templates(conn)?;
+            // `evaluate_subscription_templates_from_list` filters out `local_estimation` windows,
+            // so scanning 31 days of raw `usage_events` here is unnecessary.
+            let empty_samples = HashMap::new();
             Ok(evaluate_subscription_templates_from_list(
                 templates,
-                &samples_map,
+                &empty_samples,
                 &observed,
                 now_ms,
             ))
@@ -161,12 +163,53 @@ pub(super) fn evaluate_subscriptions_with_spend(
         None
     };
 
-    let today_by_provider =
-        query_period_totals_by_provider(conn, today_start_ms, now_ms, single_provider, None)?;
-    let week_by_provider =
-        query_period_totals_by_provider(conn, week_start_ms, now_ms, single_provider, None)?;
-    let month_by_provider =
-        query_period_totals_by_provider(conn, month_start_ms, now_ms, single_provider, None)?;
+    let today_aligned = today_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let week_aligned = week_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let month_aligned = month_start_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let min_aligned = today_aligned.min(week_aligned).min(month_aligned);
+
+    let scope = build_scope_clause(5, single_provider, None);
+    let spend_sql = format!(
+        r#"
+        SELECT
+            LOWER(provider_id),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?2 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?3 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?4 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?4 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0)
+        FROM usage_hourly_rollups
+        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?5{where_and}
+        GROUP BY LOWER(provider_id)
+        "#,
+        where_and = scope.sql_and
+    );
+    let mut spend_params: Vec<Value> = Vec::with_capacity(5 + scope.params.len());
+    spend_params.push(Value::Integer(min_aligned));
+    spend_params.push(Value::Integer(today_aligned));
+    spend_params.push(Value::Integer(week_aligned));
+    spend_params.push(Value::Integer(month_aligned));
+    spend_params.push(Value::Integer(now_ms));
+    spend_params.extend_from_slice(&scope.params);
+
+    let mut spend_by_provider: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare_cached(&spend_sql)?;
+        let rows = stmt.query_map(params_from_iter(spend_params), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ),
+            ))
+        })?;
+        for row in rows {
+            let (pid, vals) = row?;
+            spend_by_provider.insert(pid, vals);
+        }
+    }
 
     let mut out: Vec<SubscriptionPlanStatus> = Vec::with_capacity(filtered_plans.len());
 
@@ -178,15 +221,10 @@ pub(super) fn evaluate_subscriptions_with_spend(
         let mut status = evaluate_subscription_plan(&plan, samples, observed, now_ms);
 
         let spend_key = plan.provider_id.to_ascii_lowercase();
-        let today_cost = today_by_provider
+        let (today_cost, week_cost, month_cost, month_tokens) = spend_by_provider
             .get(&spend_key)
-            .map_or(0, |t| t.cost_micro_usd);
-        let week_cost = week_by_provider
-            .get(&spend_key)
-            .map_or(0, |t| t.cost_micro_usd);
-        let (month_cost, month_tokens) = month_by_provider
-            .get(&spend_key)
-            .map_or((0, 0), |t| (t.cost_micro_usd, t.total_tokens()));
+            .copied()
+            .unwrap_or((0, 0, 0, 0));
 
         status.today_cost_micro_usd = today_cost;
         status.week_cost_micro_usd = week_cost;

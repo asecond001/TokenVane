@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ChevronDown,
   ChevronUp,
@@ -87,7 +88,16 @@ export function FloatingMonitorPage() {
     resolvedTheme,
     setCurrency,
     setUsdToCnyRate,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      resolvedTheme: s.resolvedTheme,
+      setCurrency: s.setCurrency,
+      setUsdToCnyRate: s.setUsdToCnyRate,
+    }))
+  );
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -145,6 +155,7 @@ export function FloatingMonitorPage() {
   const { data: prefs } = useQuery({
     queryKey: ['preferences'],
     queryFn: () => ipc.getPreferences(),
+    enabled: onScreen,
   });
 
   useEffect(() => {
@@ -159,17 +170,7 @@ export function FloatingMonitorPage() {
     queryKey: [TRAY_SUMMARY_QUERY_KEY, tzOffsetMinutes],
     queryFn: () => ipc.getTraySummary(tzOffsetMinutes),
     enabled: onScreen,
-    refetchInterval: LIVE_CLOCK_REFRESH_MS,
-  });
-
-  const needsOverview =
-    !floatingConfig.compact &&
-    floatingConfig.modules.some((id) => floatingModuleMeta(id).needsOverview);
-  const { data: overview } = useQuery({
-    queryKey: ['floating-overview', tzOffsetMinutes],
-    queryFn: () => ipc.getOverview(todayFilter(tzOffsetMinutes)),
-    enabled: needsOverview && onScreen,
-    refetchInterval: OVERVIEW_REFRESH_MS,
+    refetchInterval: onScreen ? LIVE_CLOCK_REFRESH_MS : false,
   });
 
   const currency = prefs?.currency ?? summary?.currency ?? storeCurrency;
@@ -200,13 +201,45 @@ export function FloatingMonitorPage() {
     [quotas, measuredQuota, quotaSignature]
   );
 
+  const lastSavedQuotaSizeRef = useRef<QuotaContentSize | null>(null);
   useEffect(() => {
-    if (summary) {
-      saveLastFloatingQuotaSize(quotaSize);
+    if (!summary) return;
+    const prev = lastSavedQuotaSizeRef.current;
+    if (
+      prev &&
+      prev.groups === quotaSize.groups &&
+      prev.windows === quotaSize.windows &&
+      prev.naturalHeight === quotaSize.naturalHeight
+    ) {
+      return;
     }
+    lastSavedQuotaSizeRef.current = quotaSize;
+    saveLastFloatingQuotaSize(quotaSize);
   }, [summary, quotaSize]);
 
   const isCompactViewport = floatingConfig.compact || viewport.height <= 68;
+
+  const expandedLayout = useMemo(
+    () => computeFloatingLayout(floatingConfig.modules, viewport.width, viewport.height, quotaSize),
+    [floatingConfig.modules, viewport.width, viewport.height, quotaSize]
+  );
+
+  // Only poll the heavier today overview when a rendered module actually needs it.
+  const needsOverview = useMemo(() => {
+    if (isCompactViewport) return false;
+    const visibleIds = [
+      ...expandedLayout.stats,
+      ...expandedLayout.rows.flatMap((row) => row.panels),
+    ];
+    return visibleIds.some((id) => floatingModuleMeta(id).needsOverview);
+  }, [isCompactViewport, expandedLayout]);
+
+  const { data: overview } = useQuery({
+    queryKey: ['floating-overview', tzOffsetMinutes],
+    queryFn: () => ipc.getOverview(todayFilter(tzOffsetMinutes)),
+    enabled: needsOverview && onScreen,
+    refetchInterval: onScreen ? OVERVIEW_REFRESH_MS : false,
+  });
 
   const resizeFor = (nextCfg: FloatingWindowConfig) => {
     if (!nextCfg.compact) {
@@ -347,12 +380,7 @@ export function FloatingMonitorPage() {
   }
 
   // ---- Expanded, modular layout ----
-  const { statsPerRow, stats: statIds, rows: panelRows } = computeFloatingLayout(
-    floatingConfig.modules,
-    viewport.width,
-    viewport.height,
-    quotaSize
-  );
+  const { statsPerRow, stats: statIds, rows: panelRows } = expandedLayout;
   const isNarrow = viewport.width < 255;
   const isShort = viewport.height < 185;
   const heroFont =

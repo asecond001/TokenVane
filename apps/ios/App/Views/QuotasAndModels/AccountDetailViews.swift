@@ -26,11 +26,12 @@ extension AppStore {
     }
 
     func hasSavedKey(_ account: PaygAccountDTO) -> Bool {
-        !loadSecretMasked(account: account.apiKeySlot).isEmpty
+        hasSavedPaygKey(for: account)
     }
 
     func isKeyRejected(_ account: PaygAccountDTO) -> Bool {
-        hasSavedKey(account) && rejectedPaygKeyAccountIds.contains(account.accountId)
+        // Check the in-memory rejected set first so non-rejected accounts skip Keychain lookup completely.
+        rejectedPaygKeyAccountIds.contains(account.accountId) && hasSavedKey(account)
     }
 
     func summary(of status: PaygAccountStatusDTO) -> PaygSummary {

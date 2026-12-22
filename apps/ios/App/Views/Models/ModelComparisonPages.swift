@@ -227,7 +227,7 @@ struct ProviderComparisonView: View {
 
 private extension AppStore {
     var providerComparison: [ProviderComparisonRow] {
-        ModelComparisonBuilder.buildProviderComparison(rows: modelComparison, speed: speedReport, models: modelsReport)
+        cachedProviderComparison
     }
 }
 
@@ -273,13 +273,20 @@ private struct ProviderComparisonDetail: View {
 // MARK: - Price catalog
 
 struct PricingCatalogView: View {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
     let store: AppStore
     @State private var query = ""
     @State private var draft: PricingOverrideDraft?
+    @State private var filteredEntries: [ModelPricingEntryDTO]
+
+    init(store: AppStore) {
+        self.store = store
+        self._filteredEntries = State(initialValue: Self.filterEntries(store.modelsReport?.catalog ?? [], query: ""))
+    }
 
     var body: some View {
         let all = store.modelsReport?.catalog ?? []
-        let entries = filtered(all)
+        let entries = filteredEntries
         PageScroll(store: store) {
             if let updatedAt = store.bootstrap?.preferences.lastPricingSyncAtMs, updatedAt > 0 {
                 Text(L10n.trFormat("models.catalog.meta", default: "共 %lld 条 · %@更新", Int64(all.count),
@@ -318,6 +325,12 @@ struct PricingCatalogView: View {
         .searchable(text: $query, prompt: L10n.tr("models.catalog.search", default: "搜索模型或服务商"))
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
+        .onChange(of: query) { _, next in
+            filteredEntries = Self.filterEntries(store.modelsReport?.catalog ?? [], query: next)
+        }
+        .onChange(of: store.modelsReport?.catalog) { _, next in
+            filteredEntries = Self.filterEntries(next ?? [], query: query)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { Task { _ = await store.syncAllCatalogsNow() } } label: {
@@ -338,18 +351,20 @@ struct PricingCatalogView: View {
         }
     }
 
-    private func filtered(_ entries: [ModelPricingEntryDTO]) -> [ModelPricingEntryDTO] {
+    private static func filterEntries(_ entries: [ModelPricingEntryDTO], query: String) -> [ModelPricingEntryDTO] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return entries
-            .filter { needle.isEmpty || $0.modelPattern.lowercased().contains(needle) || $0.providerId.lowercased().contains(needle)
-                || TokenVaneFormatters.providerDisplayName($0.providerId).lowercased().contains(needle) }
-            .sorted { lhs, rhs in
-                lhs.isUserOverride != rhs.isUserOverride ? lhs.isUserOverride : lhs.modelPattern < rhs.modelPattern
-            }
+        let matched = needle.isEmpty ? entries : entries.filter {
+            $0.modelPattern.lowercased().contains(needle)
+                || $0.providerId.lowercased().contains(needle)
+                || TokenVaneFormatters.providerDisplayName($0.providerId).lowercased().contains(needle)
+        }
+        return matched.sorted { lhs, rhs in
+            lhs.isUserOverride != rhs.isUserOverride ? lhs.isUserOverride : lhs.modelPattern < rhs.modelPattern
+        }
     }
 
     private func usd(_ microUsd: Int64) -> String {
         guard microUsd > 0 else { return "$0" }
-        return String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), Double(microUsd) / 1_000_000)
+        return String(format: "$%.2f", locale: Self.posixLocale, Double(microUsd) / 1_000_000)
     }
 }

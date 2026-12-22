@@ -26,6 +26,11 @@ public enum ReceiptModelBuilder {
     private static let latteUsd = 4.5
     private static let latteCny = 30.0
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let utcCalendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        return cal
+    }()
 
     private static func pad2(_ value: Int) -> String {
         String(format: "%02d", locale: posixLocale, value)
@@ -56,9 +61,7 @@ public enum ReceiptModelBuilder {
               let d = Int(parts[2]) else {
             return nil
         }
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        guard let date = cal.date(from: DateComponents(year: y, month: m, day: d)) else {
+        guard let date = utcCalendar.date(from: DateComponents(year: y, month: m, day: d)) else {
             return nil
         }
         return Int((date.timeIntervalSince1970 / 86_400.0).rounded())

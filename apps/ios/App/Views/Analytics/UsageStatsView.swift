@@ -127,6 +127,8 @@ struct UsageStatsView: View {
 }
 
 extension MonthlyReportDTO {
+    private static let roiPosixLocale = Locale(identifier: "en_US_POSIX")
+
     var periodFeeMicroUsd: Int64 { subscriptionPeriodFeeMicroUsd ?? subscriptionMonthlyFeeMicroUsd }
 
     /// Paid plans, but all history has no usage yet and so no day to count the fee from.
@@ -136,7 +138,7 @@ extension MonthlyReportDTO {
 
     var roiText: String? {
         guard let roi = roiMultiplier, roi.isFinite, periodFeeMicroUsd > 0 else { return nil }
-        return String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), roi)
+        return String(format: "%.2f×", locale: Self.roiPosixLocale, roi)
     }
 }
 
@@ -251,9 +253,15 @@ private struct SubscriptionReturnView: View {
 private struct LedgerView: View {
     let store: AppStore
     @State private var sort = LedgerSortMode.date
+    @State private var sortedRows: [MonthlyDailyLedgerRowDTO]
+
+    init(store: AppStore) {
+        self.store = store
+        self._sortedRows = State(initialValue: Self.sorted(store.monthly?.dailyLedger ?? [], by: .date))
+    }
 
     var body: some View {
-        let rows = sorted(store.monthly?.dailyLedger ?? [])
+        let rows = sortedRows
         StatsSubpage(store: store, title: L10n.tr("analytics.ledger.title", default: "按日明细")) {
             Picker(L10n.tr("analytics.ledger.sort", default: "排序"), selection: $sort) {
                 ForEach(LedgerSortMode.allCases) { Text($0.label).tag($0) }
@@ -276,10 +284,16 @@ private struct LedgerView: View {
             }
             .modifier(SurfaceCardModifier(padding: EdgeInsets(top: 4, leading: 18, bottom: 4, trailing: 18)))
         }
+        .onChange(of: sort) { _, next in
+            sortedRows = Self.sorted(store.monthly?.dailyLedger ?? [], by: next)
+        }
+        .onChange(of: store.monthlyDataRevision) { _, _ in
+            sortedRows = Self.sorted(store.monthly?.dailyLedger ?? [], by: sort)
+        }
     }
 
-    private func sorted(_ rows: [MonthlyDailyLedgerRowDTO]) -> [MonthlyDailyLedgerRowDTO] {
-        switch sort {
+    private static func sorted(_ rows: [MonthlyDailyLedgerRowDTO], by mode: LedgerSortMode) -> [MonthlyDailyLedgerRowDTO] {
+        switch mode {
         case .date: return rows.sorted { $0.date > $1.date }
         case .cost: return rows.sorted { $0.costMicroUsd > $1.costMicroUsd }
         case .tokens: return rows.sorted { $0.totalTokens > $1.totalTokens }

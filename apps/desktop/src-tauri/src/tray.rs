@@ -137,14 +137,17 @@ pub fn hide_main_window(window: &tauri::Window) {
 
 pub fn show_main_window(app: &AppHandle) {
     MAIN_REVEALED.store(true, Ordering::SeqCst);
+    let state = app.state::<AppState>();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        state.set_main_visible(true);
         let _ = app.emit_to("main", MAIN_VISIBILITY_EVENT, true);
     }
     if let Some(popup) = app.get_webview_window(TRAY_POPUP_LABEL) {
         let _ = popup.hide();
+        state.set_tray_visible(false);
         let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
     }
 }
@@ -180,6 +183,7 @@ fn ensure_tray_popup(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     popup.on_window_event(move |ev| {
         if let WindowEvent::Focused(false) = ev {
             let _ = popup_clone.hide();
+            popup_clone.app_handle().state::<AppState>().set_tray_visible(false);
             let _ = popup_clone
                 .app_handle()
                 .emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
@@ -191,16 +195,23 @@ fn ensure_tray_popup(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 pub fn toggle_tray_popup(app: &AppHandle, click_pos: Option<PhysicalPosition<f64>>) {
+    let state = app.state::<AppState>();
     if let Some(popup) = app.get_webview_window(TRAY_POPUP_LABEL) {
         if popup.is_visible().unwrap_or(false) {
             let _ = popup.hide();
+            state.set_tray_visible(false);
             let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
             return;
         }
         position_tray_popup(&popup, click_pos);
-        let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
-        let _ = popup.show();
-        let _ = popup.set_focus();
+        if popup.show().is_ok() {
+            state.set_tray_visible(true);
+            let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
+            let _ = popup.set_focus();
+        } else {
+            state.set_tray_visible(false);
+            let _ = app.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
+        }
         return;
     }
 
@@ -208,9 +219,14 @@ pub fn toggle_tray_popup(app: &AppHandle, click_pos: Option<PhysicalPosition<f64
     tauri::async_runtime::spawn(async move {
         if let Some(popup) = ensure_tray_popup(&app_handle) {
             position_tray_popup(&popup, click_pos);
-            let _ = app_handle.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
-            let _ = popup.show();
-            let _ = popup.set_focus();
+            if popup.show().is_ok() {
+                app_handle.state::<AppState>().set_tray_visible(true);
+                let _ = app_handle.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, true);
+                let _ = popup.set_focus();
+            } else {
+                app_handle.state::<AppState>().set_tray_visible(false);
+                let _ = app_handle.emit_to(TRAY_POPUP_LABEL, TRAY_VISIBILITY_EVENT, false);
+            }
         }
     });
 }
@@ -417,8 +433,15 @@ fn ensure_floating_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         }
         FLOATING_PAGE_READY.store(true, Ordering::SeqCst);
         if FLOATING_WANT_VISIBLE.load(Ordering::SeqCst) {
-            if let Some(win) = webview.app_handle().get_webview_window(FLOATING_MONITOR_LABEL) {
-                let _ = win.show();
+            let app = webview.app_handle();
+            let shown = app
+                .get_webview_window(FLOATING_MONITOR_LABEL)
+                .is_some_and(|win| win.show().is_ok());
+            if !shown {
+                FLOATING_WANT_VISIBLE.store(false, Ordering::SeqCst);
+                app.state::<AppState>().set_floating_visible(false);
+                let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, false);
+                persist_floating_window_preference(app, false);
             }
         }
     });
@@ -449,26 +472,40 @@ pub fn prewarm_floating_window(app: &AppHandle) {
 }
 
 pub fn set_floating_window_visible(app: &AppHandle, visible: bool) -> bool {
-    FLOATING_WANT_VISIBLE.store(visible, Ordering::SeqCst);
-    let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, visible);
     if visible {
-        if let Some(win) = ensure_floating_window(app) {
-            if !FLOATING_PAGE_READY.load(Ordering::SeqCst) {
-                // Revealed by the page-load hook once the first paint is ready.
-                return true;
-            }
-            if win.is_visible().unwrap_or(false) {
-                return true;
-            }
+        FLOATING_WANT_VISIBLE.store(true, Ordering::SeqCst);
+        let Some(win) = ensure_floating_window(app) else {
+            FLOATING_WANT_VISIBLE.store(false, Ordering::SeqCst);
+            app.state::<AppState>().set_floating_visible(false);
+            let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, false);
+            return false;
+        };
+        if !FLOATING_PAGE_READY.load(Ordering::SeqCst) {
+            // Revealed by the page-load hook once the first paint is ready.
+            app.state::<AppState>().set_floating_visible(true);
+            let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, true);
+            return true;
+        }
+        let shown = if win.is_visible().unwrap_or(false) {
+            true
+        } else {
             let _ = win.unminimize();
             ensure_floating_window_on_screen(&win);
             let _ = win.set_always_on_top(true);
             // Rely on `.show()` result directly instead of polling `is_visible()` synchronously,
             // which races Win32/WebView2 show transitions and previously persisted `false` to SQLite.
-            return win.show().is_ok();
+            win.show().is_ok()
+        };
+        if !shown {
+            FLOATING_WANT_VISIBLE.store(false, Ordering::SeqCst);
         }
-        false
+        app.state::<AppState>().set_floating_visible(shown);
+        let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, shown);
+        shown
     } else {
+        FLOATING_WANT_VISIBLE.store(false, Ordering::SeqCst);
+        app.state::<AppState>().set_floating_visible(false);
+        let _ = app.emit_to(FLOATING_MONITOR_LABEL, FLOATING_VISIBILITY_EVENT, false);
         if let Some(win) = app.get_webview_window(FLOATING_MONITOR_LABEL) {
             let _ = win.hide();
         }
@@ -493,26 +530,35 @@ fn apply_saved_theme_async(app: &AppHandle, win: tauri::WebviewWindow) {
     });
 }
 
-pub fn set_floating_window_and_persist(app: &AppHandle, visible: bool) -> bool {
-    let next = set_floating_window_visible(app, visible);
+fn persist_floating_window_preference(app: &AppHandle, visible: bool) {
     // Persist on the blocking pool: this runs from tray menu / window event
     // handlers on the main thread, and SQLite may wait on the writer lock.
     let storage = app.state::<AppState>().storage.clone();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Re-check latest desired visibility so an older failed show or toggle cannot overwrite
+        // a newer user action.
+        if FLOATING_WANT_VISIBLE.load(Ordering::SeqCst) != visible {
+            return;
+        }
         let Ok(mut prefs) = storage.get_preferences() else {
             return;
         };
-        if prefs.floating_window_enabled == next {
+        if prefs.floating_window_enabled == visible {
             return;
         }
-        prefs.floating_window_enabled = next;
+        prefs.floating_window_enabled = visible;
         if storage.update_preferences(&prefs).is_ok() {
             if let Ok(updated) = storage.get_preferences() {
                 let _ = app.emit("preferences-updated", &updated);
             }
         }
     });
+}
+
+pub fn set_floating_window_and_persist(app: &AppHandle, visible: bool) -> bool {
+    let next = set_floating_window_visible(app, visible);
+    persist_floating_window_preference(app, next);
     next
 }
 

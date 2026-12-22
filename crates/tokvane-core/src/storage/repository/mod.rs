@@ -14,8 +14,8 @@ use crate::account_quota::{
 };
 use crate::domain::{
     canonical_model_id, is_valid_tps_sample, provider_ids, sanitize_session_title,
-    session_title_rank, AppPreferences, CollectionMode,
-    CurrencyCode, CustomProtocolKind, CustomProviderRule, DeclarativeMappingSpec, DeviceRecord,
+    session_title_rank, AppPreferences, CollectionMode, CurrencyCode, CursorResumeMeta,
+    CustomProtocolKind, CustomProviderRule, DeclarativeMappingSpec, DeviceRecord,
     IngestionCursor, ModelPricingEntry, NormalizedUsageEvent, ObservedRateLimitWindow, PaygAccount,
     PaygAccountStatus, ProviderBalanceSnapshot, ProviderConfig, QuotaUnit, RemotePaygSnapshot,
     RemoteSubscriptionSnapshot, RemoteSyncApplyResult, SessionTitleRecord, SubscriptionPlan,
@@ -25,8 +25,8 @@ use crate::domain::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::pricing::{
-    apply_pricing_to_event, compute_catalog_hash, default_pricing_catalog, parse_exchange_rate,
-    resolve_pricing,
+    apply_pricing_to_event_indexed, compute_catalog_hash, default_pricing_catalog,
+    parse_exchange_rate, resolve_pricing, PricingIndex,
 };
 use crate::storage::migrations::run_migrations;
 use crate::sync_crypto::clear_key_cache;
@@ -109,11 +109,14 @@ impl RollupDelta {
     }
 }
 
-/// Number of dedicated read-only connections opened for file-backed databases.
+/// Number of dedicated read-only connections opened for desktop file-backed databases.
 ///
 /// WAL mode lets these readers run concurrently with the single writer, so heavy
 /// analytics queries never queue behind ingestion batches.
-const READ_POOL_SIZE: usize = 2;
+const READ_POOL_SIZE: usize = 3;
+const DESKTOP_CACHE_KB: i64 = 16_000;
+const DESKTOP_MMAP_BYTES: i64 = 64 * 1024 * 1024;
+const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
 /// Thread-safe SQLite repository backing all core domain operations.
 ///
@@ -128,7 +131,7 @@ pub struct Storage {
     readers: Arc<Vec<Mutex<Connection>>>,
     next_reader: Arc<AtomicUsize>,
     event_count: Arc<Mutex<EventCountCache>>,
-    pricing_cache: Arc<Mutex<Option<Vec<ModelPricingEntry>>>>,
+    pricing_cache: Arc<Mutex<Option<Arc<PricingIndex>>>>,
     local_device_cache: Arc<Mutex<Option<DeviceRecord>>>,
     live: Arc<Mutex<LiveNumbers>>,
 }
@@ -143,6 +146,15 @@ struct EventCountCache {
 impl Storage {
     /// Open (or create) a file-backed SQLite database with WAL mode and run migrations.
     pub fn open_file(path: &Path) -> CoreResult<Self> {
+        Self::open_file_with_options(path, READ_POOL_SIZE, DESKTOP_CACHE_KB, DESKTOP_MMAP_BYTES)
+    }
+
+    pub(crate) fn open_file_with_options(
+        path: &Path,
+        read_pool_size: usize,
+        cache_kb: i64,
+        mmap_bytes: i64,
+    ) -> CoreResult<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
@@ -154,12 +166,12 @@ impl Storage {
             }
         }
         let mut conn = Connection::open(path)?;
-        configure_connection(&conn, true)?;
+        configure_connection_with_options(&conn, true, cache_kb, mmap_bytes)?;
         run_migrations(&mut conn)?;
 
         // Readers are opened after migrations so the WAL/-shm files already exist.
-        let mut readers = Vec::with_capacity(READ_POOL_SIZE);
-        for _ in 0..READ_POOL_SIZE {
+        let mut readers = Vec::with_capacity(read_pool_size);
+        for _ in 0..read_pool_size {
             let reader = Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -168,7 +180,10 @@ impl Storage {
             )?;
             reader.pragma_update(None, "busy_timeout", 5000i64)?;
             reader.pragma_update(None, "temp_store", "MEMORY")?;
-            reader.pragma_update(None, "cache_size", -2000i64)?;
+            reader.pragma_update(None, "cache_size", -cache_kb)?;
+            if mmap_bytes > 0 {
+                let _ = reader.pragma_update(None, "mmap_size", mmap_bytes);
+            }
             readers.push(Mutex::new(reader));
         }
 
@@ -278,20 +293,27 @@ impl Storage {
         }
     }
 
+    pub(crate) fn cached_pricing_index(
+        &self,
+        conn: &Connection,
+    ) -> CoreResult<Arc<PricingIndex>> {
+        if let Ok(guard) = self.pricing_cache.lock() {
+            if let Some(idx) = guard.as_ref() {
+                return Ok(Arc::clone(idx));
+            }
+        }
+        let index = Arc::new(PricingIndex::new(load_pricing_catalog(conn)?));
+        if let Ok(mut guard) = self.pricing_cache.lock() {
+            *guard = Some(Arc::clone(&index));
+        }
+        Ok(index)
+    }
+
     pub(crate) fn cached_pricing_catalog(
         &self,
         conn: &Connection,
     ) -> CoreResult<Vec<ModelPricingEntry>> {
-        if let Ok(guard) = self.pricing_cache.lock() {
-            if let Some(cat) = guard.as_ref() {
-                return Ok(cat.clone());
-            }
-        }
-        let catalog = load_pricing_catalog(conn)?;
-        if let Ok(mut guard) = self.pricing_cache.lock() {
-            *guard = Some(catalog.clone());
-        }
-        Ok(catalog)
+        Ok(self.cached_pricing_index(conn)?.entries().to_vec())
     }
 
     pub(crate) fn invalidate_pricing_cache(&self) {
@@ -302,14 +324,32 @@ impl Storage {
 }
 
 pub(crate) fn configure_connection(conn: &Connection, enable_wal: bool) -> CoreResult<()> {
+    configure_connection_with_options(
+        conn,
+        enable_wal,
+        if enable_wal { DESKTOP_CACHE_KB } else { 4_000 },
+        0,
+    )
+}
+
+pub(crate) fn configure_connection_with_options(
+    conn: &Connection,
+    enable_wal: bool,
+    cache_kb: i64,
+    mmap_bytes: i64,
+) -> CoreResult<()> {
     if enable_wal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = conn.pragma_update(None, "journal_size_limit", WAL_JOURNAL_SIZE_LIMIT_BYTES);
     }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000i64)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "cache_size", -2000i64)?;
+    conn.pragma_update(None, "cache_size", -cache_kb)?;
+    if mmap_bytes > 0 {
+        let _ = conn.pragma_update(None, "mmap_size", mmap_bytes);
+    }
     Ok(())
 }
 

@@ -14,7 +14,7 @@ use crate::providers::{cindy, now_ms, user_home_dir};
 use crate::watcher::open_shared_readonly;
 
 /// Apps write to their database all the time; between log changes this is often enough.
-const MIN_READ_INTERVAL: Duration = Duration::from_secs(3);
+const MIN_READ_INTERVAL: Duration = Duration::from_secs(10);
 
 type SessionNames = Vec<(&'static str, String, String)>;
 type FileStamp = Option<(u64, SystemTime)>;
@@ -176,10 +176,12 @@ fn read_only<T>(
     query: fn(&Connection) -> rusqlite::Result<T>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let before = file_stamp(path);
+    let wal_mode = uses_wal(path);
     let has_wal = file_stamp(&side_file(path, "-wal")).is_some_and(|(len, _)| len > 0);
-    let closed = uses_wal(path) && !has_wal && !side_file(path, "-shm").exists();
+    let has_shm = side_file(path, "-shm").exists();
+    let closed = wal_mode && !has_wal && !has_shm;
     let options = if closed { "immutable=1" } else { "readonly_shm=1" };
-    if uses_wal(path) && !closed && !side_file(path, "-shm").exists() {
+    if wal_mode && !closed && !has_shm {
         return Err("the app closed the database without tidying up".into());
     }
     let conn = Connection::open_with_flags(

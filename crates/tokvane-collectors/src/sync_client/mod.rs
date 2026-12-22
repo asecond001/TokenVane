@@ -1,20 +1,24 @@
 mod live;
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{compiler_fence, AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex, Notify, OwnedMutexGuard};
 use tokio::time::Instant;
-use tokvane_core::domain::{EncryptedSyncEnvelopeV1, SyncConfigState, SyncEnvelopeV1};
+use tokvane_core::domain::{
+    EncryptedSyncEnvelopeV1, SyncConfigState, SyncDeletedHourlyBucket, SyncEnvelopeV1,
+    SyncHourlyDelta,
+};
 use tokvane_core::storage::{split_sync_envelope_batches, MAX_SYNC_BUCKETS_PER_ENVELOPE};
 use tokvane_core::sync_crypto::{
-    clear_key_cache, decrypt_sync_envelope_v1_cached, encrypt_sync_envelope_v1,
-    generate_kdf_salt_hex,
+    clear_key_cache, decrypt_sync_envelope_v1_cached, derive_e2ee_key,
+    encrypt_sync_envelope_v1_with_key, generate_kdf_salt_hex,
 };
 use tokvane_core::{CoreResult, Storage};
 
@@ -103,36 +107,63 @@ impl SseByteStream for ReqwestSseStream {
     }
 }
 
-/// Production HTTP + SSE transport backed by `reqwest::Client`.
-#[derive(Clone)]
+/// Production HTTP + SSE transport backed by lazily initialized `reqwest::Client` instances
+/// so startup pays zero TLS / OS-proxy overhead when Cloud Sync is disabled.
+#[derive(Clone, Default)]
 pub struct ReqwestSyncTransport {
-    http_client: reqwest::Client,
-    sse_client: reqwest::Client,
-    live_client: reqwest::Client,
+    http_client: Arc<OnceLock<reqwest::Client>>,
+    sse_client: Arc<OnceLock<reqwest::Client>>,
+    live_client: Arc<OnceLock<reqwest::Client>>,
 }
 
 impl ReqwestSyncTransport {
     pub fn new() -> CollectorResult<Self> {
-        let http_client = crate::http_client_builder()
+        Ok(Self::default())
+    }
+
+    fn http(&self) -> CollectorResult<&reqwest::Client> {
+        if let Some(c) = self.http_client.get() {
+            return Ok(c);
+        }
+        let built = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(25))
             .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let sse_client = crate::http_client_builder()
+        let _ = self.http_client.set(built);
+        self.http_client
+            .get()
+            .ok_or_else(|| CollectorError::Compliance("HTTP sync client init failed".to_string()))
+    }
+
+    fn sse(&self) -> CollectorResult<&reqwest::Client> {
+        if let Some(c) = self.sse_client.get() {
+            return Ok(c);
+        }
+        let built = crate::http_client_builder()
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("TokenVane-SSE/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        let _ = self.sse_client.set(built);
+        self.sse_client
+            .get()
+            .ok_or_else(|| CollectorError::Compliance("SSE sync client init failed".to_string()))
+    }
+
+    fn live(&self) -> CollectorResult<&reqwest::Client> {
+        if let Some(c) = self.live_client.get() {
+            return Ok(c);
+        }
         // Only HTTP/1.1 connections can be upgraded to a WebSocket.
-        let live_client = crate::http_client_builder()
+        let built = crate::http_client_builder()
             .http1_only()
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("TokenVane-Live/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        Ok(Self {
-            http_client,
-            sse_client,
-            live_client,
-        })
+        let _ = self.live_client.set(built);
+        self.live_client
+            .get()
+            .ok_or_else(|| CollectorError::Compliance("Live sync client init failed".to_string()))
     }
 }
 
@@ -144,8 +175,8 @@ impl SyncHttpTransport for ReqwestSyncTransport {
         json_body: &'a str,
     ) -> SyncBoxFuture<'a, CollectorResult<(u16, String)>> {
         Box::pin(async move {
-            let resp = self
-                .http_client
+            let client = self.http()?;
+            let resp = client
                 .post(url)
                 .bearer_auth(bearer_token)
                 .header("Content-Type", "application/json")
@@ -164,8 +195,8 @@ impl SyncHttpTransport for ReqwestSyncTransport {
         bearer_token: &'a str,
     ) -> SyncBoxFuture<'a, CollectorResult<(u16, String)>> {
         Box::pin(async move {
-            let resp = self
-                .http_client
+            let client = self.http()?;
+            let resp = client
                 .get(url)
                 .bearer_auth(bearer_token)
                 .header("Accept", "application/json")
@@ -183,8 +214,8 @@ impl SyncHttpTransport for ReqwestSyncTransport {
         bearer_token: &'a str,
     ) -> SyncBoxFuture<'a, CollectorResult<(u16, Box<dyn SseByteStream>)>> {
         Box::pin(async move {
-            let resp = self
-                .sse_client
+            let client = self.sse()?;
+            let resp = client
                 .get(url)
                 .bearer_auth(bearer_token)
                 .header("Accept", "text/event-stream")
@@ -200,7 +231,10 @@ impl SyncHttpTransport for ReqwestSyncTransport {
         url: &'a str,
         bearer_token: &'a str,
     ) -> SyncBoxFuture<'a, CollectorResult<(u16, Option<LiveConnection>)>> {
-        Box::pin(live::connect(&self.live_client, url, bearer_token))
+        Box::pin(async move {
+            let client = self.live()?;
+            live::connect(client, url, bearer_token).await
+        })
     }
 }
 
@@ -875,7 +909,12 @@ async fn push_local_changes(
             state.known = None;
         }
     }
-    let envelope = storage.build_sync_envelope_v1(push_since, now_ms)?;
+    let storage_for_build = storage.clone();
+    let envelope = tokio::task::spawn_blocking(move || {
+        storage_for_build.build_sync_envelope_v1(push_since, now_ms)
+    })
+    .await
+    .map_err(|e| CollectorError::Compliance(format!("Sync build worker failed: {e}")))??;
     let delta_count = envelope.hourly_deltas.len();
     let deleted_count = envelope.deleted_hourly_buckets.len();
     let sub_count = envelope.subscription_snapshots.len();
@@ -895,92 +934,151 @@ async fn push_local_changes(
         // The Worker may store this upload even if its answer gets lost.
         last_pushed.lock().expect("last pushed lock").known = None;
         let recent_since = push_since.max(now_ms - COMMIT_DELAY_MAX_MS);
-        let mut sent_recently = envelope.clone();
-        sent_recently.hourly_deltas.retain(|d| d.updated_at_ms > recent_since);
+        let sent_recent_hourly: HashMap<(String, String, i64), SyncHourlyDelta> = envelope
+            .hourly_deltas
+            .iter()
+            .filter(|d| d.updated_at_ms > recent_since)
+            .map(|d| ((d.provider_id.clone(), d.model_id.clone(), d.bucket_start_ms), d.clone()))
+            .collect();
+        let sent_recent_deleted: HashSet<(String, String, i64, i64)> = envelope
+            .deleted_hourly_buckets
+            .iter()
+            .filter(|d| d.deleted_at_ms > recent_since)
+            .map(|d| {
+                (
+                    d.provider_id.clone(),
+                    d.model_id.clone(),
+                    d.bucket_start_ms,
+                    d.deleted_at_ms,
+                )
+            })
+            .collect();
         let batches = split_sync_envelope_batches(
             envelope,
             needs_full_replace,
             MAX_SYNC_BUCKETS_PER_ENVELOPE,
         );
+        // Derive the 210k-iteration PBKDF2 key ONCE off the async worker before encrypting batches.
+        let mut derived_e2ee_key: Option<([u8; 32], String)> = if let Some((pass, salt)) = e2ee {
+            let pass_owned = pass.to_string();
+            let salt_owned = salt.to_string();
+            let key = tokio::task::spawn_blocking(move || derive_e2ee_key(&pass_owned, &salt_owned))
+                .await
+                .map_err(|e| CollectorError::Compliance(format!("E2EE KDF worker failed: {e}")))??;
+            Some((key, salt.to_string()))
+        } else {
+            None
+        };
         let mut worker_acked_replace = false;
         let mut total_pushed_deltas = 0usize;
         let mut total_pushed_deleted = 0usize;
 
-        for (batch_idx, batch) in batches.into_iter().enumerate() {
-            total_pushed_deltas += batch.hourly_deltas.len();
-            total_pushed_deleted += batch.deleted_hourly_buckets.len();
-            let replace_device_rollups = batch.replace_all_rollups && e2ee.is_some();
+        let push_result: CollectorResult<()> = async {
+            for (batch_idx, batch) in batches.into_iter().enumerate() {
+                total_pushed_deltas += batch.hourly_deltas.len();
+                total_pushed_deleted += batch.deleted_hourly_buckets.len();
+                let replace_device_rollups = batch.replace_all_rollups && derived_e2ee_key.is_some();
 
-            let push_body = if let Some((pass, salt)) = e2ee {
-                let seq_ms = now_ms.saturating_add(batch_idx as i64);
-                let encrypted = encrypt_sync_envelope_v1(&batch, pass, Some(salt), seq_ms)?;
-                SyncPushRequestV1 {
-                    mode: "e2ee".to_string(),
-                    envelope: None,
-                    encrypted_envelope: Some(encrypted),
-                    replace_device_rollups,
-                    refresh_snapshots,
+                let push_body = if let Some((ref key, ref salt)) = derived_e2ee_key {
+                    let seq_ms = now_ms.saturating_add(batch_idx as i64);
+                    let encrypted = encrypt_sync_envelope_v1_with_key(&batch, key, salt, seq_ms)?;
+                    SyncPushRequestV1 {
+                        mode: "e2ee".to_string(),
+                        envelope: None,
+                        encrypted_envelope: Some(encrypted),
+                        replace_device_rollups,
+                        refresh_snapshots,
+                    }
+                } else {
+                    SyncPushRequestV1 {
+                        mode: "plaintext".to_string(),
+                        envelope: Some(batch),
+                        encrypted_envelope: None,
+                        replace_device_rollups: false,
+                        refresh_snapshots,
+                    }
+                };
+
+                let json_body = serde_json::to_string(&push_body)?;
+                let (status, text) = transport
+                    .post_json(&format!("{worker_url}/v1/sync/push"), bearer_token, &json_body)
+                    .await?;
+
+                if !(200..300).contains(&status) {
+                    return Err(CollectorError::Compliance(format!(
+                        "Worker sync push rejected (HTTP {status}): {}",
+                        extract_http_error_message(&text)
+                    )));
                 }
-            } else {
-                SyncPushRequestV1 {
-                    mode: "plaintext".to_string(),
-                    envelope: Some(batch),
-                    encrypted_envelope: None,
-                    replace_device_rollups: false,
-                    refresh_snapshots,
+
+                let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
+                if !parsed.ok {
+                    return Err(CollectorError::Compliance(
+                        "Worker sync push returned ok=false".to_string(),
+                    ));
                 }
-            };
-
-            let json_body = serde_json::to_string(&push_body)?;
-            let (status, text) = transport
-                .post_json(&format!("{worker_url}/v1/sync/push"), bearer_token, &json_body)
-                .await?;
-
-            if !(200..300).contains(&status) {
-                return Err(CollectorError::Compliance(format!(
-                    "Worker sync push rejected (HTTP {status}): {}",
-                    extract_http_error_message(&text)
-                )));
+                if batch_idx == 0 {
+                    worker_acked_replace = parsed.rollup_replace_supported;
+                }
+                report.server_seq_ms = Some(parsed.server_seq_ms);
             }
-
-            let parsed: SyncPushResponseV1 = serde_json::from_str(&text)?;
-            if !parsed.ok {
-                return Err(CollectorError::Compliance(
-                    "Worker sync push returned ok=false".to_string(),
-                ));
-            }
-            if batch_idx == 0 {
-                worker_acked_replace = parsed.rollup_replace_supported;
-            }
-            report.server_seq_ms = Some(parsed.server_seq_ms);
+            Ok(())
         }
+        .await;
+
+        if let Some((ref mut key, _)) = derived_e2ee_key {
+            key.fill(0);
+            compiler_fence(Ordering::SeqCst);
+        }
+        push_result?;
 
         report.pushed_hourly_deltas = total_pushed_deltas;
         report.pushed_deleted_buckets = total_pushed_deleted;
         report.pushed_subscriptions = sub_count;
         // A change stamped before this upload may have been committed after it was put together.
-        let current = storage.build_sync_envelope_v1(recent_since, now_ms)?;
-        let missed_hourly = current
-            .hourly_deltas
+        // Query only deltas/tombstones since `recent_since` (skips rebuilding PAYG/subscriptions).
+        let storage_for_check = storage.clone();
+        let (cur_hourly, cur_deleted): (Vec<SyncHourlyDelta>, Vec<SyncDeletedHourlyBucket>) =
+            tokio::task::spawn_blocking(move || {
+                storage_for_check.list_local_sync_deltas_since(recent_since)
+            })
+            .await
+            .map_err(|e| CollectorError::Compliance(format!("Sync check worker failed: {e}")))??;
+        let missed_hourly = cur_hourly
             .iter()
-            .filter(|d| !sent_recently.hourly_deltas.contains(d))
+            .filter(|d| {
+                sent_recent_hourly
+                    .get(&(d.provider_id.clone(), d.model_id.clone(), d.bucket_start_ms))
+                    != Some(*d)
+            })
             .map(|d| d.updated_at_ms);
-        let missed_deletions = current
-            .deleted_hourly_buckets
+        let missed_deletions = cur_deleted
             .iter()
-            .filter(|d| !sent_recently.deleted_hourly_buckets.contains(d))
+            .filter(|d| {
+                !sent_recent_deleted.contains(&(
+                    d.provider_id.clone(),
+                    d.model_id.clone(),
+                    d.bucket_start_ms,
+                    d.deleted_at_ms,
+                ))
+            })
             .map(|d| d.deleted_at_ms);
         let watermark_ms = missed_hourly
             .chain(missed_deletions)
             .map(|missed_at_ms| missed_at_ms - 1)
             .fold(now_ms, i64::min);
-        storage.record_sync_push_outcome(
-            watermark_ms,
-            now_ms,
-            needs_full_replace,
-            push_epoch,
-            worker_acked_replace,
-        )?;
+        let storage_for_rec = storage.clone();
+        tokio::task::spawn_blocking(move || {
+            storage_for_rec.record_sync_push_outcome(
+                watermark_ms,
+                now_ms,
+                needs_full_replace,
+                push_epoch,
+                worker_acked_replace,
+            )
+        })
+        .await
+        .map_err(|e| CollectorError::Compliance(format!("Sync record worker failed: {e}")))??;
         last_pushed.lock().expect("last pushed lock").known = Some(snapshots);
     }
     Ok(())
@@ -1056,65 +1154,111 @@ async fn pull_remote_delta_pages(
         let now_ms = Utc::now().timestamp_millis();
         summary.server_seq_ms = Some(parsed.server_seq_ms);
 
-        for item in parsed.items {
-            summary.pulled_items += 1;
-            let envelope = match item.mode.as_str() {
-                "plaintext" => item.envelope.ok_or_else(|| {
+        let needs_e2ee_pass = parsed.items.iter().any(|it| it.mode == "e2ee");
+        if needs_e2ee_pass && loaded_passphrase.is_none() {
+            let from_creds = credentials
+                .get_api_key(SYNC_E2EE_PASSPHRASE_KEY)?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
                     CollectorError::Compliance(
-                        "Worker returned plaintext pull item without envelope".to_string(),
+                        "Received E2EE envelope but local passphrase is not configured".to_string(),
                     )
-                })?,
-                "e2ee" => {
-                    let encrypted = item.encrypted_envelope.ok_or_else(|| {
-                        CollectorError::Compliance(
-                            "Worker returned e2ee pull item without encrypted_envelope".to_string(),
-                        )
-                    })?;
-                    let pass = match loaded_passphrase.as_deref() {
-                        Some(p) => p.to_string(),
-                        None => {
-                            let from_creds = credentials
-                                .get_api_key(SYNC_E2EE_PASSPHRASE_KEY)?
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .ok_or_else(|| {
-                                    CollectorError::Compliance(
-                                        "Received E2EE envelope but local passphrase is not configured"
-                                            .to_string(),
-                                    )
-                                })?;
-                            loaded_passphrase = Some(from_creds.clone());
-                            from_creds
-                        }
-                    };
-                    decrypt_sync_envelope_v1_cached(&encrypted, &pass, &mut key_cache.0)?
-                }
-                other => {
-                    return Err(CollectorError::Compliance(format!(
-                        "Unsupported pull item mode '{other}'"
-                    )));
-                }
-            };
-
-            let item_mode = item.mode.clone();
-            let applied =
-                storage.apply_remote_sync_pull_item_v1(&item_mode, &envelope, now_ms)?;
-            summary.applied_hourly_buckets += applied.hourly_buckets_applied;
-            summary.deleted_hourly_buckets += applied.hourly_buckets_deleted;
-            summary.applied_subscriptions += applied.subscription_snapshots_applied;
+                })?;
+            loaded_passphrase = Some(from_creds);
         }
 
-        let (effective_since, rewound) = storage.record_sync_pull_page_outcome(
-            parsed.next_since_ms,
-            parsed.has_more,
-            now_ms,
-        )?;
+        let item_count = parsed.items.len();
+        summary.pulled_items += item_count;
+        if item_count > 0 {
+            let items = parsed.items;
+            let pass_opt = loaded_passphrase.clone();
+            let mut moved_cache = std::mem::take(&mut key_cache.0);
+            let storage_for_apply = storage.clone();
+            let (returned_cache, applied_res) = tokio::task::spawn_blocking(move || {
+                let mut decoded: Vec<(SyncEnvelopeV1, bool)> = Vec::with_capacity(items.len());
+                for item in items {
+                    let is_e2ee = item.mode == "e2ee";
+                    let envelope = match item.mode.as_str() {
+                        "plaintext" => match item.envelope {
+                            Some(env) => env,
+                            None => {
+                                return (
+                                    moved_cache,
+                                    Err(CollectorError::Compliance(
+                                        "Worker returned plaintext pull item without envelope"
+                                            .to_string(),
+                                    )),
+                                );
+                            }
+                        },
+                        "e2ee" => {
+                            let encrypted = match item.encrypted_envelope {
+                                Some(enc) => enc,
+                                None => {
+                                    return (
+                                        moved_cache,
+                                        Err(CollectorError::Compliance(
+                                            "Worker returned e2ee pull item without encrypted_envelope"
+                                                .to_string(),
+                                        )),
+                                    );
+                                }
+                            };
+                            let Some(pass) = pass_opt.as_deref() else {
+                                return (
+                                    moved_cache,
+                                    Err(CollectorError::Compliance(
+                                        "Received E2EE envelope but local passphrase is not configured"
+                                            .to_string(),
+                                    )),
+                                );
+                            };
+                            match decrypt_sync_envelope_v1_cached(&encrypted, pass, &mut moved_cache) {
+                                Ok(env) => env,
+                                Err(err) => return (moved_cache, Err(err.into())),
+                            }
+                        }
+                        other => {
+                            return (
+                                moved_cache,
+                                Err(CollectorError::Compliance(format!(
+                                    "Unsupported pull item mode '{other}'"
+                                ))),
+                            );
+                        }
+                    };
+                    decoded.push((envelope, is_e2ee));
+                }
+                let applied = storage_for_apply
+                    .apply_remote_envelopes_batch_v1(&decoded, now_ms)
+                    .map_err(CollectorError::from);
+                (moved_cache, applied)
+            })
+            .await
+            .map_err(|e| CollectorError::Compliance(format!("Sync pull apply worker failed: {e}")))?;
+            key_cache.0 = returned_cache;
+            for applied in applied_res? {
+                summary.applied_hourly_buckets += applied.hourly_buckets_applied;
+                summary.deleted_hourly_buckets += applied.hourly_buckets_deleted;
+                summary.applied_subscriptions += applied.subscription_snapshots_applied;
+            }
+        }
+
+        let storage_for_wm = storage.clone();
+        let next_since_ms = parsed.next_since_ms;
+        let has_more = parsed.has_more;
+        let (effective_since, rewound) = tokio::task::spawn_blocking(move || {
+            storage_for_wm.record_sync_pull_page_outcome(next_since_ms, has_more, now_ms)
+        })
+        .await
+        .map_err(|e| CollectorError::Compliance(format!("Sync watermark worker failed: {e}")))??;
         if rewound {
             break;
         }
         since = effective_since;
 
-        if !parsed.has_more {
+        if !has_more {
             break;
         }
     }
@@ -1562,9 +1706,12 @@ impl SyncClientHandle {
                             };
 
                             line_buf.push_str(&String::from_utf8_lossy(&bytes));
-                            while let Some(pos) = line_buf.find('\n') {
-                                let raw_line = line_buf[..pos].trim_end_matches('\r').to_string();
-                                line_buf.drain(..=pos);
+                            let mut consumed = 0usize;
+                            while let Some(rel_pos) = line_buf[consumed..].find('\n') {
+                                let raw_line = line_buf[consumed..consumed + rel_pos]
+                                    .trim_end_matches('\r')
+                                    .to_string();
+                                consumed += rel_pos + 1;
 
                                 if raw_line.is_empty() {
                                     if should_pull_for_sse_event(
@@ -1597,6 +1744,9 @@ impl SyncClientHandle {
                                     }
                                     current_data.push_str(data.trim());
                                 }
+                            }
+                            if consumed > 0 {
+                                line_buf.drain(..consumed);
                             }
                         }
                         if connected_at.elapsed() >= SSE_STABLE_AFTER {

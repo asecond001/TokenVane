@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import type { EChartsOption } from 'echarts';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { TodayCost, TodayTokens } from '../components/TodayMetric';
@@ -208,8 +209,19 @@ export function OverviewPage() {
     currency,
     usdToCnyRate,
     tzOffsetMinutes,
+    windowVisible,
     setActivePage,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      windowVisible: s.windowVisible,
+      setActivePage: s.setActivePage,
+    }))
+  );
   const chartTheme = useChartTheme();
   const [showIdleProviders, setShowIdleProviders] = useState(false);
   const [pulseGroupBy, setPulseGroupBy] = useState<PulseGroupBy>(() => loadStoredPulseGroupBy());
@@ -236,7 +248,7 @@ export function OverviewPage() {
       return ipc.getOverview(filter);
     },
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
 

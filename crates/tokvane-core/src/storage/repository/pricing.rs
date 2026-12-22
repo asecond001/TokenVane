@@ -63,7 +63,7 @@ impl Storage {
     }
 
     pub fn get_pricing_catalog_hash(&self) -> CoreResult<Option<String>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT pricing_catalog_hash FROM app_preferences WHERE id = 1",
                 [],
@@ -269,9 +269,10 @@ pub(crate) fn recompute_all_costs_and_rollups_tx(
     catalog: &[ModelPricingEntry],
     now_ms: i64,
 ) -> CoreResult<usize> {
+    let pricing_index = PricingIndex::new(catalog.to_vec());
     let mut updates: Vec<(String, i64, i64)> = Vec::new();
     {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             r#"
             SELECT event_id, provider_id, model_id,
                    input_tokens, output_tokens, cache_read_tokens,
@@ -311,39 +312,39 @@ pub(crate) fn recompute_all_costs_and_rollups_tx(
                 old_saved,
             ) = row?;
 
-            let mut ev = NormalizedUsageEvent {
-                event_id: event_id.clone(),
-                device_id: String::new(),
-                provider_id,
-                session_id: String::new(),
-                project_label: String::new(),
-                model_id,
-                timestamp_ms: 0,
-                input_tokens,
-                output_tokens,
-                cache_read_tokens,
-                cache_write_tokens,
-                reasoning_tokens,
-                observable_only,
-                duration_ms: None,
-                ttft_ms: None,
-                output_tps: None,
-                estimated_cost_micro_usd: 0,
-                cache_saved_micro_usd: 0,
+            let (new_cost, new_saved) = if observable_only
+                && (input_tokens
+                    + output_tokens
+                    + cache_read_tokens
+                    + cache_write_tokens
+                    + reasoning_tokens)
+                    == 0
+            {
+                (0, 0)
+            } else if let Some(rule) = pricing_index.resolve(&provider_id, &model_id) {
+                let computed = crate::pricing::compute_event_cost(
+                    rule,
+                    input_tokens,
+                    output_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    reasoning_tokens,
+                )?;
+                (
+                    computed.estimated_cost_micro_usd,
+                    computed.cache_saved_micro_usd,
+                )
+            } else {
+                (0, 0)
             };
-            apply_pricing_to_event(&mut ev, catalog)?;
-            if ev.estimated_cost_micro_usd != old_cost || ev.cache_saved_micro_usd != old_saved {
-                updates.push((
-                    event_id,
-                    ev.estimated_cost_micro_usd,
-                    ev.cache_saved_micro_usd,
-                ));
+            if new_cost != old_cost || new_saved != old_saved {
+                updates.push((event_id, new_cost, new_saved));
             }
         }
     }
 
     {
-        let mut upd_stmt = tx.prepare(
+        let mut upd_stmt = tx.prepare_cached(
             r#"
             UPDATE usage_events
             SET estimated_cost_micro_usd = ?2, cache_saved_micro_usd = ?3

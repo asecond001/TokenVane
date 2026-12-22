@@ -16,8 +16,14 @@ const queryClient = new QueryClient({
   },
 });
 
-installActionAnchorTracking();
-installSlidingSelection();
+const viewParam =
+  typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
+const isAuxView = viewParam === 'tray' || viewParam === 'floating';
+
+if (!isAuxView) {
+  installActionAnchorTracking();
+  installSlidingSelection();
+}
 
 const rootEl = document.getElementById('root');
 if (rootEl) {

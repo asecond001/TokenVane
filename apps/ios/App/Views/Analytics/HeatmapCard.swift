@@ -18,19 +18,32 @@ private struct HeatmapMonthLabel: Identifiable {
 }
 
 private struct HeatmapRenderKey: Equatable {
-    let cells: [HeatmapDayCellDTO]
+    let monthlyRevision: Int
     let endMs: Int64?
+    let hasMonthly: Bool
 }
 
 private struct HeatmapGridModel {
     static let cols = 53
     static let rows = 7
+    static let cell: CGFloat = 14
+    static let step: CGFloat = 17
+    static let top: CGFloat = 22
 
     let slots: [HeatmapSlot?]
     let slotByDateKey: [String: HeatmapSlot]
+    let populatedKeys: [String]
     let monthLabels: [HeatmapMonthLabel]
+    /// Pre-batched rounded-rect paths by intensity level (0...4) so Canvas draws in at most 5 fills.
+    let levelPaths: [Path]
 
-    static let empty = HeatmapGridModel(slots: Array(repeating: nil, count: 53 * 7), slotByDateKey: [:], monthLabels: [])
+    static let empty = HeatmapGridModel(
+        slots: Array(repeating: nil, count: 53 * 7),
+        slotByDateKey: [:],
+        populatedKeys: [],
+        monthLabels: [],
+        levelPaths: Array(repeating: Path(), count: 5)
+    )
 
     func slot(col: Int, row: Int) -> HeatmapSlot? {
         guard col >= 0, col < Self.cols, row >= 0, row < Self.rows else { return nil }
@@ -78,6 +91,10 @@ private struct HeatmapGridModel {
         var slots: [HeatmapSlot?] = Array(repeating: nil, count: Self.cols * Self.rows)
         var slotByDateKey: [String: HeatmapSlot] = [:]
         slotByDateKey.reserveCapacity(371)
+        var populatedKeys: [String] = []
+        populatedKeys.reserveCapacity(371)
+        var levelPaths = Array(repeating: Path(), count: 5)
+        let cornerSize = CGSize(width: 3, height: 3)
 
         for col in 0..<Self.cols {
             for row in 0..<Self.rows {
@@ -88,19 +105,34 @@ private struct HeatmapGridModel {
                 }
                 let c = cal.dateComponents([.year, .month, .day], from: cellDate)
                 let key = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+                let level = min(4, max(0, levelLookup[key] ?? 0))
                 let slot = HeatmapSlot(
                     col: col,
                     row: row,
                     dateKey: key,
-                    level: levelLookup[key] ?? 0,
+                    level: level,
                     cell: cellByDate[key]
                 )
                 slots[dayOffset] = slot
                 slotByDateKey[key] = slot
+                populatedKeys.append(key)
+                let rect = CGRect(
+                    x: CGFloat(col) * Self.step + 1,
+                    y: Self.top + CGFloat(row) * Self.step,
+                    width: Self.cell,
+                    height: Self.cell
+                )
+                levelPaths[level].addRoundedRect(in: rect, cornerSize: cornerSize)
             }
         }
 
-        return HeatmapGridModel(slots: slots, slotByDateKey: slotByDateKey, monthLabels: monthLabels)
+        return HeatmapGridModel(
+            slots: slots,
+            slotByDateKey: slotByDateKey,
+            populatedKeys: populatedKeys,
+            monthLabels: monthLabels,
+            levelPaths: levelPaths
+        )
     }
 }
 
@@ -111,14 +143,15 @@ struct HeatmapCard: View {
     @State private var grid = HeatmapGridModel.empty
     @State private var selectedDate: String?
 
-    private static let cell: CGFloat = 14
-    private static let step: CGFloat = 17
-    private static let top: CGFloat = 22
+    private static let cell: CGFloat = HeatmapGridModel.cell
+    private static let step: CGFloat = HeatmapGridModel.step
+    private static let top: CGFloat = HeatmapGridModel.top
 
     private var key: HeatmapRenderKey {
         HeatmapRenderKey(
-            cells: store.monthly?.heatmap365d ?? [],
-            endMs: store.monthly?.rangeEndMs
+            monthlyRevision: store.monthlyDataRevision,
+            endMs: store.monthly?.rangeEndMs,
+            hasMonthly: store.monthly != nil
         )
     }
 
@@ -164,7 +197,7 @@ struct HeatmapCard: View {
         }
         .surfaceCard()
         .onChange(of: key, initial: true) { _, next in
-            grid = HeatmapGridModel.build(cells: next.cells, endMs: next.endMs)
+            grid = HeatmapGridModel.build(cells: store.monthly?.heatmap365d ?? [], endMs: next.endMs)
             if let selectedDate, grid.slot(forDateKey: selectedDate) == nil { self.selectedDate = nil }
         }
         .sensoryFeedback(.selection, trigger: selectedDate)
@@ -179,8 +212,11 @@ struct HeatmapCard: View {
                     anchor: .topLeading
                 )
             }
-            for slot in grid.slots.compactMap({ $0 }) {
-                context.fill(Path(roundedRect: rect(slot), cornerRadius: 3), with: .color(color(slot.level)))
+            for level in 0..<grid.levelPaths.count {
+                let path = grid.levelPaths[level]
+                if !path.isEmpty {
+                    context.fill(path, with: .color(color(level)))
+                }
             }
             if let selected {
                 context.stroke(
@@ -202,7 +238,7 @@ struct HeatmapCard: View {
         .accessibilityLabel(L10n.tr("analytics.heatmap.title", default: "年度活跃"))
         .accessibilityValue(selected.map { "\(DayLabel.text($0.dateKey))，\(summary($0))" } ?? "")
         .accessibilityAdjustableAction { direction in
-            let keys = grid.slots.compactMap { $0?.dateKey }
+            let keys = grid.populatedKeys
             let index = selectedDate.flatMap { keys.firstIndex(of: $0) } ?? keys.count
             let next = direction == .increment ? index + 1 : index - 1
             if keys.indices.contains(next) { selectedDate = keys[next] }
@@ -249,12 +285,13 @@ struct HeatmapCard: View {
 
 /// "12月21日 星期一" for a `yyyy-MM-dd` key, with the year once it is not the current one.
 enum DayLabel {
+    private static let gregorianCalendar = Calendar(identifier: .gregorian)
+
     static func text(_ key: String) -> String {
         let parts = key.split(separator: "-").compactMap { Int($0) }
-        let calendar = Calendar(identifier: .gregorian)
         guard parts.count == 3,
-              let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return key }
+              let date = gregorianCalendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return key }
         let style = Date.FormatStyle.dateTime.month().day().weekday(.wide)
-        return date.formatted(parts[0] == calendar.component(.year, from: Date()) ? style : style.year())
+        return date.formatted(parts[0] == gregorianCalendar.component(.year, from: Date()) ? style : style.year())
     }
 }

@@ -326,8 +326,15 @@ pub fn parse_compatible_jsonl_line(
     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
         return None;
     };
+    parse_compatible_jsonl_value(&val, ctx, profile)
+}
 
-    if let Some(sid) = first_str(&val, &["session_id", "sessionId", "conversation_id", "chat_id"])
+pub fn parse_compatible_jsonl_value(
+    val: &Value,
+    ctx: &mut FileParseContext,
+    profile: CompatibleParserProfile,
+) -> Option<ParsedLineResult> {
+    if let Some(sid) = first_str(val, &["session_id", "sessionId", "conversation_id", "chat_id"])
     {
         ctx.enter_session(sid);
     }
@@ -340,7 +347,7 @@ pub fn parse_compatible_jsonl_line(
     let nested_payload = envelope.and_then(|e| e.get("payload"));
 
     if let Some(cwd) = first_str(
-        &val,
+        val,
         &["cwd", "workspace", "workspace_dir", "project_dir", "project_root", "work_dir"],
     )
     .or_else(|| {
@@ -359,14 +366,17 @@ pub fn parse_compatible_jsonl_line(
             )
         })
     }) {
-        ctx.project_label = sanitize_project_label(Some(cwd));
+        if ctx.last_raw_cwd.as_deref() != Some(cwd) {
+            ctx.project_label = sanitize_project_label(Some(cwd));
+            ctx.last_raw_cwd = Some(cwd.to_string());
+        }
     }
 
-    if let Some(model) = extract_routed_or_model(&val, envelope, profile.prefer_routed_model) {
+    if let Some(model) = extract_routed_or_model(val, envelope, profile.prefer_routed_model) {
         ctx.current_model = Some(model);
     }
 
-    let is_cumulative_scope = [Some(&val), envelope, nested_payload]
+    let is_cumulative_scope = [Some(val), envelope, nested_payload]
         .into_iter()
         .flatten()
         .filter_map(|obj| first_str(obj, &["scope"]))
@@ -398,14 +408,14 @@ pub fn parse_compatible_jsonl_line(
     )
     .unwrap_or_else(now_ms);
 
-    let role_or_type = first_str(&val, &["role", "type", "event"])
+    let role_or_type = first_str(val, &["role", "type", "event"])
         .or_else(|| envelope.and_then(|e| first_str(e, &["role", "type", "event"])))
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    if let Some((name, source)) = logged_session_name(&val) {
+    if let Some((name, source)) = logged_session_name(val) {
         ctx.record_session_title(name, source, ts_ms);
-    } else if let Some(explicit_title) = first_str(&val, &["title", "session_title"])
+    } else if let Some(explicit_title) = first_str(val, &["title", "session_title"])
         .or_else(|| envelope.and_then(|e| first_str(e, &["title", "session_title"])))
         .or_else(|| nested_payload.and_then(|p| first_str(p, &["title", "session_title"])))
     {
@@ -499,18 +509,18 @@ pub fn parse_compatible_jsonl_line(
         return None;
     }
 
-    let model_id = extract_routed_or_model(&val, envelope, profile.prefer_routed_model)
+    let model_id = extract_routed_or_model(val, envelope, profile.prefer_routed_model)
         .or_else(|| ctx.current_model.clone())
         .unwrap_or_else(|| profile.default_model.to_string());
     if model_id == "<synthetic>" {
         return None;
     }
 
-    let message_id = first_str(&val, &["request_id", "message_id", "response_id", "id", "uuid"])
+    let message_id = first_str(val, &["request_id", "message_id", "response_id", "id", "uuid"])
         .or_else(|| envelope.and_then(|e| first_str(e, &["id", "request_id", "message_id"])));
 
-    let explicit_dur = explicit_duration_ms(&val, envelope);
-    let explicit_ttft = explicit_ttft_ms(&val, envelope);
+    let explicit_dur = explicit_duration_ms(val, envelope);
+    let explicit_ttft = explicit_ttft_ms(val, envelope);
 
     let effective_output = output_tokens + reasoning_tokens;
     let (duration_ms, ttft_ms, tps_tokens) = if let Some(dur) = explicit_dur {

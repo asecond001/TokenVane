@@ -464,6 +464,42 @@ public struct MobileBootstrapStateDTO: Codable, Equatable, Sendable {
         self.mergedPaygAccounts = try container.decodeIfPresent([RemotePaygSnapshotDTO].self, forKey: .mergedPaygAccounts) ?? remotePayg
     }
 
+    public init(
+        schemaVersion: UInt32,
+        viewerDeviceId: String,
+        preferences: AppPreferencesDTO,
+        syncConfig: SyncConfigStateDTO,
+        syncedDevices: [SyncedDevicePulseDTO],
+        remoteSubscriptions: [RemoteSubscriptionSnapshotDTO],
+        mergedSubscriptions: [RemoteSubscriptionSnapshotDTO],
+        remotePaygAccounts: [RemotePaygSnapshotDTO],
+        mergedPaygAccounts: [RemotePaygSnapshotDTO]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.viewerDeviceId = viewerDeviceId
+        self.preferences = preferences
+        self.syncConfig = syncConfig
+        self.syncedDevices = syncedDevices
+        self.remoteSubscriptions = remoteSubscriptions
+        self.mergedSubscriptions = mergedSubscriptions
+        self.remotePaygAccounts = remotePaygAccounts
+        self.mergedPaygAccounts = mergedPaygAccounts
+    }
+
+    public func replacingPreferences(_ nextPreferences: AppPreferencesDTO) -> MobileBootstrapStateDTO {
+        MobileBootstrapStateDTO(
+            schemaVersion: schemaVersion,
+            viewerDeviceId: viewerDeviceId,
+            preferences: nextPreferences,
+            syncConfig: syncConfig,
+            syncedDevices: syncedDevices,
+            remoteSubscriptions: remoteSubscriptions,
+            mergedSubscriptions: mergedSubscriptions,
+            remotePaygAccounts: remotePaygAccounts,
+            mergedPaygAccounts: mergedPaygAccounts
+        )
+    }
+
     /// Resolve the live PAYG snapshot for `account` across device scope changes and merged anchor shifts.
     /// Returns `nil` when `account` is absent from `selectedDeviceId` or its account identity changed with no
     /// remaining compatible member. When `account.accountKey` is known, candidates missing a fingerprint fail

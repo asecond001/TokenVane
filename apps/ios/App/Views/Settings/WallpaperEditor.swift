@@ -383,12 +383,24 @@ private struct WallpaperMiniPreviewCard: View {
                     increasedContrast: contrast == .increased
                 )
                 GeometryReader { geo in
-                    Image(uiImage: picture.image).resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .scaleEffect(blurScale)
-                        .blur(radius: previewBlur)
-                        .clipped()
-                        .opacity(effectiveOpacity)
+                    if previewBlur < 0.25 {
+                        Image(uiImage: picture.image).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    } else if let preblurred = appearance.cachedBlurredImage(for: picture) {
+                        Image(uiImage: preblurred).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    } else {
+                        Image(uiImage: picture.image).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .scaleEffect(blurScale)
+                            .blur(radius: previewBlur)
+                            .clipped()
+                            .opacity(effectiveOpacity)
+                    }
                 }
             } else if let preset = appearance.preset {
                 let effectiveOpacity = WorkspaceAppearance.effectiveImageOpacity(
@@ -398,10 +410,15 @@ private struct WallpaperMiniPreviewCard: View {
                     reduceTransparency: reduceTransparency,
                     increasedContrast: contrast == .increased
                 )
-                WallpaperPresetLayer(preset: preset, isDark: isDark)
-                    .scaleEffect(blurScale)
-                    .blur(radius: previewBlur)
-                    .opacity(effectiveOpacity)
+                if previewBlur < 0.25 {
+                    WallpaperPresetLayer(preset: preset, isDark: isDark)
+                        .opacity(effectiveOpacity)
+                } else {
+                    WallpaperPresetLayer(preset: preset, isDark: isDark)
+                        .scaleEffect(blurScale)
+                        .blur(radius: previewBlur)
+                        .opacity(effectiveOpacity)
+                }
             } else {
                 RadialGradient(colors: [accent.opacity(0.24), .clear], center: .topLeading, startRadius: 0, endRadius: 240)
             }

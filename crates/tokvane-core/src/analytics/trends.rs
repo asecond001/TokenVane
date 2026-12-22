@@ -37,20 +37,34 @@ impl Storage {
                 effective_granularity,
                 filter.tz_offset_minutes,
             )?;
+            let mut prev_totals: HashMap<String, (i64, i64)> = HashMap::new();
             let previous_rows = if filter.all_time {
                 Vec::new()
             } else {
                 let prev_start = eff_start_ms.saturating_sub(span);
                 let prev_end = eff_start_ms.saturating_sub(1);
-                fetch_trend_rows(
-                    conn,
-                    prev_start,
-                    prev_end,
-                    provider,
-                    device_id,
-                    effective_granularity,
-                    filter.tz_offset_minutes,
-                )?
+                if matches!(query.dimension, StackDimension::Provider | StackDimension::Model) {
+                    prev_totals = fetch_previous_dimension_totals(
+                        conn,
+                        prev_start,
+                        prev_end,
+                        provider,
+                        device_id,
+                        effective_granularity,
+                        query.dimension,
+                    )?;
+                    Vec::new()
+                } else {
+                    fetch_trend_rows(
+                        conn,
+                        prev_start,
+                        prev_end,
+                        provider,
+                        device_id,
+                        effective_granularity,
+                        filter.tz_offset_minutes,
+                    )?
+                }
             };
 
             #[derive(Default, Clone, Copy)]
@@ -66,7 +80,6 @@ impl Storage {
             let mut all_buckets = BTreeSet::new();
             let mut series_map: BTreeMap<String, BTreeMap<i64, TrendBucketAccum>> =
                 BTreeMap::new();
-            let mut prev_totals: HashMap<String, (i64, i64)> = HashMap::new();
 
             let accumulate = |rows: &[RawTrendRow],
                               buckets: &mut BTreeSet<i64>,
@@ -166,17 +179,19 @@ impl Storage {
                 }
             }
 
-            let mut prev_map: BTreeMap<String, BTreeMap<i64, TrendBucketAccum>> = BTreeMap::new();
-            let mut dummy_buckets = BTreeSet::new();
-            accumulate(&previous_rows, &mut dummy_buckets, &mut prev_map, false);
-            for (key, bucket_map) in prev_map {
-                let mut tok_sum = 0i64;
-                let mut cost_sum = 0i64;
-                for acc in bucket_map.values() {
-                    tok_sum += acc.tokens;
-                    cost_sum += acc.cost;
+            if !previous_rows.is_empty() {
+                let mut prev_map: BTreeMap<String, BTreeMap<i64, TrendBucketAccum>> = BTreeMap::new();
+                let mut dummy_buckets = BTreeSet::new();
+                accumulate(&previous_rows, &mut dummy_buckets, &mut prev_map, false);
+                for (key, bucket_map) in prev_map {
+                    let mut tok_sum = 0i64;
+                    let mut cost_sum = 0i64;
+                    for acc in bucket_map.values() {
+                        tok_sum += acc.tokens;
+                        cost_sum += acc.cost;
+                    }
+                    prev_totals.insert(key, (tok_sum, cost_sum));
                 }
-                prev_totals.insert(key, (tok_sum, cost_sum));
             }
 
             let buckets: Vec<i64> = all_buckets.into_iter().collect();
@@ -441,46 +456,146 @@ pub(super) fn fetch_daily_rows(
     device_id: Option<&str>,
     tz_offset_minutes: i32,
 ) -> CoreResult<Vec<RawTrendRow>> {
+    let (rows, _) =
+        fetch_daily_rows_with_min_bucket(conn, start_ms, end_ms, provider, device_id, tz_offset_minutes)?;
+    Ok(rows)
+}
+
+pub(super) fn fetch_daily_rows_with_min_bucket(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    provider: Option<&str>,
+    device_id: Option<&str>,
+    tz_offset_minutes: i32,
+) -> CoreResult<(Vec<RawTrendRow>, Option<i64>)> {
+    let offset_ms = (tz_offset_minutes.clamp(-720, 840) as i64) * 60_000;
     let min_day = local_day_start_ms(start_ms, tz_offset_minutes);
     let max_day = local_day_start_ms(end_ms, tz_offset_minutes);
     let aligned_hour_start = start_ms.div_euclid(HOUR_MS) * HOUR_MS;
-    let hourly_rows = fetch_hourly_rows(conn, aligned_hour_start, end_ms, provider, device_id)?;
-    let mut grouped: BTreeMap<(i64, String, String), RawTrendRow> = BTreeMap::new();
-    for row in hourly_rows {
-        if row.bucket_start_ms < aligned_hour_start || row.bucket_start_ms > end_ms {
-            continue;
+    let scope = build_scope_clause(3, provider, device_id);
+    // SQL-side exact Euclidean local-day bucketing over hourly rollups.
+    let sql = format!(
+        r#"
+        SELECT
+            CASE
+                WHEN (bucket_start_ms + ?3) >= 0
+                    THEN ((bucket_start_ms + ?3) / 86400000) * 86400000 - ?3
+                ELSE (((bucket_start_ms + ?3) - 86399999) / 86400000) * 86400000 - ?3
+            END AS day_bucket_ms,
+            provider_id, model_id,
+            SUM(request_count), SUM(observable_step_count),
+            SUM(input_tokens), SUM(output_tokens),
+            SUM(cache_read_tokens), SUM(cache_write_tokens),
+            SUM(reasoning_tokens), SUM(estimated_cost_micro_usd),
+            SUM(cache_saved_micro_usd),
+            MIN(bucket_start_ms)
+        FROM usage_hourly_rollups
+        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
+        GROUP BY day_bucket_ms, provider_id, model_id
+        ORDER BY day_bucket_ms ASC
+        "#,
+        where_and = scope.sql_and
+    );
+    let mut bound = Vec::with_capacity(3 + scope.params.len());
+    bound.push(Value::Integer(aligned_hour_start));
+    bound.push(Value::Integer(end_ms));
+    bound.push(Value::Integer(offset_ms));
+    bound.extend_from_slice(&scope.params);
+
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(params_from_iter(bound), |row| {
+        Ok((
+            RawTrendRow {
+                bucket_start_ms: row.get(0)?,
+                provider_id: row.get(1)?,
+                model_id: row.get(2)?,
+                requests: row.get(3)?,
+                observable_steps: row.get(4)?,
+                input_tokens: row.get(5)?,
+                output_tokens: row.get(6)?,
+                cache_read_tokens: row.get(7)?,
+                cache_write_tokens: row.get(8)?,
+                reasoning_tokens: row.get(9)?,
+                cost_micro_usd: row.get(10)?,
+                cache_saved_micro_usd: row.get(11)?,
+            },
+            row.get::<_, i64>(12)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    let mut min_bucket: Option<i64> = None;
+    for row in rows {
+        let (r, first_b) = row?;
+        min_bucket = Some(min_bucket.map_or(first_b, |cur| cur.min(first_b)));
+        if r.bucket_start_ms >= min_day && r.bucket_start_ms <= max_day {
+            out.push(r);
         }
-        let day_bucket = local_day_start_ms(row.bucket_start_ms, tz_offset_minutes);
-        if day_bucket < min_day || day_bucket > max_day {
-            continue;
-        }
-        let entry = grouped
-            .entry((day_bucket, row.provider_id.clone(), row.model_id.clone()))
-            .or_insert_with(|| RawTrendRow {
-                bucket_start_ms: day_bucket,
-                provider_id: row.provider_id,
-                model_id: row.model_id,
-                requests: 0,
-                observable_steps: 0,
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 0,
-                cost_micro_usd: 0,
-                cache_saved_micro_usd: 0,
-            });
-        entry.requests += row.requests;
-        entry.observable_steps += row.observable_steps;
-        entry.input_tokens += row.input_tokens;
-        entry.output_tokens += row.output_tokens;
-        entry.cache_read_tokens += row.cache_read_tokens;
-        entry.cache_write_tokens += row.cache_write_tokens;
-        entry.reasoning_tokens += row.reasoning_tokens;
-        entry.cost_micro_usd += row.cost_micro_usd;
-        entry.cache_saved_micro_usd += row.cache_saved_micro_usd;
     }
-    Ok(grouped.into_values().collect())
+    Ok((out, min_bucket))
+}
+
+fn fetch_previous_dimension_totals(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    provider: Option<&str>,
+    device_id: Option<&str>,
+    granularity: TrendGranularity,
+    dimension: StackDimension,
+) -> CoreResult<HashMap<String, (i64, i64)>> {
+    let group_col = match dimension {
+        StackDimension::Provider => "provider_id",
+        StackDimension::Model => "model_id",
+        StackDimension::TokenType => return Ok(HashMap::new()),
+    };
+    let scope = build_scope_clause(2, provider, device_id);
+    let query_totals = |sql: &str, bound_start: i64| -> CoreResult<HashMap<String, (i64, i64)>> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let bound = bound_range_params(bound_start, end_ms, &scope.params);
+        let rows = stmt.query_map(params_from_iter(bound), |r| {
+            Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (k, vals) = row?;
+            out.insert(k, vals);
+        }
+        Ok(out)
+    };
+
+    if granularity == TrendGranularity::FifteenMinutes {
+        let raw_sql = format!(
+            r#"
+            SELECT {group_col},
+                   SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens),
+                   SUM(estimated_cost_micro_usd)
+            FROM usage_events
+            WHERE timestamp_ms >= ?1 AND timestamp_ms <= ?2{where_and}
+            GROUP BY {group_col}
+            "#,
+            where_and = scope.sql_and
+        );
+        let raw_totals = query_totals(&raw_sql, start_ms)?;
+        if !raw_totals.is_empty() {
+            return Ok(raw_totals);
+        }
+    }
+
+    // Match `fetch_trend_rows`: fall back to hourly rollups when 15-minute raw events are absent
+    // (e.g., remote devices that only synchronize hourly buckets).
+    let hourly_sql = format!(
+        r#"
+        SELECT {group_col},
+               SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens),
+               SUM(estimated_cost_micro_usd)
+        FROM usage_hourly_rollups
+        WHERE bucket_start_ms >= ?1 AND bucket_start_ms <= ?2{where_and}
+        GROUP BY {group_col}
+        "#,
+        where_and = scope.sql_and
+    );
+    query_totals(&hourly_sql, start_ms.div_euclid(HOUR_MS) * HOUR_MS)
 }
 
 pub(super) fn run_trend_query(

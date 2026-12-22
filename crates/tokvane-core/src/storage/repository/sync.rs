@@ -14,7 +14,7 @@ const BEIJING_OFFSET_MINUTES: i32 = 8 * 60;
 /// and subsequent continuation batches carry `replace_all_rollups = false`; every batch
 /// retains subscription and PAYG snapshots because the Worker replaces those per push.
 pub fn split_sync_envelope_batches(
-    envelope: SyncEnvelopeV1,
+    mut envelope: SyncEnvelopeV1,
     replace_all_rollups: bool,
     max_buckets_per_batch: usize,
 ) -> Vec<SyncEnvelopeV1> {
@@ -36,23 +36,37 @@ pub fn split_sync_envelope_batches(
             }];
         }
 
-        return envelope
-            .hourly_deltas
-            .chunks(max_buckets)
-            .enumerate()
-            .map(|(idx, chunk)| SyncEnvelopeV1 {
+        let total = envelope.hourly_deltas.len();
+        let batch_count = total.div_ceil(max_buckets);
+        let mut batches = Vec::with_capacity(batch_count);
+        let mut drain_iter = envelope.hourly_deltas.into_iter();
+        for idx in 0..batch_count {
+            let chunk: Vec<SyncHourlyDelta> = drain_iter.by_ref().take(max_buckets).collect();
+            let is_last = idx + 1 == batch_count;
+            let subscription_snapshots = if is_last {
+                std::mem::take(&mut envelope.subscription_snapshots)
+            } else {
+                envelope.subscription_snapshots.clone()
+            };
+            let payg_snapshots = if is_last {
+                std::mem::take(&mut envelope.payg_snapshots)
+            } else {
+                envelope.payg_snapshots.clone()
+            };
+            batches.push(SyncEnvelopeV1 {
                 schema_version: envelope.schema_version,
                 device_id: envelope.device_id.clone(),
                 device_display_name: envelope.device_display_name.clone(),
                 generated_at_ms: envelope.generated_at_ms,
                 since_watermark_ms: envelope.since_watermark_ms,
-                hourly_deltas: chunk.to_vec(),
+                hourly_deltas: chunk,
                 deleted_hourly_buckets: Vec::new(),
                 replace_all_rollups: idx == 0,
-                subscription_snapshots: envelope.subscription_snapshots.clone(),
-                payg_snapshots: envelope.payg_snapshots.clone(),
-            })
-            .collect();
+                subscription_snapshots,
+                payg_snapshots,
+            });
+        }
+        return batches;
     }
 
     if envelope.hourly_deltas.is_empty() && envelope.deleted_hourly_buckets.is_empty() {
@@ -70,22 +84,27 @@ pub fn split_sync_envelope_batches(
         }];
     }
 
-    let mut batches = Vec::new();
-    let mut d_idx = 0usize;
-    let mut t_idx = 0usize;
-    let deltas = &envelope.hourly_deltas;
-    let deleted = &envelope.deleted_hourly_buckets;
+    let total_items = envelope.hourly_deltas.len() + envelope.deleted_hourly_buckets.len();
+    let batch_count = total_items.div_ceil(max_buckets);
+    let mut batches = Vec::with_capacity(batch_count);
+    let mut d_iter = envelope.hourly_deltas.into_iter();
+    let mut t_iter = envelope.deleted_hourly_buckets.into_iter();
 
-    while d_idx < deltas.len() || t_idx < deleted.len() {
-        let mut remaining = max_buckets;
-        let d_take = (deltas.len() - d_idx).min(remaining);
-        let batch_deltas = deltas[d_idx..d_idx + d_take].to_vec();
-        d_idx += d_take;
-        remaining -= d_take;
-
-        let t_take = (deleted.len() - t_idx).min(remaining);
-        let batch_deleted = deleted[t_idx..t_idx + t_take].to_vec();
-        t_idx += t_take;
+    for idx in 0..batch_count {
+        let batch_deltas: Vec<SyncHourlyDelta> = d_iter.by_ref().take(max_buckets).collect();
+        let remaining = max_buckets - batch_deltas.len();
+        let batch_deleted: Vec<SyncDeletedHourlyBucket> = t_iter.by_ref().take(remaining).collect();
+        let is_last = idx + 1 == batch_count;
+        let subscription_snapshots = if is_last {
+            std::mem::take(&mut envelope.subscription_snapshots)
+        } else {
+            envelope.subscription_snapshots.clone()
+        };
+        let payg_snapshots = if is_last {
+            std::mem::take(&mut envelope.payg_snapshots)
+        } else {
+            envelope.payg_snapshots.clone()
+        };
 
         batches.push(SyncEnvelopeV1 {
             schema_version: envelope.schema_version,
@@ -96,8 +115,8 @@ pub fn split_sync_envelope_batches(
             hourly_deltas: batch_deltas,
             deleted_hourly_buckets: batch_deleted,
             replace_all_rollups: false,
-            subscription_snapshots: envelope.subscription_snapshots.clone(),
-            payg_snapshots: envelope.payg_snapshots.clone(),
+            subscription_snapshots,
+            payg_snapshots,
         });
     }
 
@@ -106,7 +125,7 @@ pub fn split_sync_envelope_batches(
 
 impl Storage {
     pub fn get_sync_config_state(&self) -> CoreResult<SyncConfigState> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row(
                 r#"
                 SELECT enabled, worker_url, e2ee_enabled, e2ee_kdf_salt_hex,
@@ -431,6 +450,7 @@ impl Storage {
     pub(crate) fn forget_live_numbers(&self) -> CoreResult<()> {
         let mut live = self.live_numbers()?;
         live.devices.clear();
+        live.key_cache_gen = live.key_cache_gen.wrapping_add(1);
         clear_key_cache(&mut live.keys);
         Ok(())
     }
@@ -438,7 +458,7 @@ impl Storage {
     pub fn list_remote_subscription_snapshots(
         &self,
     ) -> CoreResult<Vec<RemoteSubscriptionSnapshot>> {
-        self.with_conn(load_remote_subscription_snapshots)
+        self.with_read_conn(load_remote_subscription_snapshots)
     }
 
     /// Quotas of the accounts other devices use, one row per window and account, busiest first. If this
@@ -447,7 +467,7 @@ impl Storage {
         &self,
         now_ms: i64,
     ) -> CoreResult<Vec<MergedSubscriptionSnapshot>> {
-        self.with_conn(|conn| Ok(merged_rows(load_synced_account_groups(conn, now_ms)?)))
+        self.with_read_conn(|conn| Ok(merged_rows(load_synced_account_groups(conn, now_ms)?)))
     }
 
     /// Like [`Self::list_merged_remote_subscriptions`], without accounts this device also uses:
@@ -456,7 +476,7 @@ impl Storage {
         &self,
         now_ms: i64,
     ) -> CoreResult<Vec<MergedSubscriptionSnapshot>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let local_id = query_local_device(conn)?.device_id;
             let mut groups = load_all_account_groups(conn, now_ms)?;
             groups.retain(|g| !g.includes_device(&local_id));
@@ -465,7 +485,7 @@ impl Storage {
     }
 
     pub fn list_remote_payg_snapshots(&self) -> CoreResult<Vec<RemotePaygSnapshot>> {
-        self.with_conn(load_remote_payg_snapshots)
+        self.with_read_conn(load_remote_payg_snapshots)
     }
 
     /// Synced API balance and credits accounts used by other devices, one row per account.
@@ -475,7 +495,120 @@ impl Storage {
         now_ms: i64,
         tz_offset_minutes: i32,
     ) -> CoreResult<Vec<MergedPaygSnapshot>> {
-        self.with_conn_mut(|conn| load_merged_synced_payg(conn, now_ms, tz_offset_minutes))
+        self.with_read_conn(|conn| load_merged_synced_payg(conn, now_ms, tz_offset_minutes))
+    }
+
+    /// Lightweight delta/tombstone listing for post-push concurrent-change detection without
+    /// rebuilding PAYG accounts or subscription snapshots.
+    pub fn list_local_sync_deltas_since(
+        &self,
+        since_watermark_ms: i64,
+    ) -> CoreResult<(Vec<SyncHourlyDelta>, Vec<SyncDeletedHourlyBucket>)> {
+        self.with_read_conn(|conn| {
+            let device = query_local_device(conn)?;
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT provider_id, model_id, bucket_start_ms, request_count,
+                       observable_step_count, input_tokens, output_tokens,
+                       cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                       estimated_cost_micro_usd, cache_saved_micro_usd,
+                       total_duration_ms, tps_sample_count, tps_sum, max_output_tps,
+                       updated_at_ms
+                FROM usage_hourly_rollups
+                WHERE device_id = ?1 AND updated_at_ms > ?2
+                ORDER BY bucket_start_ms ASC
+                "#,
+            )?;
+            let hourly_deltas = stmt
+                .query_map(params![device.device_id, since_watermark_ms], |row| {
+                    Ok(SyncHourlyDelta {
+                        provider_id: row.get(0)?,
+                        model_id: row.get(1)?,
+                        bucket_start_ms: row.get(2)?,
+                        request_count: row.get(3)?,
+                        observable_step_count: row.get(4)?,
+                        input_tokens: row.get(5)?,
+                        output_tokens: row.get(6)?,
+                        cache_read_tokens: row.get(7)?,
+                        cache_write_tokens: row.get(8)?,
+                        reasoning_tokens: row.get(9)?,
+                        estimated_cost_micro_usd: row.get(10)?,
+                        cache_saved_micro_usd: row.get(11)?,
+                        total_duration_ms: row.get(12)?,
+                        tps_sample_count: row.get(13)?,
+                        tps_sum: row.get(14)?,
+                        max_output_tps: row.get(15)?,
+                        updated_at_ms: row.get(16)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut tomb_stmt = conn.prepare_cached(
+                r#"
+                SELECT provider_id, model_id, bucket_start_ms, deleted_at_ms
+                FROM local_rollup_tombstones
+                WHERE device_id = ?1 AND deleted_at_ms > ?2
+                ORDER BY bucket_start_ms ASC
+                "#,
+            )?;
+            let deleted_hourly_buckets = tomb_stmt
+                .query_map(params![device.device_id, since_watermark_ms], |row| {
+                    Ok(SyncDeletedHourlyBucket {
+                        provider_id: row.get(0)?,
+                        model_id: row.get(1)?,
+                        bucket_start_ms: row.get(2)?,
+                        deleted_at_ms: row.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            Ok((hourly_deltas, deleted_hourly_buckets))
+        })
+    }
+
+    /// Apply a batch of remote pulled envelopes in a single immediate SQLite transaction,
+    /// rebuilding affected daily rollups and refreshing inferred account links once.
+    pub fn apply_remote_envelopes_batch_v1(
+        &self,
+        items: &[(SyncEnvelopeV1, bool)],
+        received_at_ms: i64,
+    ) -> CoreResult<Vec<RemoteSyncApplyResult>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut live = self.live_numbers()?;
+        let outcomes = self.with_conn_mut(|conn| {
+            let local_dev = query_local_device(conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut affected_days: BTreeSet<(String, i64)> = BTreeSet::new();
+            let mut outcomes = Vec::with_capacity(items.len());
+            let mut any_remote = false;
+            for (envelope, is_e2ee) in items {
+                let outcome = live.merge_stored_tx_opts(
+                    &tx,
+                    &local_dev.device_id,
+                    envelope,
+                    received_at_ms,
+                    &mut affected_days,
+                    *is_e2ee,
+                    false,
+                )?;
+                if outcome.device_id != local_dev.device_id {
+                    any_remote = true;
+                }
+                outcomes.push(outcome);
+            }
+            if any_remote {
+                refresh_inferred_account_links(&tx, received_at_ms)?;
+            }
+            rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
+            tx.commit()?;
+            Ok(outcomes)
+        })?;
+        for (envelope, _) in items {
+            live.note_stored(envelope);
+        }
+        Ok(outcomes)
     }
 
     /// Build a Phase 2 ready `SyncEnvelopeV1` containing only desensitized hourly deltas,
@@ -485,12 +618,13 @@ impl Storage {
         since_watermark_ms: i64,
         now_ms: i64,
     ) -> CoreResult<SyncEnvelopeV1> {
-        // Read PAYG snapshots, subscription windows, and rollups inside one connection lock and
-        // transaction so concurrent ingestion can never pair one account's balance with another's window.
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
+        // Read PAYG snapshots, subscription windows, and rollups inside one WAL read snapshot
+        // so concurrent ingestion can never pair one account's balance with another's window
+        // AND without blocking ingestion writes on the single writer mutex.
+        self.with_read_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
             let payg_statuses =
-                query_own_payg_accounts_conn(&tx, now_ms, BEIJING_OFFSET_MINUTES, true)?;
+                query_own_payg_accounts_conn(&tx, now_ms, BEIJING_OFFSET_MINUTES, true, false)?;
             let payg_snapshots: Vec<SyncPaygSnapshot> = payg_statuses
                 .into_iter()
                 .map(|(st, account_key, cycle_reset_ms)| SyncPaygSnapshot {
@@ -526,7 +660,7 @@ impl Storage {
             let device = query_local_device(&tx)?;
             let prefs = load_preferences(&tx)?;
 
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 r#"
                 SELECT provider_id, model_id, bucket_start_ms, request_count,
                        observable_step_count, input_tokens, output_tokens,
@@ -566,8 +700,9 @@ impl Storage {
             for row in rows {
                 hourly_deltas.push(row?);
             }
+            drop(stmt);
 
-            let mut tomb_stmt = tx.prepare(
+            let mut tomb_stmt = tx.prepare_cached(
                 r#"
                 SELECT provider_id, model_id, bucket_start_ms, deleted_at_ms
                 FROM local_rollup_tombstones
@@ -587,22 +722,20 @@ impl Storage {
             for row in tomb_rows {
                 deleted_hourly_buckets.push(row?);
             }
+            drop(tomb_stmt);
 
             let plans = load_subscription_plans(&tx)?;
             let observed = load_observed_rate_limits(&tx)?;
             let observed_change_times = load_observed_rate_limit_change_times(&tx)?;
-            let samples_by_provider = load_window_samples_map(&tx, now_ms)?;
 
             let mut configured_providers: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
             let mut subscription_snapshots = Vec::new();
             for plan in plans.iter().filter(|p| p.enabled && p.is_user_configured) {
                 configured_providers.insert(plan.provider_id.to_ascii_lowercase());
-                let samples = samples_by_provider
-                    .get(&plan.provider_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let eval = evaluate_subscription_plan(plan, samples, &observed, now_ms);
+                // SyncSubscriptionSnapshot only transmits authoritative observed windows (not
+                // local_estimation or burn_rate_per_hour), so scanning 31d of usage_events is unnecessary.
+                let eval = evaluate_subscription_plan(plan, &[], &observed, now_ms);
                 for win in eval.windows {
                     let changed_at_ms = win
                         .observed_window_name
@@ -700,8 +833,6 @@ impl Storage {
                 });
             }
 
-            drop(stmt);
-            drop(tomb_stmt);
             let env = SyncEnvelopeV1 {
                 schema_version: 1,
                 device_id: device.device_id,
@@ -728,14 +859,16 @@ pub(crate) fn load_remote_payg_snapshots(conn: &Connection) -> CoreResult<Vec<Re
                p.topped_up_balance_micro, p.remaining_manual_balance_micro_usd,
                p.monthly_budget_micro_usd, p.today_cost_micro_usd, p.month_cost_micro_usd,
                p.fetched_at_ms, p.updated_at_ms, p.account_key, p.device_scoped_spend, p.cycle_reset_ms,
-               (
-                   SELECT MAX(s.invalidated_reset_ms)
-                   FROM remote_subscription_snapshots s
-                   WHERE s.device_id = p.device_id
-                     AND LOWER(s.provider_id) = LOWER(p.provider_id)
-                     AND s.invalidated_reset_ms IS NOT NULL
-               )
+               inv.max_invalidated_reset_ms
         FROM remote_payg_snapshots p
+        LEFT JOIN (
+            SELECT device_id, LOWER(provider_id) AS provider_lower,
+                   MAX(invalidated_reset_ms) AS max_invalidated_reset_ms
+            FROM remote_subscription_snapshots
+            WHERE invalidated_reset_ms IS NOT NULL
+            GROUP BY device_id, LOWER(provider_id)
+        ) inv
+          ON inv.device_id = p.device_id AND inv.provider_lower = LOWER(p.provider_id)
         ORDER BY p.device_display_name ASC, p.provider_id ASC, p.account_name ASC
         "#,
     )?;
@@ -804,6 +937,9 @@ pub(crate) fn load_remote_subscription_snapshots(
 /// changes, so later on a difference can only stem from a clock that was set back.
 const LIVE_PRECEDENCE: Duration = Duration::from_secs(180);
 
+/// Upper bound on cached derived E2EE keys kept in memory across sync sessions.
+pub(crate) const MAX_E2EE_KEY_CACHE_ENTRIES: usize = 64;
+
 /// The latest live numbers per device. A pull may bring back an older stored copy, after which they
 /// have to be applied again.
 #[derive(Default)]
@@ -811,6 +947,14 @@ pub(crate) struct LiveNumbers {
     devices: HashMap<String, LiveDevice>,
     /// Derived decryption keys. Deriving one for every message would keep a phone busy.
     pub(crate) keys: HashMap<String, [u8; 32]>,
+    /// Generation bumped on cache reset so an in-flight derivation cannot repopulate stale keys.
+    pub(crate) key_cache_gen: u64,
+}
+
+impl Drop for LiveNumbers {
+    fn drop(&mut self) {
+        clear_key_cache(&mut self.keys);
+    }
 }
 
 #[derive(Default)]
@@ -847,6 +991,28 @@ impl LiveNumbers {
         affected_days: &mut BTreeSet<(String, i64)>,
         is_e2ee: bool,
     ) -> CoreResult<RemoteSyncApplyResult> {
+        self.merge_stored_tx_opts(
+            tx,
+            local_device_id,
+            envelope,
+            received_at_ms,
+            affected_days,
+            is_e2ee,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn merge_stored_tx_opts(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        local_device_id: &str,
+        envelope: &SyncEnvelopeV1,
+        received_at_ms: i64,
+        affected_days: &mut BTreeSet<(String, i64)>,
+        is_e2ee: bool,
+        refresh_links: bool,
+    ) -> CoreResult<RemoteSyncApplyResult> {
         let newer_live = self
             .devices
             .get(envelope.device_id.trim())
@@ -863,6 +1029,7 @@ impl LiveNumbers {
             newer_live.is_none(),
             true,
             is_e2ee,
+            refresh_links && newer_live.is_none(),
         )?;
         if let Some((live_env, _, live_received_ms)) = newer_live {
             // Re-apply live rollup deltas (for example after a slow `replace_all_rollups` pull)
@@ -876,6 +1043,7 @@ impl LiveNumbers {
                 false,
                 false,
                 is_e2ee,
+                refresh_links,
             )?;
             outcome.hourly_buckets_applied += newer.hourly_buckets_applied;
             outcome.hourly_buckets_deleted += newer.hourly_buckets_deleted;
@@ -969,6 +1137,7 @@ pub(crate) fn merge_remote_envelope_tx(
         true,
         false,
         false,
+        true,
     )
 }
 
@@ -982,6 +1151,7 @@ fn merge_remote_envelope_with_options_tx(
     apply_snapshots: bool,
     is_stored_pull: bool,
     is_e2ee: bool,
+    refresh_links: bool,
 ) -> CoreResult<RemoteSyncApplyResult> {
     if envelope.schema_version != 1 {
         return Err(CoreError::Validation(format!(
@@ -1283,6 +1453,21 @@ fn merge_remote_envelope_with_options_tx(
               AND deleted_at_ms < ?5
             "#,
         )?;
+        let mut readback_stmt = tx.prepare_cached(
+            r#"
+            SELECT request_count,
+                   request_count + input_tokens + output_tokens
+                       + cache_read_tokens + cache_write_tokens + reasoning_tokens,
+                   updated_at_ms
+            FROM usage_hourly_rollups
+            WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4
+            "#,
+        )?;
+        let has_remote_tombstones: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM remote_raw_hourly_tombstones WHERE device_id = ?1 LIMIT 1)",
+            )?
+            .query_row(params![remote_device_id], |r| r.get(0))?;
 
         for delta in raw_deltas.values() {
             let raw_model = delta.model_id.as_str();
@@ -1300,28 +1485,30 @@ fn merge_remote_envelope_with_options_tx(
             {
                 continue;
             }
-            let tomb_deleted_at: Option<i64> = tomb_check_stmt
-                .query_row(
-                    params![
+            if has_remote_tombstones {
+                let tomb_deleted_at: Option<i64> = tomb_check_stmt
+                    .query_row(
+                        params![
+                            remote_device_id,
+                            delta.provider_id,
+                            raw_model,
+                            delta.bucket_start_ms
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(del_ms) = tomb_deleted_at {
+                    if delta.updated_at_ms <= del_ms {
+                        continue;
+                    }
+                    tomb_clear_stmt.execute(params![
                         remote_device_id,
                         delta.provider_id,
                         raw_model,
-                        delta.bucket_start_ms
-                    ],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(del_ms) = tomb_deleted_at {
-                if delta.updated_at_ms <= del_ms {
-                    continue;
+                        delta.bucket_start_ms,
+                        delta.updated_at_ms,
+                    ])?;
                 }
-                tomb_clear_stmt.execute(params![
-                    remote_device_id,
-                    delta.provider_id,
-                    raw_model,
-                    delta.bucket_start_ms,
-                    delta.updated_at_ms,
-                ])?;
             }
             let (cost_micro_usd, saved_micro_usd) = if raw_model != canonical_model {
                 let total_tokens = delta.input_tokens
@@ -1353,12 +1540,14 @@ fn merge_remote_envelope_with_options_tx(
                 (delta.estimated_cost_micro_usd, delta.cache_saved_micro_usd)
             };
 
-            seed_existing_stmt.execute(params![
-                remote_device_id,
-                delta.provider_id,
-                canonical_model,
-                delta.bucket_start_ms,
-            ])?;
+            if !is_full_rollup_baseline {
+                seed_existing_stmt.execute(params![
+                    remote_device_id,
+                    delta.provider_id,
+                    canonical_model,
+                    delta.bucket_start_ms,
+                ])?;
+            }
 
             let changed = raw_upsert_stmt.execute(params![
                 remote_device_id,
@@ -1388,16 +1577,8 @@ fn merge_remote_envelope_with_options_tx(
                     canonical_model,
                     delta.bucket_start_ms,
                 ])?;
-                let (sum_requests, sum_usage_total, max_updated_at): (i64, i64, i64) = tx
-                    .query_row(
-                        r#"
-                        SELECT request_count,
-                               request_count + input_tokens + output_tokens
-                                   + cache_read_tokens + cache_write_tokens + reasoning_tokens,
-                               updated_at_ms
-                        FROM usage_hourly_rollups
-                        WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4
-                        "#,
+                let (sum_requests, sum_usage_total, max_updated_at): (i64, i64, i64) =
+                    readback_stmt.query_row(
                         params![
                             remote_device_id,
                             delta.provider_id,
@@ -1585,19 +1766,22 @@ fn merge_remote_envelope_with_options_tx(
                 del.deleted_at_ms,
             ])?;
             if removed > 0 {
-                let remaining_siblings: i64 = tx.query_row(
-                    r#"
-                    SELECT COUNT(*) FROM remote_raw_hourly_rollups
-                    WHERE device_id = ?1 AND provider_id = ?2 AND canonical_model_id = ?3 AND bucket_start_ms = ?4
-                    "#,
-                    params![
-                        remote_device_id,
-                        del.provider_id,
-                        canonical_model,
-                        del.bucket_start_ms
-                    ],
-                    |r| r.get(0),
-                )?;
+                let remaining_siblings: i64 = tx
+                    .prepare_cached(
+                        r#"
+                        SELECT COUNT(*) FROM remote_raw_hourly_rollups
+                        WHERE device_id = ?1 AND provider_id = ?2 AND canonical_model_id = ?3 AND bucket_start_ms = ?4
+                        "#,
+                    )?
+                    .query_row(
+                        params![
+                            remote_device_id,
+                            del.provider_id,
+                            canonical_model,
+                            del.bucket_start_ms
+                        ],
+                        |r| r.get(0),
+                    )?;
                 if remaining_siblings > 0 {
                     resync_canonical_stmt.execute(params![
                         remote_device_id,
@@ -1605,7 +1789,7 @@ fn merge_remote_envelope_with_options_tx(
                         canonical_model,
                         del.bucket_start_ms,
                     ])?;
-                    tx.execute(
+                    tx.prepare_cached(
                         r#"
                         UPDATE remote_activity
                         SET usage_total = (
@@ -1616,13 +1800,13 @@ fn merge_remote_envelope_with_options_tx(
                         )
                         WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4
                         "#,
-                        params![
-                            remote_device_id,
-                            del.provider_id,
-                            canonical_model,
-                            del.bucket_start_ms
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        remote_device_id,
+                        del.provider_id,
+                        canonical_model,
+                        del.bucket_start_ms
+                    ])?;
                 } else {
                     del_canonical_stmt.execute(params![
                         remote_device_id,
@@ -2384,7 +2568,9 @@ fn merge_remote_envelope_with_options_tx(
             effective_payg_cycle,
         ])?;
     }
-    refresh_inferred_account_links(tx, received_at_ms)?;
+    if refresh_links {
+        refresh_inferred_account_links(tx, received_at_ms)?;
+    }
 
     Ok(RemoteSyncApplyResult {
         device_id: remote_device_id.to_string(),
@@ -2399,46 +2585,49 @@ pub(crate) fn rebuild_remote_daily_rollups_tx(
     tx: &rusqlite::Transaction<'_>,
     affected_days: &BTreeSet<(String, i64)>,
 ) -> CoreResult<()> {
+    if affected_days.is_empty() {
+        return Ok(());
+    }
+    let mut del_stmt = tx.prepare_cached(
+        "DELETE FROM usage_daily_rollups WHERE device_id = ?1 AND bucket_start_ms = ?2",
+    )?;
+    let mut ins_stmt = tx.prepare_cached(
+        r#"
+        INSERT INTO usage_daily_rollups (
+            device_id, provider_id, model_id, bucket_start_ms,
+            request_count, observable_step_count, input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens, reasoning_tokens,
+            estimated_cost_micro_usd, cache_saved_micro_usd,
+            total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+        )
+        SELECT
+            device_id,
+            provider_id,
+            model_id,
+            ?2 AS bucket_start_ms,
+            SUM(request_count),
+            SUM(observable_step_count),
+            SUM(input_tokens),
+            SUM(output_tokens),
+            SUM(cache_read_tokens),
+            SUM(cache_write_tokens),
+            SUM(reasoning_tokens),
+            SUM(estimated_cost_micro_usd),
+            SUM(cache_saved_micro_usd),
+            SUM(total_duration_ms),
+            SUM(tps_sample_count),
+            SUM(tps_sum),
+            MAX(max_output_tps),
+            MAX(updated_at_ms)
+        FROM usage_hourly_rollups
+        WHERE device_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
+        GROUP BY device_id, provider_id, model_id
+        "#,
+    )?;
     for (remote_device_id, day_start_ms) in affected_days {
         let day_end_ms = day_start_ms.saturating_add(DAY_MS - 1);
-        tx.execute(
-            "DELETE FROM usage_daily_rollups WHERE device_id = ?1 AND bucket_start_ms = ?2",
-            params![remote_device_id, day_start_ms],
-        )?;
-        tx.execute(
-            r#"
-            INSERT INTO usage_daily_rollups (
-                device_id, provider_id, model_id, bucket_start_ms,
-                request_count, observable_step_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                estimated_cost_micro_usd, cache_saved_micro_usd,
-                total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
-            )
-            SELECT
-                device_id,
-                provider_id,
-                model_id,
-                ?2 AS bucket_start_ms,
-                SUM(request_count),
-                SUM(observable_step_count),
-                SUM(input_tokens),
-                SUM(output_tokens),
-                SUM(cache_read_tokens),
-                SUM(cache_write_tokens),
-                SUM(reasoning_tokens),
-                SUM(estimated_cost_micro_usd),
-                SUM(cache_saved_micro_usd),
-                SUM(total_duration_ms),
-                SUM(tps_sample_count),
-                SUM(tps_sum),
-                MAX(max_output_tps),
-                MAX(updated_at_ms)
-            FROM usage_hourly_rollups
-            WHERE device_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms <= ?3
-            GROUP BY device_id, provider_id, model_id
-            "#,
-            params![remote_device_id, day_start_ms, day_end_ms],
-        )?;
+        del_stmt.execute(params![remote_device_id, day_start_ms])?;
+        ins_stmt.execute(params![remote_device_id, day_start_ms, day_end_ms])?;
     }
     Ok(())
 }

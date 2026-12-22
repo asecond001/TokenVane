@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::Client;
@@ -95,11 +94,7 @@ pub struct ReqwestAuthFetcher {
 
 impl ReqwestAuthFetcher {
     pub fn new() -> CollectorResult<Self> {
-        let client = crate::http_client_builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(12))
-            .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = crate::shared_http_client(12)?;
         Ok(Self { client })
     }
 }
@@ -185,9 +180,7 @@ pub async fn reconcile_official_usage_api(
         .get_api_key(provider_id)?
         .ok_or_else(|| CollectorError::Credential(format!("No API key configured for {provider_id}")))?;
 
-    let client = crate::http_client_builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
+    let client = crate::shared_http_client(15)?;
 
     let now = Utc::now();
     let start = now - chrono::Duration::days(lookback_days.clamp(1, 31));

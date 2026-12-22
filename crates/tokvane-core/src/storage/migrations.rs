@@ -12,7 +12,7 @@ use crate::storage::repository::{
     HOUR_MS,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 26;
+pub const CURRENT_SCHEMA_VERSION: i64 = 27;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -287,8 +287,13 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     if current_version < 26 {
         migrate_v25_to_v26(conn, now_ms)?;
     }
+    if current_version < 27 {
+        migrate_v26_to_v27(conn, now_ms)?;
+    }
 
-    seed_defaults(conn, now_ms)?;
+    if current_version < CURRENT_SCHEMA_VERSION || !defaults_already_seeded(conn)? {
+        seed_defaults(conn, now_ms)?;
+    }
     Ok(())
 }
 
@@ -2281,6 +2286,84 @@ fn migrate_v25_to_v26(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Adds composite/partial performance indexes across rollups, events, and sync tables, plus
+/// nullable cursor resume metadata columns so incremental tailers skip unchanged historical logs
+/// and cold-resume without re-scanning entire files.
+fn migrate_v26_to_v27(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_hourly_rollups_device_bucket
+            ON usage_hourly_rollups(device_id, bucket_start_ms);
+        CREATE INDEX IF NOT EXISTS idx_hourly_rollups_provider_bucket
+            ON usage_hourly_rollups(provider_id, bucket_start_ms);
+        CREATE INDEX IF NOT EXISTS idx_hourly_rollups_device_updated
+            ON usage_hourly_rollups(device_id, updated_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_daily_rollups_device_bucket
+            ON usage_daily_rollups(device_id, bucket_start_ms);
+        CREATE INDEX IF NOT EXISTS idx_daily_rollups_provider_bucket
+            ON usage_daily_rollups(provider_id, bucket_start_ms);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_device_provider_ts
+            ON usage_events(device_id, provider_id, timestamp_ms);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_device_provider_model_ts
+            ON usage_events(device_id, provider_id, model_id, timestamp_ms);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_tps_ts
+            ON usage_events(timestamp_ms)
+            WHERE output_tps IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_remote_activity_last_active
+            ON remote_activity(last_active_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_remote_subs_dev_prov
+            ON remote_subscription_snapshots(device_id, provider_id);
+        CREATE INDEX IF NOT EXISTS idx_ingestion_cursors_provider_updated
+            ON ingestion_cursors(provider_id, updated_at_ms);
+        "#,
+    )?;
+    add_column_if_missing(&tx, "ingestion_cursors", "file_len", "INTEGER")?;
+    add_column_if_missing(&tx, "ingestion_cursors", "mtime_ns", "TEXT")?;
+    add_column_if_missing(&tx, "ingestion_cursors", "created_ns", "TEXT")?;
+    add_column_if_missing(&tx, "ingestion_cursors", "resume_state_json", "TEXT")?;
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        params![27i64, now_ms],
+    )?;
+    tx.commit()?;
+    let _ = conn.execute_batch("PRAGMA optimize;");
+    Ok(())
+}
+
+/// Cheap read-only check so up-to-date databases avoid opening a write transaction on every startup.
+fn defaults_already_seeded(conn: &Connection) -> CoreResult<bool> {
+    let has_core: bool = conn.query_row(
+        r#"
+        SELECT EXISTS(SELECT 1 FROM devices LIMIT 1)
+           AND EXISTS(SELECT 1 FROM app_preferences WHERE id = 1)
+           AND EXISTS(SELECT 1 FROM sync_state WHERE id = 1)
+        "#,
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_core {
+        return Ok(false);
+    }
+    let mut prov_stmt =
+        conn.prepare("SELECT EXISTS(SELECT 1 FROM provider_configs WHERE provider_id = ?1)")?;
+    for provider_id in provider_ids::ALL {
+        let exists: bool = prov_stmt.query_row(params![provider_id], |r| r.get(0))?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    let mut pricing_stmt =
+        conn.prepare("SELECT EXISTS(SELECT 1 FROM model_pricing WHERE model_pattern = ?1)")?;
+    for item in default_pricing_catalog() {
+        let exists: bool = pricing_stmt.query_row(params![item.model_pattern], |r| r.get(0))?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn distinct_provider_models(conn: &Connection, table: &str) -> CoreResult<Vec<(String, String)>> {

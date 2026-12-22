@@ -278,22 +278,18 @@ public final class AppStore {
     public private(set) var lastBackgroundSyncAtMs: Int64?
     /// User-selected app-wide theme accent hex (Telegram-style coverage across tabs, toggles, buttons, heatmap).
     public var themeAccentHex: String
-
-    public var themeAccentColor: Color {
-        ThemeColorCodec.color(fromHex: themeAccentHex)
-    }
-
-    public var themeAccentFill: Color {
-        ThemeColorCodec.fill(forHex: themeAccentHex)
-    }
-
-    public var themeAccentText: Color {
-        ThemeColorCodec.text(forHex: themeAccentHex)
-    }
-
-    public var themeAccentForeground: Color {
-        ThemeColorCodec.contrastingForeground(forHex: themeAccentHex)
-    }
+    /// Precomputed accent palette refreshed only when `themeAccentHex` changes.
+    public private(set) var themeAccentColor: Color
+    public private(set) var themeAccentFill: Color
+    public private(set) var themeAccentText: Color
+    public private(set) var themeAccentForeground: Color
+    public private(set) var themeAccentControlTint: Color
+    /// Lightweight integer revisions bumped when analytics reports change, avoiding deep array diffs in views.
+    public private(set) var trendsDataRevision = 0
+    public private(set) var monthlyDataRevision = 0
+    /// Cached model & provider comparisons rebuilt only when `modelsReport` or `speedReport` changes.
+    public private(set) var cachedModelComparison: [ModelComparisonRow] = []
+    public private(set) var cachedProviderComparison: [ProviderComparisonRow] = []
 
     public var resetNotificationsEnabled: Bool {
         get { resetNotifier.notificationsEnabled }
@@ -332,9 +328,22 @@ public final class AppStore {
     private var accountsCountedAt: Date?
     /// The day the reports belong to; see `followCalendarDay`.
     private var reportDay = Calendar.current.startOfDay(for: Date())
+    private var loadedOverviewDataEpoch = -1
+    private var loadedTrendsDataEpoch = -1
+    private var loadedMonthlyDataEpoch = -1
+    private var loadedModelsDataEpoch = -1
+    private var loadedQuotasDataEpoch = -1
     private var loadedTrendsRangeRevision = -1
     private var loadedMonthlyRangeRevision = -1
     private var loadedModelsRangeRevision = -1
+    private var quotasGeneration = 0
+    /// Monotonic counter bumped on local preference mutations so an older in-flight
+    /// `reloadAllData` cannot overwrite newer preferences when it commits its bootstrap.
+    private var preferencesVersion = 0
+    /// O(1) lookup from any member subscription ID to its canonical merged subscription row.
+    @ObservationIgnored private var mergedSubscriptionByMemberId: [String: RemoteSubscriptionSnapshotDTO] = [:]
+    /// Cached Keychain presence flags per PAYG API key slot so SwiftUI row rendering avoids XPC calls.
+    @ObservationIgnored private var savedPaygKeyCache: [KeychainSecretAccount: Bool] = [:]
 
     private static let maxReportCacheEntries = 24
     private var trendsCache: [String: (current: TrendsReportDTO, previous: TrendsReportDTO?, windows: TrendWindows?)] = [:]
@@ -374,7 +383,13 @@ public final class AppStore {
         self.isDemoMode = demoMode
         self.stageDemoPairing = stageDemoPairing
         self.manualRateDraft = userDefaults.string(forKey: Self.manualRateDraftKey) ?? "7.25"
-        self.themeAccentHex = ThemeColorCodec.normalizeHex(userDefaults.string(forKey: Self.themeAccentHexKey))
+        let normalizedAccent = ThemeColorCodec.normalizeHex(userDefaults.string(forKey: Self.themeAccentHexKey))
+        self.themeAccentHex = normalizedAccent
+        self.themeAccentColor = ThemeColorCodec.color(fromHex: normalizedAccent)
+        self.themeAccentFill = ThemeColorCodec.fill(forHex: normalizedAccent)
+        self.themeAccentText = ThemeColorCodec.text(forHex: normalizedAccent)
+        self.themeAccentForeground = ThemeColorCodec.contrastingForeground(forHex: normalizedAccent)
+        self.themeAccentControlTint = ThemeColorCodec.controlTint(forHex: normalizedAccent)
         self.rejectedPaygKeyAccountIds = Set(userDefaults.stringArray(forKey: Self.rejectedPaygKeysKey) ?? [])
         self.resetNotifier = resetNotifier ?? QuotaResetNotifier.shared
 
@@ -419,10 +434,14 @@ public final class AppStore {
                 }
             }
             coordinator.onDataUpdated = { [weak self] in
-                await self?.reloadAllData()
+                guard let self else { return }
+                await self.reloadAllData(includingWidgets: true, visibleTabOnly: self.bootstrap != nil)
             }
             coordinator.onLiveDataUpdated = { [weak self] in
-                await self?.reloadAllData(includingWidgets: false)
+                await self?.reloadAllData(includingWidgets: false, visibleTabOnly: true)
+            }
+            coordinator.onClockTick = { [weak self] in
+                self?.handleClockTick()
             }
             coordinator.onBackgroundSyncCompleted = { [weak self] in
                 await self?.refreshWidgetsAndActivitiesFromLocal()
@@ -539,8 +558,13 @@ public final class AppStore {
                 syncCoordinator?.handleScenePhaseChanged(toForeground: true)
             }
             Task {
-                await reloadAllData()
-                await refreshNotificationStatus()
+                // Skip duplicate reload during initial launch while `bootstrapAndSeedIfNeeded` is running.
+                if bootstrap != nil && !isLoading {
+                    await reloadAllData(includingWidgets: true, visibleTabOnly: true)
+                }
+                if selectedTab == .settings {
+                    await refreshNotificationStatus()
+                }
             }
         case .background:
             isSceneActive = false
@@ -557,16 +581,28 @@ public final class AppStore {
         }
     }
 
+    private func handleClockTick() {
+        let prevDay = reportDay
+        followCalendarDay()
+        if reportDay != prevDay {
+            Task { await reloadAllData(includingWidgets: true, visibleTabOnly: true) }
+        }
+    }
+
     /// - Parameter includingWidgets: widgets, Live Activities and reset alerts follow with every regular sync;
     ///   refreshing them for each live number would cost battery without a visible gain.
-    public func reloadAllData(includingWidgets: Bool = true) async {
-        await reloadAllData(includingWidgets: includingWidgets) { core, filter in
+    public func reloadAllData(
+        includingWidgets: Bool = true,
+        visibleTabOnly: Bool = false
+    ) async {
+        await reloadAllData(includingWidgets: includingWidgets, visibleTabOnly: visibleTabOnly) { core, filter in
             try await core.queryOverview(filter: filter)
         }
     }
 
     func reloadAllData(
         includingWidgets: Bool,
+        visibleTabOnly: Bool = false,
         queryOverview: @Sendable (CoreClientActor, AnalyticsFilterDTO) async throws -> OverviewReportDTO
     ) async {
         followCalendarDay()
@@ -574,19 +610,36 @@ public final class AppStore {
         // Stays set if a live number supersedes this reload, so the one that finishes takes care of it.
         if includingWidgets { widgetRefreshPending = true }
         dataEpoch &+= 1
+        let targetDataEpoch = dataEpoch
         invalidateReportCaches()
+        savedPaygKeyCache.removeAll(keepingCapacity: true)
         reloadGeneration &+= 1
-        trendsGeneration &+= 1
-        monthlyGeneration &+= 1
-        modelsGeneration &+= 1
-        overviewGeneration &+= 1
         let generation = reloadGeneration
+        let startPrefsVersion = preferencesVersion
         let errorRev = errorRevision
+        let targetRangeRev = rangeRevision
+        let countedAt = Date()
+        let activeTab = selectedTab
+        let activeAnalyticsSubMode = selectedAnalyticsSubMode
+
+        let loadOverview = !visibleTabOnly || activeTab == .overview
+        let loadTrends = !visibleTabOnly || (activeTab == .analytics && activeAnalyticsSubMode == .trends)
+        let loadMonthly = !visibleTabOnly || (activeTab == .analytics && activeAnalyticsSubMode == .monthly)
+        let loadModels = !visibleTabOnly || activeTab == .models
+        let loadQuotas = !visibleTabOnly || activeTab == .quotas
+
+        if loadOverview { overviewGeneration &+= 1 }
+        if loadTrends { trendsGeneration &+= 1 }
+        if loadMonthly { monthlyGeneration &+= 1 }
+        if loadModels { modelsGeneration &+= 1 }
+        if loadQuotas { quotasGeneration &+= 1 }
+
+        let ovGen = overviewGeneration
         let tGen = trendsGeneration
         let mGen = monthlyGeneration
         let mdGen = modelsGeneration
-        let targetRangeRev = rangeRevision
-        let countedAt = Date()
+        let qGen = quotasGeneration
+
         isLoading = true
         defer {
             if generation == reloadGeneration {
@@ -602,7 +655,6 @@ public final class AppStore {
             }
 
             let filter = currentFilter
-            let ovGen = overviewGeneration
             let ovFilter = overviewTodayFilter
             let trendsQuery = TrendsQueryDTO(
                 filter: filter,
@@ -611,69 +663,130 @@ public final class AppStore {
             )
             let monthlyQuery = makeMonthlyQuery(from: filter)
 
-            async let ov = queryOverview(core, ovFilter)
-            async let tr = core.queryTrends(query: trendsQuery)
-            async let mo = core.queryMonthly(query: monthlyQuery)
-            async let md = core.queryModelsPricing(filter: filter)
-            async let sp = core.querySpeedLatency(filter: filter)
-            async let localSubs = core.queryLocalSubscriptions()
-            async let templates = core.listSubscriptionTemplates()
-            async let payg = core.queryPaygAccounts()
+            var ovResult: OverviewReportDTO?
+            var trResult: TrendsReportDTO?
+            var prevTrendsResult: TrendsReportDTO?
+            var windowsResult: TrendWindows?
+            var moResult: MonthlyReportDTO?
+            var mdResult: ModelStatsReportDTO?
+            var spResult: SpeedLatencyReportDTO?
+            var localSubsResult: [SubscriptionPlanStatusDTO]?
+            var templatesResult: [SubscriptionPlanTemplateDTO]?
+            var paygResult: [PaygAccountStatusDTO]?
 
-            let results = try await (ov, tr, mo, md, sp, localSubs, templates, payg)
+            if !visibleTabOnly {
+                async let ov = queryOverview(core, ovFilter)
+                async let tr = core.queryTrends(query: trendsQuery)
+                async let mo = core.queryMonthly(query: monthlyQuery)
+                async let md = core.queryModelsPricing(filter: filter)
+                async let sp = core.querySpeedLatency(filter: filter)
+                async let localSubs = core.queryLocalSubscriptions()
+                async let templates = core.listSubscriptionTemplates()
+                async let payg = core.queryPaygAccounts()
 
-            var prevTrends: TrendsReportDTO? = nil
-            var windows: TrendWindows?
-            if comparePreviousPeriod && !filter.allTime {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                let prevFilter = makePreviousPeriodFilter(from: filter, nowMs: nowMs)
-                windows = TrendWindows(currentStartMs: filter.startMs, previousStartMs: prevFilter.startMs)
-                let prevQuery = TrendsQueryDTO(
-                    filter: prevFilter,
-                    granularity: results.1.effectiveGranularity,
-                    dimension: trendDimension
-                )
-                prevTrends = try? await core.queryTrends(query: prevQuery)
+                let results = try await (ov, tr, mo, md, sp, localSubs, templates, payg)
+                ovResult = results.0
+                trResult = results.1
+                moResult = results.2
+                mdResult = results.3
+                spResult = results.4
+                localSubsResult = results.5
+                templatesResult = results.6
+                paygResult = results.7
+
+                if comparePreviousPeriod && !filter.allTime {
+                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                    let prevFilter = makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+                    windowsResult = TrendWindows(currentStartMs: filter.startMs, previousStartMs: prevFilter.startMs)
+                    let prevQuery = TrendsQueryDTO(
+                        filter: prevFilter,
+                        granularity: results.1.effectiveGranularity,
+                        dimension: trendDimension
+                    )
+                    prevTrendsResult = try? await core.queryTrends(query: prevQuery)
+                }
+            } else {
+                switch activeTab {
+                case .overview:
+                    ovResult = try await queryOverview(core, ovFilter)
+                case .analytics:
+                    if activeAnalyticsSubMode == .trends {
+                        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        let prevFilter = (comparePreviousPeriod && !filter.allTime)
+                            ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+                            : nil
+                        windowsResult = prevFilter.map {
+                            TrendWindows(currentStartMs: filter.startMs, previousStartMs: $0.startMs)
+                        }
+                        let outcome = try await core.queryTrendsWithPrevious(query: trendsQuery, previousFilter: prevFilter)
+                        trResult = outcome.current
+                        prevTrendsResult = outcome.previous
+                    } else {
+                        moResult = try await core.queryMonthly(query: monthlyQuery)
+                    }
+                case .models:
+                    async let md = core.queryModelsPricing(filter: filter)
+                    async let sp = core.querySpeedLatency(filter: filter)
+                    (mdResult, spResult) = try await (md, sp)
+                case .quotas:
+                    async let localSubs = core.queryLocalSubscriptions()
+                    async let templates = core.listSubscriptionTemplates()
+                    async let payg = core.queryPaygAccounts()
+                    (localSubsResult, templatesResult, paygResult) = try await (localSubs, templates, payg)
+                case .settings:
+                    break
+                }
             }
 
             // A newer reload (filter change, sync update) superseded this one; drop stale results.
             guard generation == reloadGeneration else { return }
 
-            self.bootstrap = boot
+            let mergedBoot: MobileBootstrapStateDTO
+            if preferencesVersion != startPrefsVersion, let currentPrefs = self.bootstrap?.preferences {
+                mergedBoot = boot.replacingPreferences(currentPrefs)
+            } else {
+                mergedBoot = boot
+            }
+            updateBootstrap(mergedBoot)
             accountsCountedAt = countedAt
             // A scope change refreshes just the overview, without cancelling the rest of this sync.
-            if ovGen == overviewGeneration {
-                self.overview = results.0
+            if loadOverview, let ovResult, ovGen == overviewGeneration {
+                if self.overview != ovResult {
+                    self.overview = ovResult
+                }
                 shownOverviewFilter = ovFilter
+                loadedOverviewDataEpoch = targetDataEpoch
             }
-            if tGen == trendsGeneration {
-                self.trends = results.1
-                self.previousPeriodTrends = prevTrends
-                trendWindows = windows
+            if loadTrends, let trResult, tGen == trendsGeneration {
+                updateTrendsState(current: trResult, previous: prevTrendsResult, windows: windowsResult)
                 shownTrends = (targetRangeRev, trendsQuery.dimension, trendsQuery.granularity)
+                loadedTrendsDataEpoch = targetDataEpoch
                 if targetRangeRev == rangeRevision {
                     loadedTrendsRangeRevision = targetRangeRev
                 }
             }
-            if mGen == monthlyGeneration {
-                self.monthly = results.2
+            if loadMonthly, let moResult, mGen == monthlyGeneration {
+                updateMonthlyState(moResult)
                 shownMonthlyRevision = targetRangeRev
+                loadedMonthlyDataEpoch = targetDataEpoch
                 if targetRangeRev == rangeRevision {
                     loadedMonthlyRangeRevision = targetRangeRev
                 }
             }
-            if mdGen == modelsGeneration {
-                self.modelsReport = results.3
-                self.speedReport = results.4
+            if loadModels, let mdResult, let spResult, mdGen == modelsGeneration {
+                updateModelsState(models: mdResult, speed: spResult)
                 shownModelsRevision = targetRangeRev
+                loadedModelsDataEpoch = targetDataEpoch
                 if targetRangeRev == rangeRevision {
                     loadedModelsRangeRevision = targetRangeRev
                 }
             }
-            self.localSubscriptions = results.5
-            self.subscriptionTemplates = results.6
-            self.paygAccounts = results.7
-            self.latestPairingURI = buildCurrentPairingURI(from: boot)
+            if loadQuotas, let localSubsResult, let templatesResult, let paygResult, qGen == quotasGeneration {
+                if self.localSubscriptions != localSubsResult { self.localSubscriptions = localSubsResult }
+                if self.subscriptionTemplates != templatesResult { self.subscriptionTemplates = templatesResult }
+                if self.paygAccounts != paygResult { self.paygAccounts = paygResult }
+                loadedQuotasDataEpoch = targetDataEpoch
+            }
             clearError(ifUnchangedSince: errorRev)
 
             if widgetRefreshPending && !isDemoMode && !stageDemoPairing {
@@ -683,14 +796,66 @@ public final class AppStore {
                     subscriptions: boot.mergedSubscriptions,
                     snapshot: snapshot
                 )
-                pinnedWatchKeys = LiveActivityManager.shared.watchedRowIds(in: bootstrap?.mergedSubscriptions ?? [])
-                await processResetNotifications()
+                let nextWatched = LiveActivityManager.shared.watchedRowIds(in: boot.mergedSubscriptions)
+                if pinnedWatchKeys != nextWatched {
+                    pinnedWatchKeys = nextWatched
+                }
+                await processResetNotifications(preloadedSubscriptions: boot.mergedSubscriptions)
             }
         } catch {
             if generation == reloadGeneration {
                 self.lastErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func updateBootstrap(_ next: MobileBootstrapStateDTO) {
+        let mergedChanged = bootstrap?.mergedSubscriptions != next.mergedSubscriptions
+        if bootstrap != next {
+            bootstrap = next
+        }
+        if mergedChanged || (mergedSubscriptionByMemberId.isEmpty && !next.mergedSubscriptions.isEmpty) {
+            var lookup: [String: RemoteSubscriptionSnapshotDTO] = [:]
+            lookup.reserveCapacity(next.mergedSubscriptions.count * 2)
+            for row in next.mergedSubscriptions {
+                lookup[row.id] = row
+                for memberId in row.memberIds {
+                    lookup[memberId] = row
+                }
+            }
+            mergedSubscriptionByMemberId = lookup
+        }
+    }
+
+    private func updateTrendsState(
+        current: TrendsReportDTO,
+        previous: TrendsReportDTO?,
+        windows: TrendWindows?
+    ) {
+        let changed = self.trends != current || self.previousPeriodTrends != previous || self.trendWindows != windows
+        guard changed else { return }
+        self.trends = current
+        self.previousPeriodTrends = previous
+        self.trendWindows = windows
+        self.trendsDataRevision &+= 1
+    }
+
+    private func updateMonthlyState(_ next: MonthlyReportDTO) {
+        guard self.monthly != next else { return }
+        self.monthly = next
+        self.monthlyDataRevision &+= 1
+    }
+
+    private func updateModelsState(models: ModelStatsReportDTO, speed: SpeedLatencyReportDTO) {
+        let modelsChanged = self.modelsReport != models
+        let speedChanged = self.speedReport != speed
+        guard modelsChanged || speedChanged else { return }
+        if modelsChanged { self.modelsReport = models }
+        if speedChanged { self.speedReport = speed }
+        let builtModels = ModelComparisonBuilder.buildModelComparison(models: models, speed: speed)
+        let builtProviders = ModelComparisonBuilder.buildProviderComparison(rows: builtModels, speed: speed, models: models)
+        if cachedModelComparison != builtModels { cachedModelComparison = builtModels }
+        if cachedProviderComparison != builtProviders { cachedProviderComparison = builtProviders }
     }
 
     /// Keeps an error that was reported while the refresh was still running.
@@ -732,10 +897,9 @@ public final class AppStore {
         let cacheKey = "\(baseRangeCacheKey(filter: filter, nowMs: nowMs))|\(trendGranularity.rawValue)|\(trendDimension.rawValue)|\(comparePreviousPeriod)"
 
         if useCache, let cached = trendsCache[cacheKey] {
-            self.trends = cached.current
-            self.previousPeriodTrends = cached.previous
-            trendWindows = cached.windows
+            updateTrendsState(current: cached.current, previous: cached.previous, windows: cached.windows)
             shownTrends = (targetRev, trendDimension, trendGranularity)
+            loadedTrendsDataEpoch = dataEpoch
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -752,6 +916,7 @@ public final class AppStore {
             ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
             : nil
         let windows = prevFilter.map { TrendWindows(currentStartMs: filter.startMs, previousStartMs: $0.startMs) }
+        let targetEpoch = dataEpoch
 
         do {
             let outcome = try await core.queryTrendsWithPrevious(query: query, previousFilter: prevFilter)
@@ -760,10 +925,9 @@ public final class AppStore {
                 trendsCache.removeAll(keepingCapacity: true)
             }
             trendsCache[cacheKey] = (outcome.current, outcome.previous, windows)
-            self.trends = outcome.current
-            self.previousPeriodTrends = outcome.previous
-            trendWindows = windows
+            updateTrendsState(current: outcome.current, previous: outcome.previous, windows: windows)
             shownTrends = (targetRev, query.dimension, query.granularity)
+            loadedTrendsDataEpoch = targetEpoch
             if targetRev == rangeRevision {
                 loadedTrendsRangeRevision = targetRev
             }
@@ -781,13 +945,15 @@ public final class AppStore {
         let gen = monthlyGeneration
         let errorRev = errorRevision
         let targetRev = rangeRevision
+        let targetEpoch = dataEpoch
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
         let cacheKey = baseRangeCacheKey(filter: filter, nowMs: nowMs)
 
         if useCache, let cached = monthlyCache[cacheKey] {
-            self.monthly = cached
+            updateMonthlyState(cached)
             shownMonthlyRevision = targetRev
+            loadedMonthlyDataEpoch = targetEpoch
             if targetRev == rangeRevision {
                 loadedMonthlyRangeRevision = targetRev
             }
@@ -803,8 +969,9 @@ public final class AppStore {
                 monthlyCache.removeAll(keepingCapacity: true)
             }
             monthlyCache[cacheKey] = report
-            self.monthly = report
+            updateMonthlyState(report)
             shownMonthlyRevision = targetRev
+            loadedMonthlyDataEpoch = targetEpoch
             if targetRev == rangeRevision {
                 loadedMonthlyRangeRevision = targetRev
             }
@@ -822,14 +989,15 @@ public final class AppStore {
         let gen = modelsGeneration
         let errorRev = errorRevision
         let targetRev = rangeRevision
+        let targetEpoch = dataEpoch
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let filter = currentFilter
         let cacheKey = baseRangeCacheKey(filter: filter, nowMs: nowMs)
 
         if useCache, let cached = modelsCache[cacheKey] {
-            self.modelsReport = cached.models
-            self.speedReport = cached.speed
+            updateModelsState(models: cached.models, speed: cached.speed)
             shownModelsRevision = targetRev
+            loadedModelsDataEpoch = targetEpoch
             if targetRev == rangeRevision {
                 loadedModelsRangeRevision = targetRev
             }
@@ -846,9 +1014,9 @@ public final class AppStore {
                 modelsCache.removeAll(keepingCapacity: true)
             }
             modelsCache[cacheKey] = (models, speed)
-            self.modelsReport = models
-            self.speedReport = speed
+            updateModelsState(models: models, speed: speed)
             shownModelsRevision = targetRev
+            loadedModelsDataEpoch = targetEpoch
             if targetRev == rangeRevision {
                 loadedModelsRangeRevision = targetRev
             }
@@ -863,10 +1031,13 @@ public final class AppStore {
     public func ensureAnalyticsSubModeLoaded(_ mode: AnalyticsSubMode) async {
         switch mode {
         case .trends:
-            guard loadedTrendsRangeRevision != rangeRevision || !trendsAreCurrent else { return }
+            guard loadedTrendsRangeRevision != rangeRevision
+                || loadedTrendsDataEpoch != dataEpoch
+                || !trendsAreCurrent else { return }
             await reloadTrendsOnly(useCache: true)
         case .monthly:
-            guard loadedMonthlyRangeRevision != rangeRevision else { return }
+            guard loadedMonthlyRangeRevision != rangeRevision
+                || loadedMonthlyDataEpoch != dataEpoch else { return }
             await reloadMonthlyOnly(useCache: true)
         }
     }
@@ -919,18 +1090,50 @@ public final class AppStore {
         rangeRevision &+= 1
     }
 
+    public func ensureOverviewLoaded() async {
+        guard loadedOverviewDataEpoch != dataEpoch else { return }
+        await reloadOverviewOnly()
+    }
+
     public func ensureModelsLoaded() async {
-        guard loadedModelsRangeRevision != rangeRevision else { return }
+        guard loadedModelsRangeRevision != rangeRevision || loadedModelsDataEpoch != dataEpoch else { return }
         await reloadModelsOnly(useCache: true)
+    }
+
+    public func ensureQuotasLoaded() async {
+        guard loadedQuotasDataEpoch != dataEpoch else { return }
+        guard let core else { return }
+        quotasGeneration &+= 1
+        let gen = quotasGeneration
+        let targetEpoch = dataEpoch
+        do {
+            async let localSubs = core.queryLocalSubscriptions()
+            async let templates = core.listSubscriptionTemplates()
+            async let payg = core.queryPaygAccounts()
+            let (subs, tpls, accounts) = try await (localSubs, templates, payg)
+            guard gen == quotasGeneration else { return }
+            if self.localSubscriptions != subs { self.localSubscriptions = subs }
+            if self.subscriptionTemplates != tpls { self.subscriptionTemplates = tpls }
+            if self.paygAccounts != accounts { self.paygAccounts = accounts }
+            loadedQuotasDataEpoch = targetEpoch
+        } catch {
+            if gen == quotasGeneration {
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     public func reloadVisibleRangeData() async {
         switch selectedTab {
+        case .overview:
+            await ensureOverviewLoaded()
         case .analytics:
             await ensureAnalyticsSubModeLoaded(selectedAnalyticsSubMode)
         case .models:
             await ensureModelsLoaded()
-        case .overview, .quotas, .settings:
+        case .quotas:
+            await ensureQuotasLoaded()
+        case .settings:
             break
         }
     }
@@ -948,12 +1151,16 @@ public final class AppStore {
         overviewGeneration &+= 1
         let gen = overviewGeneration
         let errorRev = errorRevision
+        let targetEpoch = dataEpoch
         do {
             let filter = overviewTodayFilter
             let report = try await queryOverview(core, filter)
             guard gen == overviewGeneration else { return }
-            self.overview = report
+            if self.overview != report {
+                self.overview = report
+            }
             shownOverviewFilter = filter
+            loadedOverviewDataEpoch = targetEpoch
             clearError(ifUnchangedSince: errorRev)
         } catch {
             if gen == overviewGeneration {
@@ -992,6 +1199,18 @@ public final class AppStore {
         )
     }
 
+    /// Lazily refreshes the shareable pairing URI (avoids synchronous Keychain XPC on every data reload).
+    public func refreshPairingURI() {
+        guard let boot = bootstrap else {
+            if latestPairingURI != nil { latestPairingURI = nil }
+            return
+        }
+        let next = buildCurrentPairingURI(from: boot)
+        if latestPairingURI != next {
+            latestPairingURI = next
+        }
+    }
+
     private func buildCurrentPairingURI(from boot: MobileBootstrapStateDTO) -> String? {
         guard boot.syncConfig.enabled,
               let url = boot.syncConfig.workerUrl,
@@ -1028,11 +1247,13 @@ public final class AppStore {
                 subscriptions: boot.mergedSubscriptions,
                 snapshot: snapshot
             )
-            await processResetNotifications()
+            await processResetNotifications(preloadedSubscriptions: boot.mergedSubscriptions)
         }
     }
 
-    private func processResetNotifications() async {
+    private func processResetNotifications(
+        preloadedSubscriptions: [RemoteSubscriptionSnapshotDTO]? = nil
+    ) async {
         guard let core else { return }
         var wasOnScreen = false
         let events = await resetNotifier.processLatestSubscriptions(
@@ -1041,7 +1262,13 @@ public final class AppStore {
                 return wasOnScreen
             },
             fetch: { [weak self] in
-                guard let subscriptions = try? await core.getBootstrap().mergedSubscriptions else { return nil }
+                let subscriptions: [RemoteSubscriptionSnapshotDTO]?
+                if let preloadedSubscriptions {
+                    subscriptions = preloadedSubscriptions
+                } else {
+                    subscriptions = try? await core.getBootstrap().mergedSubscriptions
+                }
+                guard let subscriptions else { return nil }
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 let earliestFutureResetMs = subscriptions
                     .filter { $0.usedPercent > 0.0 }
@@ -1056,7 +1283,12 @@ public final class AppStore {
         if wasOnScreen {
             enqueueResetBanners(Self.resetBanners(for: events))
         }
-        notificationStatus = await resetNotifier.currentStatusSnapshot()
+        if selectedTab == .settings {
+            let nextStatus = await resetNotifier.currentStatusSnapshot()
+            if notificationStatus != nextStatus {
+                notificationStatus = nextStatus
+            }
+        }
     }
 
     /// The same plan on two separate accounts gets the computer's name, so both resets are shown.
@@ -1120,8 +1352,22 @@ public final class AppStore {
     public func applyPreferencesPatch(_ patch: MobilePreferencesPatchDTO) async {
         guard let core else { return }
         do {
-            _ = try await core.updatePreferences(patch)
-            await reloadAllData()
+            let updated = try await core.updatePreferences(patch)
+            preferencesVersion &+= 1
+            if let existing = bootstrap {
+                updateBootstrap(existing.replacingPreferences(updated))
+            } else {
+                let boot = try await core.getBootstrap()
+                updateBootstrap(boot)
+            }
+            let affectsWidgetDisplay = patch.currency != nil || patch.usdToCnyRate != nil
+            if affectsWidgetDisplay && !isDemoMode && !stageDemoPairing {
+                let snapshot = try? await core.refreshWidgetSnapshot(reloadTimelines: true)
+                await LiveActivityManager.shared.refreshActiveActivities(
+                    subscriptions: bootstrap?.mergedSubscriptions ?? [],
+                    snapshot: snapshot
+                )
+            }
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -1159,17 +1405,25 @@ public final class AppStore {
     public func selectDevice(_ deviceId: String?) async {
         selectedDeviceId = deviceId
         rangeRevision &+= 1
-        async let visible: Void = reloadVisibleRangeData()
-        await reloadOverviewOnly()
-        await visible
+        if selectedTab == .overview {
+            await reloadOverviewOnly()
+        } else {
+            async let visible: Void = reloadVisibleRangeData()
+            await reloadOverviewOnly()
+            await visible
+        }
     }
 
     public func selectProvider(_ providerId: String?) async {
         selectedProviderId = providerId
         rangeRevision &+= 1
-        async let visible: Void = reloadVisibleRangeData()
-        await reloadOverviewOnly()
-        await visible
+        if selectedTab == .overview {
+            await reloadOverviewOnly()
+        } else {
+            async let visible: Void = reloadVisibleRangeData()
+            await reloadOverviewOnly()
+            await visible
+        }
     }
 
     public func clearScope() async {
@@ -1300,7 +1554,9 @@ public final class AppStore {
             }
             // Publish the new config before bumping the revision so editors re-hydrate from it,
             // and invalidate any in-flight reload that still carries the previous config.
-            self.bootstrap = try await core.getBootstrap()
+            let nextBoot = try await core.getBootstrap()
+            updateBootstrap(nextBoot)
+            latestPairingURI = buildCurrentPairingURI(from: nextBoot)
             reloadGeneration &+= 1
             syncConfigRevision &+= 1
             await reloadAllData()
@@ -1396,6 +1652,26 @@ public final class AppStore {
         (try? secrets.loadSecret(account: account)) ?? ""
     }
 
+    func hasSavedPaygKey(for account: PaygAccountDTO) -> Bool {
+        let slot = account.apiKeySlot
+        if let cached = savedPaygKeyCache[slot] {
+            return cached
+        }
+        let exists = !loadSecretMasked(account: slot).isEmpty
+        savedPaygKeyCache[slot] = exists
+        return exists
+    }
+
+    func invalidatePaygKeyCache(for slots: [KeychainSecretAccount]? = nil) {
+        if let slots {
+            for slot in slots {
+                savedPaygKeyCache.removeValue(forKey: slot)
+            }
+        } else {
+            savedPaygKeyCache.removeAll(keepingCapacity: true)
+        }
+    }
+
     public func testWorkerHealth(url: String) async -> Result<Void, Error> {
         guard let syncCoordinator else {
             return .failure(NSError(domain: "AppStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "SyncCoordinator unavailable"]))
@@ -1424,7 +1700,7 @@ public final class AppStore {
 
     /// Live Activities follow the account, also when the list shows the row of a single device.
     private func accountRow(for sub: RemoteSubscriptionSnapshotDTO) -> RemoteSubscriptionSnapshotDTO {
-        bootstrap?.mergedSubscriptions.first { $0.covers(sub.id) } ?? sub
+        mergedSubscriptionByMemberId[sub.id] ?? sub
     }
 
     public func isLiveActivityPinned(_ sub: RemoteSubscriptionSnapshotDTO) -> Bool {
@@ -1472,7 +1748,13 @@ public final class AppStore {
 
     public func setThemeAccentHex(_ rawHex: String) {
         let normalized = ThemeColorCodec.normalizeHex(rawHex)
+        guard normalized != themeAccentHex else { return }
         themeAccentHex = normalized
+        themeAccentColor = ThemeColorCodec.color(fromHex: normalized)
+        themeAccentFill = ThemeColorCodec.fill(forHex: normalized)
+        themeAccentText = ThemeColorCodec.text(forHex: normalized)
+        themeAccentForeground = ThemeColorCodec.contrastingForeground(forHex: normalized)
+        themeAccentControlTint = ThemeColorCodec.controlTint(forHex: normalized)
         userDefaults.set(normalized, forKey: Self.themeAccentHexKey)
     }
 
@@ -1519,6 +1801,7 @@ public final class AppStore {
     @discardableResult
     public func upsertPaygAccount(_ account: PaygAccountDTO, apiKey: String? = nil) async -> Bool {
         guard let core else { return false }
+        defer { invalidatePaygKeyCache() }
         do {
             let existingAccounts = try await core.queryPaygAccounts().map(\.account)
             let previousAccount = existingAccounts.first { $0.accountId == account.accountId }
@@ -1615,6 +1898,7 @@ public final class AppStore {
     @discardableResult
     public func deletePaygAccount(accountId: String) async -> Bool {
         guard let core else { return false }
+        defer { invalidatePaygKeyCache() }
         do {
             let existingAccounts = try await core.queryPaygAccounts().map(\.account)
             let deletedAccount = existingAccounts.first(where: { $0.accountId == accountId })

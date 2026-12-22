@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::Utc;
 use notify::event::{CreateKind, ModifyKind};
@@ -9,7 +9,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tokvane_core::domain::{provider_ids, IngestionCursor, ProviderConfig};
+use tokvane_core::domain::{provider_ids, CursorResumeMeta, IngestionCursor, ProviderConfig};
 use tokvane_core::Storage;
 use walkdir::WalkDir;
 
@@ -49,6 +49,14 @@ struct DirtyBatch {
     full_rescan: bool,
 }
 
+const DEFAULT_ROOTS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct RootsCache {
+    cached_at: Option<Instant>,
+    by_parser: Vec<Vec<PathBuf>>,
+}
+
 /// Coordinates file discovery, incremental tailing, and live FS watching across all enabled providers.
 #[derive(Clone)]
 pub struct CollectorCoordinator {
@@ -56,6 +64,7 @@ pub struct CollectorCoordinator {
     parsers: Vec<Arc<dyn ProviderLogParser>>,
     scan_lock: Arc<Mutex<()>>,
     tail_cache: Arc<Mutex<TailCache>>,
+    roots_cache: Arc<Mutex<RootsCache>>,
     codex_index_stat: Arc<Mutex<HashMap<PathBuf, (u64, u128)>>>,
     app_titles: Arc<Mutex<AppTitles>>,
     last_report: Arc<RwLock<Option<ScanReport>>>,
@@ -92,6 +101,7 @@ impl CollectorCoordinator {
             parsers,
             scan_lock: Arc::new(Mutex::new(())),
             tail_cache: Arc::new(Mutex::new(TailCache::new())),
+            roots_cache: Arc::new(Mutex::new(RootsCache::default())),
             codex_index_stat: Arc::new(Mutex::new(HashMap::new())),
             app_titles: Arc::new(Mutex::new(AppTitles::default())),
             last_report: Arc::new(RwLock::new(None)),
@@ -99,6 +109,24 @@ impl CollectorCoordinator {
             dirty_notify: Arc::new(Notify::new()),
             dirty_batch: Arc::new(Mutex::new(DirtyBatch::default())),
         }
+    }
+
+    fn cached_default_roots(&self, force_refresh: bool) -> Vec<Vec<PathBuf>> {
+        if let Ok(mut cache) = self.roots_cache.lock() {
+            let fresh = !force_refresh
+                && cache
+                    .cached_at
+                    .is_some_and(|at| at.elapsed() < DEFAULT_ROOTS_CACHE_TTL)
+                && cache.by_parser.len() == self.parsers.len();
+            if fresh {
+                return cache.by_parser.clone();
+            }
+            let built: Vec<Vec<PathBuf>> = self.parsers.iter().map(|p| p.default_roots()).collect();
+            cache.cached_at = Some(Instant::now());
+            cache.by_parser = built.clone();
+            return built;
+        }
+        self.parsers.iter().map(|p| p.default_roots()).collect()
     }
 
     pub fn is_watching(&self) -> bool {
@@ -129,12 +157,14 @@ impl CollectorCoordinator {
 
         let device_id = self.storage.local_device()?.device_id;
         let configs = self.storage.list_provider_configs()?;
-        let cursors: HashMap<String, IngestionCursor> = self
+        let default_roots_by_parser = self.cached_default_roots(force_update_status);
+        let cursors: HashMap<String, (IngestionCursor, CursorResumeMeta)> = self
             .storage
-            .list_cursors()?
+            .list_cursors_with_resume_meta()?
             .into_iter()
-            .map(|c| (c.source_path.clone(), c))
+            .map(|(c, m)| (c.source_path.clone(), (c, m)))
             .collect();
+        let mut live_paths: HashSet<String> = HashSet::new();
         let mut report = ScanReport {
             scanned_at_ms: Utc::now().timestamp_millis(),
             ..Default::default()
@@ -151,20 +181,22 @@ impl CollectorCoordinator {
                 }
             }
 
-            let files = discover_files_for_parser(parser.as_ref(), cfg);
+            let roots = parser_roots_with_defaults(&default_roots_by_parser[parser_index], cfg);
+            let files = discover_files_in_roots(parser.as_ref(), &roots);
             let mut provider_err: Option<String> = None;
             let mut provider_inserted = 0usize;
             let mut provider_rate_limits = 0usize;
 
             for file_path in files {
                 let path_str = file_path.to_string_lossy();
-                let preloaded = cursors.get(path_str.as_ref());
+                live_paths.insert(path_str.as_ref().to_string());
+                let preloaded = cursors.get(path_str.as_ref()).map(|(c, m)| (c, m));
                 match tail_file_incremental_cached(
                     &self.storage,
                     parser.as_ref(),
                     &file_path,
                     &device_id,
-                    CursorLookup::Preloaded(preloaded),
+                    CursorLookup::PreloadedWithMeta(preloaded),
                     Some(&mut tail_cache),
                 ) {
                     Ok(out) => {
@@ -193,21 +225,11 @@ impl CollectorCoordinator {
                 report.active_providers.push(parser.provider_id().to_string());
             }
 
-            if parser.provider_id() == provider_ids::CODEX {
-                let mut codex_roots = parser.default_roots();
-                if let Some(c) = cfg {
-                    for p in &c.custom_log_paths {
-                        let trimmed = p.trim();
-                        if !trimmed.is_empty() {
-                            codex_roots.push(PathBuf::from(trimmed));
-                        }
-                    }
-                }
-                if self.codex_session_index_changed(&codex_roots) {
-                    let index_titles = load_codex_session_index_titles(&codex_roots);
-                    if !index_titles.is_empty() {
-                        let _ = self.storage.upsert_session_titles(&index_titles);
-                    }
+            if parser.provider_id() == provider_ids::CODEX && self.codex_session_index_changed(&roots)
+            {
+                let index_titles = load_codex_session_index_titles(&roots);
+                if !index_titles.is_empty() {
+                    let _ = self.storage.upsert_session_titles(&index_titles);
                 }
             }
 
@@ -232,7 +254,13 @@ impl CollectorCoordinator {
             }
         }
 
-        self.save_app_titles(&configs, &device_id, &logs, true);
+        self.save_app_titles(
+            &configs,
+            &default_roots_by_parser,
+            &device_id,
+            &logs,
+            force_update_status,
+        );
 
         if let Ok(custom_rules) = self.storage.list_custom_provider_rules() {
             for rule in custom_rules.into_iter().filter(|r| r.enabled) {
@@ -240,13 +268,14 @@ impl CollectorCoordinator {
                 let files = discover_files_for_parser(&custom_parser, None);
                 for file_path in files {
                     let path_str = file_path.to_string_lossy();
-                    let preloaded = cursors.get(path_str.as_ref());
+                    live_paths.insert(path_str.as_ref().to_string());
+                    let preloaded = cursors.get(path_str.as_ref()).map(|(c, m)| (c, m));
                     match tail_file_incremental_cached(
                         &self.storage,
                         &custom_parser,
                         &file_path,
                         &device_id,
-                        CursorLookup::Preloaded(preloaded),
+                        CursorLookup::PreloadedWithMeta(preloaded),
                         Some(&mut tail_cache),
                     ) {
                         Ok(out) => {
@@ -267,6 +296,8 @@ impl CollectorCoordinator {
                 }
             }
         }
+
+        tail_cache.prune_missing_paths(&live_paths);
 
         if let Ok(mut guard) = self.last_report.write() {
             *guard = Some(report.clone());
@@ -294,6 +325,16 @@ impl CollectorCoordinator {
 
         let device_id = self.storage.local_device()?.device_id;
         let configs = self.storage.list_provider_configs()?;
+        let default_roots_by_parser = self.cached_default_roots(false);
+        let resolved_roots_by_parser: Vec<Vec<PathBuf>> = self
+            .parsers
+            .iter()
+            .enumerate()
+            .map(|(idx, parser)| {
+                let cfg = configs.iter().find(|c| c.provider_id == parser.provider_id());
+                parser_roots_with_defaults(&default_roots_by_parser[idx], cfg)
+            })
+            .collect();
         let custom_parsers: Vec<CustomRuleLogParser> = self
             .storage
             .list_custom_provider_rules()
@@ -338,7 +379,8 @@ impl CollectorCoordinator {
                         continue;
                     }
                 }
-                if !parser.matches_file(path) || !path_under_parser_roots(path, parser.as_ref(), cfg)
+                if !parser.matches_file(path)
+                    || !path_under_roots(path, &resolved_roots_by_parser[parser_index])
                 {
                     continue;
                 }
@@ -417,26 +459,19 @@ impl CollectorCoordinator {
         }
 
         if codex_index_dirty {
-            if let Some(codex_parser) = self
+            if let Some((codex_idx, _)) = self
                 .parsers
                 .iter()
-                .find(|p| p.provider_id() == provider_ids::CODEX)
+                .enumerate()
+                .find(|(_, p)| p.provider_id() == provider_ids::CODEX)
             {
                 let cfg = configs
                     .iter()
                     .find(|c| c.provider_id == provider_ids::CODEX);
                 if cfg.is_none_or(|c| c.enabled) {
-                    let mut codex_roots = codex_parser.default_roots();
-                    if let Some(c) = cfg {
-                        for p in &c.custom_log_paths {
-                            let trimmed = p.trim();
-                            if !trimmed.is_empty() {
-                                codex_roots.push(PathBuf::from(trimmed));
-                            }
-                        }
-                    }
-                    if self.codex_session_index_changed(&codex_roots) {
-                        let index_titles = load_codex_session_index_titles(&codex_roots);
+                    let codex_roots = &resolved_roots_by_parser[codex_idx];
+                    if self.codex_session_index_changed(codex_roots) {
+                        let index_titles = load_codex_session_index_titles(codex_roots);
                         if !index_titles.is_empty() {
                             let _ = self.storage.upsert_session_titles(&index_titles);
                         }
@@ -445,7 +480,7 @@ impl CollectorCoordinator {
             }
         }
 
-        self.save_app_titles(&configs, &device_id, &logs, false);
+        self.save_app_titles(&configs, &default_roots_by_parser, &device_id, &logs, false);
 
         report.active_providers = active_set.into_iter().collect();
         if report.events_inserted > 0 || report.rate_limits_updated > 0 || !report.errors.is_empty()
@@ -463,6 +498,7 @@ impl CollectorCoordinator {
     fn save_app_titles(
         &self,
         configs: &[ProviderConfig],
+        default_roots_by_parser: &[Vec<PathBuf>],
         device_id: &str,
         logs: &[(usize, PathBuf)],
         now: bool,
@@ -490,11 +526,12 @@ impl CollectorCoordinator {
         let antigravity_roots = self
             .parsers
             .iter()
-            .find(|p| p.provider_id() == provider_ids::ANTIGRAVITY)
-            .filter(|p| !disabled.iter().any(|d| d == p.provider_id()))
-            .map(|p| {
+            .enumerate()
+            .find(|(_, p)| p.provider_id() == provider_ids::ANTIGRAVITY)
+            .filter(|(_, p)| !disabled.iter().any(|d| d == p.provider_id()))
+            .map(|(idx, p)| {
                 let cfg = configs.iter().find(|c| c.provider_id == p.provider_id());
-                parser_roots(p.as_ref(), cfg)
+                parser_roots_with_defaults(&default_roots_by_parser[idx], cfg)
             })
             .unwrap_or_default();
         let titles = app_titles.changed(&antigravity_roots, beside_logs, disabled);
@@ -614,11 +651,16 @@ impl CollectorCoordinator {
         )
         .ok();
 
-        let mut watched_roots: HashSet<PathBuf> = HashSet::new();
+        let mut watched_roots: HashSet<(PathBuf, bool)> = HashSet::new();
         if let Some(ref mut watcher) = watcher_opt {
-            for root in self.collect_watch_roots() {
-                if root.exists() && watcher.watch(&root, RecursiveMode::Recursive).is_ok() {
-                    watched_roots.insert(root);
+            for (root, recursive) in self.collect_watch_roots() {
+                let mode = if recursive {
+                    RecursiveMode::Recursive
+                } else {
+                    RecursiveMode::NonRecursive
+                };
+                if root.exists() && watcher.watch(&root, mode).is_ok() {
+                    watched_roots.insert((root, recursive));
                 }
             }
             if let Ok(mut w) = self.watcher_running.write() {
@@ -626,8 +668,17 @@ impl CollectorCoordinator {
             }
         }
 
-        let mut sweep_interval = tokio::time::interval(Duration::from_secs(60));
+        // With an active OS filesystem watcher, fallback sweeps only catch missed events/new roots;
+        // use 5 minutes instead of 60s to keep idle laptops asleep, and consume the immediate t=0
+        // tick so startup does not run two full scans back-to-back.
+        let sweep_period = if watcher_opt.is_some() {
+            Duration::from_secs(300)
+        } else {
+            Duration::from_secs(60)
+        };
+        let mut sweep_interval = tokio::time::interval(sweep_period);
         sweep_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        sweep_interval.tick().await;
 
         loop {
             tokio::select! {
@@ -666,12 +717,17 @@ impl CollectorCoordinator {
                 }
                 _ = sweep_interval.tick() => {
                     if let Some(ref mut watcher) = watcher_opt {
-                        for root in self.collect_watch_roots() {
-                            if !watched_roots.contains(&root)
+                        for (root, recursive) in self.collect_watch_roots() {
+                            let mode = if recursive {
+                                RecursiveMode::Recursive
+                            } else {
+                                RecursiveMode::NonRecursive
+                            };
+                            if !watched_roots.contains(&(root.clone(), recursive))
                                 && root.exists()
-                                && watcher.watch(&root, RecursiveMode::Recursive).is_ok()
+                                && watcher.watch(&root, mode).is_ok()
                             {
-                                watched_roots.insert(root);
+                                watched_roots.insert((root, recursive));
                             }
                         }
                     }
@@ -688,17 +744,20 @@ impl CollectorCoordinator {
         }
     }
 
-    fn collect_watch_roots(&self) -> Vec<PathBuf> {
+    fn collect_watch_roots(&self) -> Vec<(PathBuf, bool)> {
         let configs = self.storage.list_provider_configs().unwrap_or_default();
-        let mut roots = BTreeSet::new();
-        for parser in &self.parsers {
-            for r in parser.default_roots() {
+        let default_roots_by_parser = self.cached_default_roots(false);
+        let mut roots: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
+        for (idx, parser) in self.parsers.iter().enumerate() {
+            for r in &default_roots_by_parser[idx] {
                 if parser.provider_id() == provider_ids::CODEX {
+                    // Watch parent `~/.codex` non-recursively solely for `session_index.jsonl`,
+                    // avoiding noisy recursive watches on `~/.codex/{tmp,cache,...}`.
                     if let Some(parent) = r.parent() {
-                        roots.insert(parent.to_path_buf());
+                        roots.insert((parent.to_path_buf(), false));
                     }
                 }
-                roots.insert(r);
+                roots.insert((r.clone(), true));
             }
             if let Some(cfg) = configs
                 .iter()
@@ -708,10 +767,10 @@ impl CollectorCoordinator {
                     let p = PathBuf::from(custom);
                     if p.is_file() {
                         if let Some(parent) = p.parent() {
-                            roots.insert(parent.to_path_buf());
+                            roots.insert((parent.to_path_buf(), false));
                         }
                     } else {
-                        roots.insert(p);
+                        roots.insert((p, true));
                     }
                 }
             }
@@ -726,10 +785,10 @@ impl CollectorCoordinator {
                     let p = PathBuf::from(trimmed);
                     if p.is_file() {
                         if let Some(parent) = p.parent() {
-                            roots.insert(parent.to_path_buf());
+                            roots.insert((parent.to_path_buf(), false));
                         }
                     } else {
-                        roots.insert(p);
+                        roots.insert((p, true));
                     }
                 }
             }
@@ -763,12 +822,24 @@ fn is_relevant_watcher_path(path: &Path, parsers: &[Arc<dyn ProviderLogParser>])
 
 /// Default and user-configured log locations of a provider.
 fn parser_roots(parser: &dyn ProviderLogParser, config: Option<&ProviderConfig>) -> Vec<PathBuf> {
+    let defaults = parser.default_roots();
+    parser_roots_with_defaults(&defaults, config)
+}
+
+fn parser_roots_with_defaults(
+    defaults: &[PathBuf],
+    config: Option<&ProviderConfig>,
+) -> Vec<PathBuf> {
     let custom = config.into_iter().flat_map(|c| &c.custom_log_paths);
-    parser
-        .default_roots()
-        .into_iter()
+    defaults
+        .iter()
+        .cloned()
         .chain(custom.map(|p| p.trim()).filter(|p| !p.is_empty()).map(PathBuf::from))
         .collect()
+}
+
+fn path_under_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path == root || path.starts_with(root))
 }
 
 fn path_under_parser_roots(
@@ -777,7 +848,7 @@ fn path_under_parser_roots(
     config: Option<&ProviderConfig>,
 ) -> bool {
     let roots = parser_roots(parser, config);
-    roots.iter().any(|root| path == root || path.starts_with(root))
+    path_under_roots(path, &roots)
 }
 
 /// Discover matching log files for a provider across default and user-configured paths.
@@ -786,19 +857,22 @@ pub fn discover_files_for_parser(
     config: Option<&ProviderConfig>,
 ) -> Vec<PathBuf> {
     let roots = parser_roots(parser, config);
+    discover_files_in_roots(parser, &roots)
+}
 
+fn discover_files_in_roots(parser: &dyn ProviderLogParser, roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut matched = BTreeSet::new();
     for root in roots {
         if !root.exists() {
             continue;
         }
         if root.is_file() {
-            if parser.matches_file(&root) {
-                matched.insert(root);
+            if parser.matches_file(root) {
+                matched.insert(root.clone());
             }
             continue;
         }
-        for entry in WalkDir::new(&root)
+        for entry in WalkDir::new(root)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| !e.file_type().is_dir() || e.depth() == 0 || parser.should_descend_dir(e.path()))

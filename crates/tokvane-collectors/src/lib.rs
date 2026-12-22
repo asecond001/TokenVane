@@ -49,12 +49,22 @@ pub use watcher::{CollectorCoordinator, ScanReport};
 /// is installed as process default (required by `reqwest` 0.13 `rustls-no-provider`), and
 /// propagate the OS system proxy with loopback bypass when no explicit proxy env var is set.
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    let (builder, _) = http_client_builder_with_proxy_key();
+    builder
+}
+
+fn http_client_builder_with_proxy_key() -> (reqwest::ClientBuilder, String) {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let mut builder = reqwest::Client::builder();
+    let mut proxy_key = String::from("env");
     if !cli_process::has_explicit_proxy_env_in(std::env::vars_os()) {
         if let Some(sys_proxy) = cli_process::resolve_os_system_proxy() {
+            proxy_key = format!(
+                "{:?}|{:?}|{}",
+                sys_proxy.http_proxy, sys_proxy.https_proxy, sys_proxy.no_proxy
+            );
             let no_proxy = reqwest::NoProxy::from_string(&sys_proxy.no_proxy);
             if let Some(http_url) = sys_proxy.http_proxy {
                 if let Ok(proxy) = reqwest::Proxy::http(&http_url) {
@@ -66,9 +76,41 @@ pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
                     builder = builder.proxy(proxy.no_proxy(no_proxy));
                 }
             }
+        } else {
+            proxy_key = String::from("direct");
         }
     }
-    builder
+    (builder, proxy_key)
+}
+
+/// Shared proxy-aware `reqwest::Client` pool keyed by `(timeout_secs, proxy_fingerprint)` so
+/// periodic balance/catalog polls reuse TLS sessions and HTTP/2 connections instead of creating
+/// a brand-new client pool on every poll.
+pub(crate) fn shared_http_client(timeout_secs: u64) -> Result<reqwest::Client, reqwest::Error> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CLIENTS: OnceLock<Mutex<HashMap<(u64, String), reqwest::Client>>> = OnceLock::new();
+    let (builder, proxy_key) = http_client_builder_with_proxy_key();
+    let cache_key = (timeout_secs, proxy_key);
+    let pool = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = pool.lock() {
+        if let Some(existing) = guard.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
+    let client = builder
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .user_agent(concat!("TokenVane/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    if let Ok(mut guard) = pool.lock() {
+        if guard.len() > 8 {
+            guard.clear();
+        }
+        guard.insert(cache_key, client.clone());
+    }
+    Ok(client)
 }
 
 #[cfg(test)]

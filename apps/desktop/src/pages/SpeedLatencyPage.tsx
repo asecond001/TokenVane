@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import {
   createColumnHelper,
   flexRender,
@@ -28,8 +29,11 @@ import {
   selectCustomRange,
   useWorkspaceStore,
 } from '../stores/workspaceStore';
-import type { AnalyticsFilter, ModelSpeedStats } from '../types/ipc';
+import type { AnalyticsFilter, ModelSpeedStats, ProviderSpeedStats } from '../types/ipc';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
+
+const EMPTY_PROVIDERS: ProviderSpeedStats[] = [];
+const EMPTY_MODELS: ModelSpeedStats[] = [];
 
 type SpeedGroupMode = 'model' | 'provider';
 type SpeedChartMetric = 'tps' | 'latency';
@@ -86,7 +90,21 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
     providerFilter,
     deviceFilter,
     tzOffsetMinutes,
-  } = useWorkspaceStore();
+    windowVisible,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      timePreset: s.timePreset,
+      customStartDate: s.customStartDate,
+      customEndDate: s.customEndDate,
+      customPrecise: s.customPrecise,
+      customStartMs: s.customStartMs,
+      customEndMs: s.customEndMs,
+      providerFilter: s.providerFilter,
+      deviceFilter: s.deviceFilter,
+      tzOffsetMinutes: s.tzOffsetMinutes,
+      windowVisible: s.windowVisible,
+    }))
+  );
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
@@ -117,11 +135,11 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
       return ipc.getSpeedLatency(filter);
     },
     placeholderData: keepPreviousData,
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
-  const providers = data?.providers ?? [];
-  const models = data?.models ?? [];
+  const providers = data?.providers ?? EMPTY_PROVIDERS;
+  const models = data?.models ?? EMPTY_MODELS;
 
   const summaryStats = useMemo(() => {
     const sourceRows = providers.length > 0 ? providers : models;

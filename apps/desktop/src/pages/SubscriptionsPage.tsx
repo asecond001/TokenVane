@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ActionNotice } from '../components/ActionNotice';
 import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { createPortal } from 'react-dom';
@@ -269,8 +270,16 @@ function computeLiveResetSeconds(
 
 export function SubscriptionsPage() {
   const queryClient = useQueryClient();
-  const { currency, usdToCnyRate, tzOffsetMinutes, openAuthModal } =
-    useWorkspaceStore();
+  const { currency, usdToCnyRate, tzOffsetMinutes, windowVisible, openAuthModal } =
+    useWorkspaceStore(
+      useShallow((s) => ({
+        currency: s.currency,
+        usdToCnyRate: s.usdToCnyRate,
+        tzOffsetMinutes: s.tzOffsetMinutes,
+        windowVisible: s.windowVisible,
+        openAuthModal: s.openAuthModal,
+      }))
+    );
 
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const [customFeeDraft, setCustomFeeDraft] = useState<{ planId: string; value: string } | null>(
@@ -289,6 +298,9 @@ export function SubscriptionsPage() {
   });
 
   useEffect(() => {
+    if (!windowVisible) {
+      return;
+    }
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
@@ -296,7 +308,7 @@ export function SubscriptionsPage() {
       setNowMs(Date.now());
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [windowVisible]);
 
   useEffect(() => {
     const prev = prevCurrencyRef.current;
@@ -335,7 +347,7 @@ export function SubscriptionsPage() {
   } = useQuery({
     queryKey: ['subscriptions'],
     queryFn: () => ipc.getSubscriptions(),
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const { data: planTemplates = [] } = useQuery({
@@ -358,13 +370,13 @@ export function SubscriptionsPage() {
   const { data: observedRateLimits = [] } = useQuery({
     queryKey: ['observed_rate_limits'],
     queryFn: () => ipc.getObservedRateLimits(),
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const { data: paygAccounts = [] } = useQuery({
     queryKey: ['payg_accounts', tzOffsetMinutes],
     queryFn: () => ipc.getPaygAccounts(tzOffsetMinutes),
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   const { data: providerConfigs = [] } = useQuery({
@@ -396,7 +408,7 @@ export function SubscriptionsPage() {
   const { data: otherAccountSnapshots = [] } = useQuery({
     queryKey: ['remote-subscriptions', 'other-accounts'],
     queryFn: () => ipc.getOtherAccountSubscriptions(),
-    refetchInterval: CLOCK_REFRESH_MS,
+    refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
 
   // One card per set of devices: a shared account gets its own card naming all of them.
@@ -454,17 +466,19 @@ export function SubscriptionsPage() {
   }, [observedRateLimits, boundQuotaProviders]);
 
   const invalidateUsageQueries = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['bootstrap'] });
-    await queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    await queryClient.invalidateQueries({ queryKey: ['payg_accounts'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider_configs'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider-configs'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider_balances'] });
-    await queryClient.invalidateQueries({ queryKey: ['provider-balances'] });
-    await queryClient.invalidateQueries({ queryKey: ['monthly'] });
-    await queryClient.invalidateQueries({ queryKey: ['overview'] });
-    await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
-    await queryClient.invalidateQueries({ queryKey: ['observed_rate_limits'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+      queryClient.invalidateQueries({ queryKey: ['subscriptions'] }),
+      queryClient.invalidateQueries({ queryKey: ['payg_accounts'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider_configs'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider-configs'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider_balances'] }),
+      queryClient.invalidateQueries({ queryKey: ['provider-balances'] }),
+      queryClient.invalidateQueries({ queryKey: ['monthly'] }),
+      queryClient.invalidateQueries({ queryKey: ['overview'] }),
+      queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] }),
+      queryClient.invalidateQueries({ queryKey: ['observed_rate_limits'] }),
+    ]);
   };
 
   const toggleQuotaMutation = useMutation({
@@ -1735,7 +1749,7 @@ export function SubscriptionsPage() {
       {accountDraft &&
         createPortal(
           <div
-            className="drawer-backdrop-enter fixed inset-0 z-50 flex justify-end backdrop-blur-sm"
+            className="drawer-backdrop-enter fixed inset-0 z-50 flex justify-end"
             style={{ backgroundColor: 'rgba(6, 8, 14, 0.42)' }}
             onClick={(e) => {
               if (e.target === e.currentTarget) {

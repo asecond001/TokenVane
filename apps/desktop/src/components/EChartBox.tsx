@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
-import { BarChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts';
+import { BarChart, HeatmapChart, LineChart } from 'echarts/charts';
 import {
   CalendarComponent,
   GridComponent,
@@ -18,7 +18,6 @@ echarts.use([
   BarChart,
   LineChart,
   HeatmapChart,
-  ScatterChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -46,7 +45,7 @@ function prefersReducedMotion(): boolean {
 /**
  * Full-width borderless ECharts container with automatic resize & theme-aware sizing.
  */
-export function EChartBox({
+export const EChartBox = memo(function EChartBox({
   option,
   height = 260,
   className = '',
@@ -164,4 +163,4 @@ export function EChartBox({
       className={className}
     />
   );
-}
+});

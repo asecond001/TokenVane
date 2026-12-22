@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Settings,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { TodayCost, TodayTokens } from './TodayMetric';
 import { APP_VERSION } from '../lib/appVersion';
 import { useUpdaterStore } from '../lib/updater';
@@ -31,7 +32,14 @@ const SYSTEM_NAV: Array<{ id: NavPage; label: string; icon: typeof Database }> =
 ];
 
 export function Sidebar({ traySummary }: SidebarProps) {
-  const { activePage, setActivePage, currency, usdToCnyRate } = useWorkspaceStore();
+  const { activePage, setActivePage, currency, usdToCnyRate } = useWorkspaceStore(
+    useShallow((s) => ({
+      activePage: s.activePage,
+      setActivePage: s.setActivePage,
+      currency: s.currency,
+      usdToCnyRate: s.usdToCnyRate,
+    }))
+  );
   const availableUpdate = useUpdaterStore((s) => s.availableUpdate);
 
   const renderItem = (item: { id: NavPage; label: string; icon: typeof LayoutDashboard }) => {

@@ -1,4 +1,4 @@
-import { createElement, type CSSProperties } from 'react';
+import { createElement, useMemo, type CSSProperties } from 'react';
 
 interface QrVersionSpec {
   version: number;
@@ -522,9 +522,11 @@ export function QrCodeSvg({
   style,
   ariaLabel = '同步配对二维码',
 }: QrCodeSvgProps) {
-  const encoded = encodeQrMatrix(value);
+  const { encoded, d } = useMemo(() => {
+    const matrix = encodeQrMatrix(value);
+    return { encoded: matrix, d: buildQrSvgPath(matrix) };
+  }, [value]);
   const totalUnits = encoded.size + quietZoneModules * 2;
-  const d = buildQrSvgPath(encoded);
 
   return createElement(
     'svg',

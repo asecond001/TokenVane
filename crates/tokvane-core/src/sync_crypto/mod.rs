@@ -107,7 +107,7 @@ pub fn encrypt_sync_envelope_v1_with_key(
     })
 }
 
-fn e2ee_cache_key(passphrase: &str, kdf_salt_hex: &str) -> String {
+pub fn e2ee_cache_key(passphrase: &str, kdf_salt_hex: &str) -> String {
     let passphrase_digest = Sha256::digest(passphrase.as_bytes());
     let salt_norm = kdf_salt_hex.trim().to_ascii_lowercase();
     format!("{}:{}", hex::encode(passphrase_digest), salt_norm)

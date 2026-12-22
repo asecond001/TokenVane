@@ -5,6 +5,7 @@ import { WorkspaceMiniPreview, useBackgroundImage } from '../components/Workspac
 import { PageHeader } from '../components/PageLayout';
 import { SettingsNav, SettingsSection } from '../components/SettingsLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
 import {
   Check,
@@ -155,11 +156,23 @@ export function PreferencesPage({
     theme,
     resolvedTheme,
     themeAccentHex,
+    windowVisible,
     setCurrency,
     setUsdToCnyRate,
     setTheme,
     setThemeAccentHex,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      resolvedTheme: s.resolvedTheme,
+      themeAccentHex: s.themeAccentHex,
+      windowVisible: s.windowVisible,
+      setCurrency: s.setCurrency,
+      setUsdToCnyRate: s.setUsdToCnyRate,
+      setTheme: s.setTheme,
+      setThemeAccentHex: s.setThemeAccentHex,
+    }))
+  );
   const [floatingConfig, updateFloatingConfig] = useFloatingConfig();
   const [backdropConfig, updateBackdropConfig] = useBackdropConfig();
 
@@ -176,7 +189,7 @@ export function PreferencesPage({
   const { data: syncStatus } = useQuery({
     queryKey: ['sync-status'],
     queryFn: () => ipc.getSyncStatus(),
-    refetchInterval: 30_000,
+    refetchInterval: windowVisible ? 30_000 : false,
   });
 
   const [currencyDraft, setCurrencyDraft] = useState<CurrencyCode>('USD');
@@ -209,7 +222,16 @@ export function PreferencesPage({
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
   const [syncEnvelope, setSyncEnvelope] = useState<SyncEnvelopeV1 | null>(null);
-  const updater = useUpdaterStore();
+  const updater = useUpdaterStore(
+    useShallow((s) => ({
+      status: s.status,
+      availableUpdate: s.availableUpdate,
+      downloadedBytes: s.downloadedBytes,
+      totalBytes: s.totalBytes,
+      errorMessage: s.errorMessage,
+      lastCheckedAtMs: s.lastCheckedAtMs,
+    }))
+  );
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const [backgroundFile, setBackgroundFile] = useState<File | null>(null);
   const [editingExistingBackground, setEditingExistingBackground] = useState(false);
@@ -909,7 +931,9 @@ export function PreferencesPage({
           ? { text: `已保存连接，但首次同步失败：${initial_sync_error}`, kind: 'error' }
           : { text: '已连接并完成首次同步', kind: 'success' }
       );
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== 'bg-image-data-url',
+      });
     },
     onError: (err: unknown) => {
       setPairingToConfirm(null);
@@ -963,15 +987,17 @@ export function PreferencesPage({
   const triggerCloudSyncMutation = useMutation({
     mutationFn: () => ipc.triggerCloudSyncNow(),
     onSuccess: async (report) => {
-      await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
-      await queryClient.invalidateQueries({ queryKey: ['devices'] });
-      await queryClient.invalidateQueries({ queryKey: ['remote-subscriptions'] });
-      await queryClient.invalidateQueries({ queryKey: ['overview'] });
-      await queryClient.invalidateQueries({ queryKey: ['trends'] });
-      await queryClient.invalidateQueries({ queryKey: ['monthly'] });
-      await queryClient.invalidateQueries({ queryKey: ['models_pricing'] });
-      await queryClient.invalidateQueries({ queryKey: ['speed_latency'] });
-      await queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['sync-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['devices'] }),
+        queryClient.invalidateQueries({ queryKey: ['remote-subscriptions'] }),
+        queryClient.invalidateQueries({ queryKey: ['overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['trends'] }),
+        queryClient.invalidateQueries({ queryKey: ['monthly'] }),
+        queryClient.invalidateQueries({ queryKey: ['models_pricing'] }),
+        queryClient.invalidateQueries({ queryKey: ['speed_latency'] }),
+        queryClient.invalidateQueries({ queryKey: [TRAY_SUMMARY_QUERY_KEY] }),
+      ]);
       setNotice({
         text: `云端同步完成：上传 ${report.pushed_hourly_deltas} 条小时增量 / ${report.pushed_subscriptions} 条订阅快照，拉取并合并 ${report.applied_hourly_buckets} 条远端小时聚合`,
         kind: 'success',

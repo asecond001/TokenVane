@@ -183,6 +183,21 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testPreferencePatchDuringDelayedReloadIsNotOverwritten() async throws {
+        let store = AppStore(demoMode: true)
+        await store.bootstrapAndSeedIfNeeded()
+        XCTAssertEqual(store.currency, "USD")
+
+        // Simulate a slow reload that fetched the old bootstrap before the user changed currency.
+        await store.reloadAllData(includingWidgets: false) { core, filter in
+            let report = try await core.queryOverview(filter: filter)
+            await store.applyPreferencesPatch(MobilePreferencesPatchDTO(currency: "CNY"))
+            return report
+        }
+        XCTAssertEqual(store.currency, "CNY")
+    }
+
+    @MainActor
     func testOlderReloadKeepsNewerError() async throws {
         struct Failure: LocalizedError { var errorDescription: String? { "newer failure" } }
         let store = AppStore(demoMode: true)

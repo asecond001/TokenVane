@@ -73,12 +73,20 @@ private struct LabeledField<Field: View>: View {
 
 // MARK: - Pairing
 
+private struct CachedQRCode {
+    let uri: String
+    let image: UIImage
+}
+
 struct PairingSettings: View {
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
     let store: AppStore
     @State private var showingScanner = false
     @State private var showingQR = false
     @State private var scanned: String?
     @State private var status: String?
+    @State private var cachedQR: CachedQRCode?
 
     var body: some View {
         SettingsForm(store: store, destination: .pair) {
@@ -112,7 +120,7 @@ struct PairingSettings: View {
             if let uri = store.latestPairingURI {
                 Section {
                     DisclosureGroup(isExpanded: $showingQR) {
-                        if let image = Self.qrImage(from: uri) {
+                        if let image = (cachedQR?.uri == uri ? cachedQR?.image : nil) ?? Self.qrImage(from: uri) {
                             Image(uiImage: image)
                                 .interpolation(.none)
                                 .resizable()
@@ -139,7 +147,14 @@ struct PairingSettings: View {
                 }
             }
         }
-        .onAppear(perform: takeMessage)
+        .onAppear {
+            store.refreshPairingURI()
+            takeMessage()
+            updateQRIfNeeded()
+        }
+        .onChange(of: store.syncConfigRevision) { store.refreshPairingURI() }
+        .onChange(of: showingQR) { updateQRIfNeeded() }
+        .onChange(of: store.latestPairingURI) { updateQRIfNeeded() }
         .onChange(of: store.pairingStatusMessage) { takeMessage() }
         .sheet(isPresented: $showingScanner, onDismiss: {
             if let raw = scanned {
@@ -162,13 +177,21 @@ struct PairingSettings: View {
         store.pairingStatusMessage = nil
     }
 
+    private func updateQRIfNeeded() {
+        guard showingQR, let uri = store.latestPairingURI else { return }
+        guard cachedQR?.uri != uri else { return }
+        if let image = Self.qrImage(from: uri) {
+            cachedQR = CachedQRCode(uri: uri, image: image)
+        }
+    }
+
     private static func qrImage(from text: String) -> UIImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let image = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let image = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: image)
     }
 }

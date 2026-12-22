@@ -54,8 +54,111 @@ impl Storage {
         })
     }
 
+    pub fn get_cursor_with_resume_meta(
+        &self,
+        source_path: &str,
+    ) -> CoreResult<Option<(IngestionCursor, CursorResumeMeta)>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT source_path, provider_id, file_identity, byte_offset, last_line_hash,
+                       updated_at_ms, file_len, mtime_ns, created_ns, resume_state_json
+                FROM ingestion_cursors
+                WHERE source_path = ?1
+                "#,
+            )?;
+            stmt.query_row(params![source_path], |row| {
+                let cursor = IngestionCursor {
+                    source_path: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    file_identity: row.get(2)?,
+                    byte_offset: row.get::<_, i64>(3)?.max(0) as u64,
+                    last_line_hash: row.get(4)?,
+                    updated_at_ms: row.get(5)?,
+                };
+                let meta = CursorResumeMeta {
+                    file_len: row.get::<_, Option<i64>>(6)?.map(|v| v.max(0) as u64),
+                    mtime_ns: row
+                        .get::<_, Option<String>>(7)?
+                        .and_then(|s| s.parse::<u128>().ok()),
+                    created_ns: row
+                        .get::<_, Option<String>>(8)?
+                        .and_then(|s| s.parse::<u128>().ok()),
+                    resume_state_json: row.get(9)?,
+                };
+                Ok((cursor, meta))
+            })
+            .optional()
+            .map_err(CoreError::from)
+        })
+    }
+
+    pub fn list_cursors_with_resume_meta(
+        &self,
+    ) -> CoreResult<Vec<(IngestionCursor, CursorResumeMeta)>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT source_path, provider_id, file_identity, byte_offset, last_line_hash,
+                       updated_at_ms, file_len, mtime_ns, created_ns, resume_state_json
+                FROM ingestion_cursors
+                ORDER BY updated_at_ms DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let cursor = IngestionCursor {
+                    source_path: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    file_identity: row.get(2)?,
+                    byte_offset: row.get::<_, i64>(3)?.max(0) as u64,
+                    last_line_hash: row.get(4)?,
+                    updated_at_ms: row.get(5)?,
+                };
+                let meta = CursorResumeMeta {
+                    file_len: row.get::<_, Option<i64>>(6)?.map(|v| v.max(0) as u64),
+                    mtime_ns: row
+                        .get::<_, Option<String>>(7)?
+                        .and_then(|s| s.parse::<u128>().ok()),
+                    created_ns: row
+                        .get::<_, Option<String>>(8)?
+                        .and_then(|s| s.parse::<u128>().ok()),
+                    resume_state_json: row.get(9)?,
+                };
+                Ok((cursor, meta))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
     pub fn upsert_cursor(&self, cursor: &IngestionCursor) -> CoreResult<()> {
-        self.with_conn(|conn| upsert_cursor_conn(conn, cursor))
+        self.with_conn(|conn| upsert_cursor_conn(conn, cursor, None))
+    }
+
+    pub fn upsert_cursor_with_resume_meta(
+        &self,
+        cursor: &IngestionCursor,
+        resume_meta: &CursorResumeMeta,
+    ) -> CoreResult<()> {
+        self.with_conn(|conn| upsert_cursor_conn(conn, cursor, Some(resume_meta)))
+    }
+
+    /// Fast existence check avoiding full-table loads when checking provider activity.
+    pub fn has_provider_activity(&self, provider_id: &str) -> CoreResult<bool> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT EXISTS(SELECT 1 FROM ingestion_cursors WHERE provider_id = ?1 LIMIT 1)
+                    OR EXISTS(SELECT 1 FROM observed_rate_limits WHERE provider_id = ?1 LIMIT 1)
+                    OR EXISTS(SELECT 1 FROM subscription_plans WHERE provider_id = ?1 AND is_user_configured = 1 LIMIT 1)
+                "#,
+            )?;
+            stmt.query_row(params![provider_id], |r| r.get(0))
+                .map_err(CoreError::from)
+        })
     }
 
     /// Atomically insert deduplicated usage events, fold newly-inserted rows into
@@ -79,12 +182,30 @@ impl Storage {
         rate_limits: &[ObservedRateLimitWindow],
         session_titles: &[SessionTitleRecord],
     ) -> CoreResult<IngestOutcome> {
+        self.ingest_events_with_cursor_meta_and_titles(
+            events,
+            cursor,
+            None,
+            rate_limits,
+            session_titles,
+        )
+    }
+
+    /// Atomically ingest events with optional persisted cursor stat + resume checkpoint.
+    pub fn ingest_events_with_cursor_meta_and_titles(
+        &self,
+        events: &[NormalizedUsageEvent],
+        cursor: Option<&IngestionCursor>,
+        resume_meta: Option<&CursorResumeMeta>,
+        rate_limits: &[ObservedRateLimitWindow],
+        session_titles: &[SessionTitleRecord],
+    ) -> CoreResult<IngestOutcome> {
         self.with_conn_mut(|conn| {
             let now_ms = Utc::now().timestamp_millis();
-            let catalog = if events.is_empty() {
-                Vec::new()
+            let pricing_index = if events.is_empty() {
+                None
             } else {
-                self.cached_pricing_catalog(conn)?
+                Some(self.cached_pricing_index(conn)?)
             };
             let local_dev_id = if events.iter().any(|e| e.device_id.is_empty()) {
                 Some(self.cached_local_device(conn)?.device_id)
@@ -167,7 +288,9 @@ impl Storage {
                         ev.output_tps = None;
                     }
                     if ev.estimated_cost_micro_usd == 0 && !ev.observable_only {
-                        apply_pricing_to_event(&mut ev, &catalog)?;
+                        if let Some(ref index) = pricing_index {
+                            apply_pricing_to_event_indexed(&mut ev, index)?;
+                        }
                     }
 
                     let changed = insert_stmt.execute(params![
@@ -265,7 +388,9 @@ impl Storage {
 
                         if should_upgrade {
                             if !ev.observable_only {
-                                apply_pricing_to_event(&mut ev, &catalog)?;
+                                if let Some(ref index) = pricing_index {
+                                    apply_pricing_to_event_indexed(&mut ev, index)?;
+                                }
                             }
                             update_existing_stmt.execute(params![
                                 ev.event_id,
@@ -350,7 +475,7 @@ impl Storage {
             }
 
             if let Some(cur) = cursor {
-                upsert_cursor_conn(&tx, cur)?;
+                upsert_cursor_conn(&tx, cur, resume_meta)?;
                 touched_providers.insert(cur.provider_id.clone(), ());
             }
 
@@ -449,28 +574,71 @@ impl Storage {
     }
 }
 
-pub(super) fn upsert_cursor_conn(conn: &Connection, cursor: &IngestionCursor) -> CoreResult<()> {
-    let mut stmt = conn.prepare_cached(
-        r#"
-        INSERT INTO ingestion_cursors
-            (source_path, provider_id, file_identity, byte_offset, last_line_hash, updated_at_ms)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-        ON CONFLICT(source_path) DO UPDATE SET
-            provider_id = excluded.provider_id,
-            file_identity = excluded.file_identity,
-            byte_offset = excluded.byte_offset,
-            last_line_hash = excluded.last_line_hash,
-            updated_at_ms = excluded.updated_at_ms
-        "#,
-    )?;
-    stmt.execute(params![
-        cursor.source_path,
-        cursor.provider_id,
-        cursor.file_identity,
-        cursor.byte_offset as i64,
-        cursor.last_line_hash,
-        cursor.updated_at_ms,
-    ])?;
+pub(super) fn upsert_cursor_conn(
+    conn: &Connection,
+    cursor: &IngestionCursor,
+    resume_meta: Option<&CursorResumeMeta>,
+) -> CoreResult<()> {
+    if let Some(meta) = resume_meta {
+        let mut stmt = conn.prepare_cached(
+            r#"
+            INSERT INTO ingestion_cursors
+                (source_path, provider_id, file_identity, byte_offset, last_line_hash,
+                 updated_at_ms, file_len, mtime_ns, created_ns, resume_state_json)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(source_path) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                file_identity = excluded.file_identity,
+                byte_offset = excluded.byte_offset,
+                last_line_hash = excluded.last_line_hash,
+                updated_at_ms = excluded.updated_at_ms,
+                file_len = excluded.file_len,
+                mtime_ns = excluded.mtime_ns,
+                created_ns = excluded.created_ns,
+                resume_state_json = excluded.resume_state_json
+            "#,
+        )?;
+        let mtime_str = meta.mtime_ns.map(|v| v.to_string());
+        let created_str = meta.created_ns.map(|v| v.to_string());
+        stmt.execute(params![
+            cursor.source_path,
+            cursor.provider_id,
+            cursor.file_identity,
+            cursor.byte_offset as i64,
+            cursor.last_line_hash,
+            cursor.updated_at_ms,
+            meta.file_len.map(|v| v as i64),
+            mtime_str,
+            created_str,
+            meta.resume_state_json,
+        ])?;
+    } else {
+        let mut stmt = conn.prepare_cached(
+            r#"
+            INSERT INTO ingestion_cursors
+                (source_path, provider_id, file_identity, byte_offset, last_line_hash, updated_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(source_path) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                file_identity = excluded.file_identity,
+                byte_offset = excluded.byte_offset,
+                last_line_hash = excluded.last_line_hash,
+                updated_at_ms = excluded.updated_at_ms,
+                file_len = NULL,
+                mtime_ns = NULL,
+                created_ns = NULL,
+                resume_state_json = NULL
+            "#,
+        )?;
+        stmt.execute(params![
+            cursor.source_path,
+            cursor.provider_id,
+            cursor.file_identity,
+            cursor.byte_offset as i64,
+            cursor.last_line_hash,
+            cursor.updated_at_ms,
+        ])?;
+    }
     Ok(())
 }
 
@@ -560,7 +728,41 @@ pub(crate) fn rebuild_local_rollups_conn(conn: &Connection, updated_at_ms: i64) 
     )?;
 
     rebuild_rollup_from_events(conn, "usage_hourly_rollups", HOUR_MS, updated_at_ms)?;
-    rebuild_rollup_from_events(conn, "usage_daily_rollups", DAY_MS, updated_at_ms)?;
+    // Derive daily rollups from freshly rebuilt hourly rollups (far fewer rows than usage_events).
+    conn.execute(
+        r#"
+        INSERT INTO usage_daily_rollups (
+            device_id, provider_id, model_id, bucket_start_ms,
+            request_count, observable_step_count, input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens, reasoning_tokens,
+            estimated_cost_micro_usd, cache_saved_micro_usd,
+            total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+        )
+        SELECT
+            device_id,
+            provider_id,
+            model_id,
+            (bucket_start_ms / ?1) * ?1 AS day_bucket_start_ms,
+            SUM(request_count),
+            SUM(observable_step_count),
+            SUM(input_tokens),
+            SUM(output_tokens),
+            SUM(cache_read_tokens),
+            SUM(cache_write_tokens),
+            SUM(reasoning_tokens),
+            SUM(estimated_cost_micro_usd),
+            SUM(cache_saved_micro_usd),
+            SUM(total_duration_ms),
+            SUM(tps_sample_count),
+            SUM(tps_sum),
+            MAX(max_output_tps),
+            ?2
+        FROM usage_hourly_rollups
+        WHERE device_id IN (SELECT DISTINCT device_id FROM usage_events)
+        GROUP BY device_id, provider_id, model_id, (bucket_start_ms / ?1) * ?1
+        "#,
+        params![DAY_MS, updated_at_ms],
+    )?;
 
     // Earlier schema migrations (v16/v19/v20) rebuild rollups before v21 creates
     // `local_rollup_tombstones` and the `sync_state` replacement columns.
@@ -596,66 +798,101 @@ pub(super) fn recompute_single_rollup_bucket(
     bucket_start_ms: i64,
     updated_at_ms: i64,
 ) -> CoreResult<()> {
-    let delete_sql = format!(
-        "DELETE FROM {table_name} WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4"
-    );
-    let removed = conn.execute(
-        &delete_sql,
-        params![device_id, provider_id, model_id, bucket_start_ms],
-    )?;
-
-    let insert_sql = format!(
-        r#"
-        INSERT INTO {table_name} (
-            device_id, provider_id, model_id, bucket_start_ms,
-            request_count, observable_step_count, input_tokens, output_tokens,
-            cache_read_tokens, cache_write_tokens, reasoning_tokens,
-            estimated_cost_micro_usd, cache_saved_micro_usd,
-            total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
-        )
-        SELECT
-            device_id,
-            provider_id,
-            model_id,
-            ?4 AS bucket_start_ms,
-            COUNT(*) AS request_count,
-            SUM(observable_only) AS observable_step_count,
-            SUM(input_tokens),
-            SUM(output_tokens),
-            SUM(cache_read_tokens),
-            SUM(cache_write_tokens),
-            SUM(reasoning_tokens),
-            SUM(estimated_cost_micro_usd),
-            SUM(cache_saved_micro_usd),
-            SUM(COALESCE(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END, 0)),
-            SUM(CASE WHEN {tps_cond} THEN 1 ELSE 0 END),
-            SUM(CASE WHEN {tps_cond} THEN output_tps ELSE 0.0 END),
-            MAX(CASE WHEN {tps_cond} THEN output_tps ELSE 0.0 END),
-            ?6
-        FROM usage_events
-        WHERE device_id = ?1
-          AND provider_id = ?2
-          AND model_id = ?3
-          AND timestamp_ms >= ?4
-          AND timestamp_ms < ?5
-        GROUP BY device_id, provider_id, model_id
-        "#,
-        tps_cond = "output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9"
-    );
-    let reinserted = conn.execute(
-        &insert_sql,
-        params![
-            device_id,
-            provider_id,
-            model_id,
-            bucket_start_ms,
-            bucket_start_ms.saturating_add(bucket_ms),
-            updated_at_ms,
-            MAX_VALID_OUTPUT_TPS,
-            MIN_VALID_TPS_DURATION_MS,
-            MIN_VALID_TPS_OUTPUT_TOKENS,
-        ],
-    )?;
+    let (delete_sql, insert_sql) = match table_name {
+        "usage_hourly_rollups" => (
+            "DELETE FROM usage_hourly_rollups WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4",
+            r#"
+            INSERT INTO usage_hourly_rollups (
+                device_id, provider_id, model_id, bucket_start_ms,
+                request_count, observable_step_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                estimated_cost_micro_usd, cache_saved_micro_usd,
+                total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+            )
+            SELECT
+                device_id,
+                provider_id,
+                model_id,
+                ?4 AS bucket_start_ms,
+                COUNT(*) AS request_count,
+                SUM(observable_only) AS observable_step_count,
+                SUM(input_tokens),
+                SUM(output_tokens),
+                SUM(cache_read_tokens),
+                SUM(cache_write_tokens),
+                SUM(reasoning_tokens),
+                SUM(estimated_cost_micro_usd),
+                SUM(cache_saved_micro_usd),
+                SUM(COALESCE(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END, 0)),
+                SUM(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN output_tps ELSE 0.0 END),
+                MAX(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN output_tps ELSE 0.0 END),
+                ?6
+            FROM usage_events
+            WHERE device_id = ?1
+              AND provider_id = ?2
+              AND model_id = ?3
+              AND timestamp_ms >= ?4
+              AND timestamp_ms < ?5
+            GROUP BY device_id, provider_id, model_id
+            "#,
+        ),
+        _ => (
+            "DELETE FROM usage_daily_rollups WHERE device_id = ?1 AND provider_id = ?2 AND model_id = ?3 AND bucket_start_ms = ?4",
+            r#"
+            INSERT INTO usage_daily_rollups (
+                device_id, provider_id, model_id, bucket_start_ms,
+                request_count, observable_step_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                estimated_cost_micro_usd, cache_saved_micro_usd,
+                total_duration_ms, tps_sample_count, tps_sum, max_output_tps, updated_at_ms
+            )
+            SELECT
+                device_id,
+                provider_id,
+                model_id,
+                ?4 AS bucket_start_ms,
+                COUNT(*) AS request_count,
+                SUM(observable_only) AS observable_step_count,
+                SUM(input_tokens),
+                SUM(output_tokens),
+                SUM(cache_read_tokens),
+                SUM(cache_write_tokens),
+                SUM(reasoning_tokens),
+                SUM(estimated_cost_micro_usd),
+                SUM(cache_saved_micro_usd),
+                SUM(COALESCE(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END, 0)),
+                SUM(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN output_tps ELSE 0.0 END),
+                MAX(CASE WHEN output_tps IS NOT NULL AND output_tps > 0.0 AND output_tps <= ?7 AND duration_ms IS NOT NULL AND duration_ms >= ?8 AND (output_tokens + reasoning_tokens) >= ?9 THEN output_tps ELSE 0.0 END),
+                ?6
+            FROM usage_events
+            WHERE device_id = ?1
+              AND provider_id = ?2
+              AND model_id = ?3
+              AND timestamp_ms >= ?4
+              AND timestamp_ms < ?5
+            GROUP BY device_id, provider_id, model_id
+            "#,
+        ),
+    };
+    let removed = conn.prepare_cached(delete_sql)?.execute(params![
+        device_id,
+        provider_id,
+        model_id,
+        bucket_start_ms
+    ])?;
+    let reinserted = conn.prepare_cached(insert_sql)?.execute(params![
+        device_id,
+        provider_id,
+        model_id,
+        bucket_start_ms,
+        bucket_start_ms.saturating_add(bucket_ms),
+        updated_at_ms,
+        MAX_VALID_OUTPUT_TPS,
+        MIN_VALID_TPS_DURATION_MS,
+        MIN_VALID_TPS_OUTPUT_TOKENS,
+    ])?;
     if table_name == "usage_hourly_rollups" {
         if removed > 0 && reinserted == 0 {
             conn.prepare_cached(

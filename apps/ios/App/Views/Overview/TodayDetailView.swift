@@ -13,6 +13,7 @@ private struct IntradayPulseSegment: Identifiable {
 
 /// Everything about today that does not fit in one glance.
 struct TodayDetailView: View {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
     let store: AppStore
     @State private var dimension = StackDimensionDTO.provider
 
@@ -85,7 +86,7 @@ struct TodayDetailView: View {
 
     private func change(_ percent: Double?) -> String? {
         guard let percent, percent.isFinite else { return nil }
-        return "\(L10n.tr("delta.vs_yesterday", default: "较昨日")) \(String(format: "%+.1f%%", locale: Locale(identifier: "en_US_POSIX"), percent))"
+        return "\(L10n.tr("delta.vs_yesterday", default: "较昨日")) \(String(format: "%+.1f%%", locale: Self.posixLocale, percent))"
     }
 
     @ViewBuilder

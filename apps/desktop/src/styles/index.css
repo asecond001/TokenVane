@@ -345,10 +345,8 @@ select optgroup {
   -webkit-backdrop-filter: blur(14px);
 }
 
-[data-backdrop="image"] .content-sheet {
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
+/* Scrolling content-sheet relies on translucent --sheet-bg over the already-blurred
+   static WorkspaceBackdrop instead of live per-frame backdrop-filter compositing. */
 
 :root[data-theme="light"] [data-backdrop="image"] {
   --chrome-bg: rgba(248, 249, 251, 0.84);
@@ -641,9 +639,7 @@ select optgroup {
   border: 1px solid var(--surface-card-border);
   border-radius: var(--radius-surface);
   box-shadow: var(--surface-card-shadow);
-  transition:
-    border-color 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .surface-card:hover {
@@ -994,17 +990,17 @@ select optgroup {
   animation: drawer-panel-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes pulse-soft {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
+/* Steady live indicator at rest (avoids continuous 60-120fps compositor wakeups
+   on always-on floating monitor & blurred titlebar; active bursts use .live-pulse-dot). */
+.collector-dot-live {
+  opacity: 0.92;
 }
 
-.collector-dot-live {
-  animation: pulse-soft 3.6s ease-in-out infinite;
+@supports (content-visibility: auto) {
+  .cv-table-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 38px;
+  }
 }
 
 @keyframes live-pulse {

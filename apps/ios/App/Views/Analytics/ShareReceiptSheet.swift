@@ -167,9 +167,11 @@ public struct ShareReceiptSheet: View {
     public let currency: String
     public let usdToCnyRate: String
     public let periodLabel: String?
+    private let model: ReceiptModel
 
     @State private var exportedImageURL: URL?
     @State private var showingShareSheet = false
+    @State private var isExporting = false
 
     public init(
         report: MonthlyReportDTO,
@@ -181,16 +183,15 @@ public struct ShareReceiptSheet: View {
         self.currency = currency
         self.usdToCnyRate = usdToCnyRate
         self.periodLabel = periodLabel
-    }
-
-    public var body: some View {
-        let model = ReceiptModelBuilder.buildReceiptModel(
+        self.model = ReceiptModelBuilder.buildReceiptModel(
             report: report,
             currency: currency,
             usdToCnyRate: usdToCnyRate,
             periodLabel: periodLabel
         )
+    }
 
+    public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
@@ -199,19 +200,32 @@ public struct ShareReceiptSheet: View {
                         .padding(.horizontal, 12)
 
                     Button {
-                        if let url = renderReceiptPNG(model: model) {
-                            exportedImageURL = url
-                            showingShareSheet = true
+                        guard !isExporting else { return }
+                        isExporting = true
+                        Task {
+                            let url = await renderReceiptPNG(model: model)
+                            isExporting = false
+                            if let url {
+                                exportedImageURL = url
+                                showingShareSheet = true
+                            }
                         }
                     } label: {
-                        Label(L10n.tr("receipt.action.share_png", default: "导出高清小票图片 (PNG)"), systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .tracking(VaneTypography.Tracking.label)
-                            .foregroundStyle(accentForeground)
-                            .frame(maxWidth: 360)
-                            .padding(.vertical, 12)
-                            .background(accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        HStack(spacing: 8) {
+                            if isExporting {
+                                ProgressView()
+                                    .tint(accentForeground)
+                            }
+                            Label(L10n.tr("receipt.action.share_png", default: "导出高清小票图片 (PNG)"), systemImage: "square.and.arrow.up")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .tracking(VaneTypography.Tracking.label)
+                        .foregroundStyle(accentForeground)
+                        .frame(maxWidth: 360)
+                        .padding(.vertical, 12)
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .disabled(isExporting)
                     .buttonStyle(LiquidPressButtonStyle(pressedScale: 0.97))
                     .padding(.horizontal, 16)
                 }
@@ -236,18 +250,26 @@ public struct ShareReceiptSheet: View {
     }
 
     @MainActor
-    private func renderReceiptPNG(model: ReceiptModel) -> URL? {
+    private func renderReceiptPNG(model: ReceiptModel) async -> URL? {
         let content = ReceiptPaperView(model: model)
             .padding(20)
             .background(Color(red: 0.933, green: 0.941, blue: 0.957))
         let renderer = ImageRenderer(content: content)
         renderer.scale = 3.0
-        guard let image = renderer.uiImage, let data = image.pngData() else {
+        guard let image = renderer.uiImage else {
             return nil
         }
-        let targetURL = FileManager.default.temporaryDirectory.appendingPathComponent(model.fileName)
-        try? data.write(to: targetURL, options: .atomic)
-        return targetURL
+        let fileName = model.fileName
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = image.pngData() else { return nil }
+            let targetURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+            do {
+                try data.write(to: targetURL, options: .atomic)
+                return targetURL
+            } catch {
+                return nil
+            }
+        }.value
     }
 }
 

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,19 @@ pub fn default_db_path() -> PathBuf {
 }
 
 /// Shared Tauri managed application state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WindowVisibilityState {
+    main: bool,
+    floating: bool,
+    tray: bool,
+}
+
+impl WindowVisibilityState {
+    fn any_visible(self) -> bool {
+        self.main || self.floating || self.tray
+    }
+}
+
 pub struct AppState {
     pub db_path: PathBuf,
     pub storage: Storage,
@@ -62,6 +76,8 @@ pub struct AppState {
     pub catalog_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub sync_client: SyncClientHandle,
     pub cli_login_manager: Arc<CliLoginSessionManager>,
+    pub minimize_to_tray: AtomicBool,
+    visibility: Mutex<WindowVisibilityState>,
 }
 
 impl AppState {
@@ -84,7 +100,56 @@ impl AppState {
             catalog_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_client,
             cli_login_manager: Arc::new(CliLoginSessionManager::new()),
+            minimize_to_tray: AtomicBool::new(true),
+            visibility: Mutex::new(WindowVisibilityState::default()),
         })
+    }
+
+    pub fn set_minimize_to_tray(&self, value: bool) {
+        self.minimize_to_tray.store(value, Ordering::Relaxed);
+    }
+
+    pub fn minimize_to_tray(&self) -> bool {
+        self.minimize_to_tray.load(Ordering::Relaxed)
+    }
+
+    fn update_visibility(&self, update: impl FnOnce(&mut WindowVisibilityState) -> bool) -> bool {
+        let mut guard = self
+            .visibility
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = update(&mut guard);
+        if changed {
+            // Compute and publish under the mutex so interleaved window threads cannot reorder
+            // `set_viewing(false)` after a newer `set_viewing(true)`.
+            self.sync_client.set_viewing(guard.any_visible());
+        }
+        changed
+    }
+
+    /// Update main-window visibility and return `true` only when the state actually changed.
+    pub fn set_main_visible(&self, visible: bool) -> bool {
+        self.update_visibility(|v| {
+            let changed = v.main != visible;
+            v.main = visible;
+            changed
+        })
+    }
+
+    pub fn set_floating_visible(&self, visible: bool) {
+        let _ = self.update_visibility(|v| {
+            let changed = v.floating != visible;
+            v.floating = visible;
+            changed
+        });
+    }
+
+    pub fn set_tray_visible(&self, visible: bool) {
+        let _ = self.update_visibility(|v| {
+            let changed = v.tray != visible;
+            v.tray = visible;
+            changed
+        });
     }
 
     pub async fn run_catalog_sync(&self, app: &AppHandle, force: bool) -> CoreResult<CatalogSyncResult> {
@@ -98,12 +163,15 @@ impl AppState {
         .await
     }
 
-    pub fn start_background_services(&self, app_handle: AppHandle) {
+    pub fn start_background_services(
+        &self,
+        app_handle: AppHandle,
+        initial_otlp: Option<(bool, u16)>,
+    ) {
         let (tx, rx) = watch::channel(false);
         let mut catalog_rx = tx.subscribe();
         let mut quota_rx = tx.subscribe();
         let activity_shutdown_rx = tx.subscribe();
-        let mut viewing_rx = tx.subscribe();
         let (activity_tx, activity_rx) = mpsc::unbounded_channel::<Vec<String>>();
         let quota_throttle = Arc::new(Mutex::new(ActivityRefreshThrottle::new()));
         let quota_finish_notify = Arc::new(Notify::new());
@@ -141,26 +209,6 @@ impl AppState {
             sync_client.start_background(move |report| {
                 let _ = sync_app.emit("usage-updated", report);
             });
-        });
-
-        // Other devices send live numbers only while a window here is on screen. Polling covers every
-        // way a window can appear or vanish (tray, floating monitor, minimize, popup).
-        let viewing_client = self.sync_client.clone();
-        let viewing_app = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                let app = viewing_app.clone();
-                let on_screen = tauri::async_runtime::spawn_blocking(move || {
-                    app.webview_windows().values().any(|win| {
-                        win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false)
-                    })
-                });
-                viewing_client.set_viewing(on_screen.await.unwrap_or(false));
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                    _ = viewing_rx.changed() => return,
-                }
-            }
         });
 
         let quota_storage = self.storage.clone();
@@ -216,6 +264,7 @@ impl AppState {
         let sync_storage = self.storage.clone();
         let sync_lock = self.catalog_sync_lock.clone();
         let catalog_sync_client = self.sync_client.clone();
+        let catalog_app_handle = app_handle.clone();
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -228,7 +277,7 @@ impl AppState {
                 &sync_storage,
                 &sync_lock,
                 &catalog_sync_client,
-                &app_handle,
+                &catalog_app_handle,
                 false,
             )
             .await;
@@ -245,7 +294,7 @@ impl AppState {
                             &sync_storage,
                             &sync_lock,
                             &catalog_sync_client,
-                            &app_handle,
+                            &catalog_app_handle,
                             false,
                         )
                         .await;
@@ -263,12 +312,14 @@ impl AppState {
             *guard = Some(tx);
         }
 
-        if let Ok(prefs) = self.storage.get_preferences() {
-            if prefs.otlp_enabled {
-                if let Err(err) = self.sync_otlp_listener_blocking(true, prefs.otlp_port) {
+        if let Some((true, otlp_port)) = initial_otlp {
+            let otlp_app = app_handle;
+            tauri::async_runtime::spawn(async move {
+                let state = otlp_app.state::<AppState>();
+                if let Err(err) = state.sync_otlp_listener_async(true, otlp_port).await {
                     tracing::warn!("OTLP listener startup warning: {err}");
                 }
-            }
+            });
         }
     }
 
@@ -554,17 +605,8 @@ fn resolve_cli_auth_paused(storage: &Storage, provider_id: &str) -> bool {
 
 fn has_local_codex_activity(storage: &Storage) -> bool {
     storage
-        .list_cursors()
-        .ok()
-        .is_some_and(|list| list.iter().any(|c| c.provider_id == provider_ids::CODEX))
-        || storage
-            .list_observed_rate_limits()
-            .ok()
-            .is_some_and(|list| list.iter().any(|w| w.provider_id == provider_ids::CODEX))
-        || storage
-            .list_subscription_plans()
-            .ok()
-            .is_some_and(|list| list.iter().any(|p| p.provider_id == provider_ids::CODEX))
+        .has_provider_activity(provider_ids::CODEX)
+        .unwrap_or(false)
 }
 
 fn codex_auth_check_gate(
@@ -703,12 +745,14 @@ async fn run_activity_quota_refresher(
             if tokvane_collectors::current_provider_auth_epoch(&provider_id) == start_epoch {
                 match outcome_res {
                     Ok(outcome) => {
-                        let _ = storage.set_provider_sync_status(
-                            &provider_id,
-                            Some(outcome.snapshot.fetched_at_ms),
-                            None,
-                        );
-                        let _ = app.emit("usage-updated", "activity_quota_refresh");
+                        if !outcome.from_cache {
+                            let _ = storage.set_provider_sync_status(
+                                &provider_id,
+                                Some(outcome.snapshot.fetched_at_ms),
+                                None,
+                            );
+                            let _ = app.emit("usage-updated", "activity_quota_refresh");
+                        }
                         if outcome.rate_limits_updated > 0
                             || (!outcome.from_cache
                                 && !outcome.snapshot.currency.eq_ignore_ascii_case("QUOTA"))
@@ -930,5 +974,26 @@ mod tests {
         assert!(!codex_auth_check_gate(true, true, true, false, false, false));
         assert!(!codex_auth_check_gate(true, true, true, true, true, false));
         assert!(!codex_auth_check_gate(true, true, true, true, false, true));
+    }
+
+    #[test]
+    fn window_visibility_state_tracks_all_windows_consistently() {
+        let mut vis = WindowVisibilityState::default();
+        assert!(!vis.any_visible());
+
+        vis.main = true;
+        assert!(vis.any_visible());
+
+        vis.floating = true;
+        vis.main = false;
+        assert!(vis.any_visible(), "floating window keeps viewing active when main hides");
+
+        vis.floating = false;
+        assert!(!vis.any_visible());
+
+        vis.tray = true;
+        assert!(vis.any_visible(), "tray popup alone activates viewing");
+        vis.tray = false;
+        assert!(!vis.any_visible());
     }
 }

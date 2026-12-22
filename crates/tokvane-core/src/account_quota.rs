@@ -1119,24 +1119,35 @@ fn freshest_payg_reporter(nodes: &[RemotePaygSnapshot]) -> Option<&RemotePaygSna
     nodes.iter().max_by_key(|n| n.updated_at_ms)
 }
 
-fn rollup_cost_for_device(
+fn rollup_today_and_month_cost_for_device(
     conn: &Connection,
     device_id: &str,
     provider_id: &str,
-    start_bucket_ms: i64,
+    today_bucket_start: i64,
+    month_bucket_start: i64,
     end_ms: i64,
-) -> CoreResult<i64> {
+) -> CoreResult<(i64, i64)> {
+    let min_bucket = today_bucket_start.min(month_bucket_start);
     let mut stmt = conn.prepare_cached(
         r#"
-        SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)
+        SELECT
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?4 THEN estimated_cost_micro_usd ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN bucket_start_ms >= ?5 THEN estimated_cost_micro_usd ELSE 0 END), 0)
         FROM usage_hourly_rollups
         WHERE device_id = ?1 AND LOWER(provider_id) = LOWER(?2)
-          AND bucket_start_ms >= ?3 AND bucket_start_ms <= ?4
+          AND bucket_start_ms >= ?3 AND bucket_start_ms <= ?6
         "#,
     )?;
     Ok(stmt.query_row(
-        params![device_id, provider_id, start_bucket_ms, end_ms],
-        |r| r.get(0),
+        params![
+            device_id,
+            provider_id,
+            min_bucket,
+            today_bucket_start,
+            month_bucket_start,
+            end_ms
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
 }
 
@@ -1401,8 +1412,6 @@ fn group_payg_snapshots(
         let (today_cost_micro_usd, month_cost_micro_usd) = if !compute_spend {
             (reporter.today_cost_micro_usd, reporter.month_cost_micro_usd)
         } else {
-            let has_foreign_rollups =
-                foreign_device_has_provider_rollups(conn, &anchor.provider_id, &devices)?;
             let mut member_rollup_flags = Vec::with_capacity(devices.len());
             for dev in &devices {
                 let has_rollups =
@@ -1419,20 +1428,16 @@ fn group_payg_snapshots(
                 let mut sum_month = 0i64;
                 for (dev, has_rollups) in member_rollup_flags {
                     if has_rollups {
-                        sum_today = sum_today.saturating_add(rollup_cost_for_device(
+                        let (dev_today, dev_month) = rollup_today_and_month_cost_for_device(
                             conn,
                             &dev.device_id,
                             &anchor.provider_id,
                             today_bucket_start,
-                            now_ms,
-                        )?);
-                        sum_month = sum_month.saturating_add(rollup_cost_for_device(
-                            conn,
-                            &dev.device_id,
-                            &anchor.provider_id,
                             month_bucket_start,
                             now_ms,
-                        )?);
+                        )?;
+                        sum_today = sum_today.saturating_add(dev_today);
+                        sum_month = sum_month.saturating_add(dev_month);
                     } else if let Some(dev_node) = nodes
                         .iter()
                         .filter(|n| n.device_id == dev.device_id && n.device_scoped_spend)
@@ -1447,7 +1452,7 @@ fn group_payg_snapshots(
                     }
                 }
                 (sum_today, sum_month)
-            } else if !has_foreign_rollups {
+            } else if !foreign_device_has_provider_rollups(conn, &anchor.provider_id, &devices)? {
                 // Pure legacy group with zero rollups anywhere: count one freshest snapshot once.
                 if let Some(latest) = nodes.iter().max_by_key(|n| n.updated_at_ms) {
                     let t_cost = if nodes.len() == 1 || latest.updated_at_ms >= today_start_ms {
@@ -1569,7 +1574,7 @@ pub(crate) fn load_merged_synced_payg(
         return Ok(Vec::new());
     }
     let local_id = query_local_device(conn)?.device_id;
-    let own = query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false)?;
+    let own = query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false, false)?;
     rows.extend(local_payg_snapshots(conn, &own)?);
 
     let mut groups = group_payg_snapshots(conn, rows, now_ms, tz_offset_minutes, true)?;

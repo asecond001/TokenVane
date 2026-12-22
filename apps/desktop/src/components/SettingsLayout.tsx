@@ -18,10 +18,20 @@ export function SettingsNav({ sections }: SettingsNavProps) {
     const scroller = first?.closest('main');
     if (!scroller) return;
 
+    let rafId: number | null = null;
+    let pendingTrailing = false;
+
     const unpin = () => {
-      pinnedRef.current = false;
+      if (pinnedRef.current) {
+        pinnedRef.current = false;
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+          pendingTrailing = false;
+        }
+      }
     };
-    const update = () => {
+    const updateNow = () => {
       if (pinnedRef.current) return;
       const line = scroller.getBoundingClientRect().top + 96;
       const atEnd =
@@ -37,12 +47,36 @@ export function SettingsNav({ sections }: SettingsNavProps) {
       setCurrent(next);
     };
 
+    // Leading + trailing rAF throttle: immediate on first scroll, capped at 1 layout read per frame.
+    const onScroll = () => {
+      if (pinnedRef.current) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        updateNow();
+        return;
+      }
+      if (rafId === null) {
+        updateNow();
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (pendingTrailing) {
+            pendingTrailing = false;
+            updateNow();
+          }
+        });
+      } else {
+        pendingTrailing = true;
+      }
+    };
+
     const userInputs = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
     for (const type of userInputs) scroller.addEventListener(type, unpin, { passive: true });
-    scroller.addEventListener('scroll', update, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
       for (const type of userInputs) scroller.removeEventListener(type, unpin);
-      scroller.removeEventListener('scroll', update);
+      scroller.removeEventListener('scroll', onScroll);
     };
   }, [sections]);
 

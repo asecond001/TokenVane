@@ -160,18 +160,46 @@ public final class LiveActivityManager {
         subscriptions: [RemoteSubscriptionSnapshotDTO],
         snapshot: WidgetDashboardSnapshot?
     ) async {
-        let active = Set(Activity<CodingSessionAttributes>.activities.map(\.id))
-        lineages = lineages.filter { active.contains($0.key) }
-        for activity in Activity<CodingSessionAttributes>.activities {
+        let activities = Activity<CodingSessionAttributes>.activities
+        let activeIds = Set(activities.map(\.id))
+        var nextLineages = lineages.filter { activeIds.contains($0.key) }
+        defer { lineages = nextLineages }
+
+        for activity in activities {
             guard let match = row(followedBy: activity, in: subscriptions) else { continue }
-            lineages[activity.id] = QuotaLineage(match)
+            nextLineages[activity.id] = QuotaLineage(match)
             let now = Date()
+            let previousState = activity.content.state
             let updatedState = Self.makeState(
-                for: match, among: subscriptions, snapshot: snapshot, previous: activity.content.state, now: now
+                for: match, among: subscriptions, snapshot: snapshot, previous: previousState, now: now
             )
             let staleDate = Self.computeStaleDate(resetsAtMs: match.resetsAtMs, now: now)
+            if Self.isSemanticallyEqual(previousState, updatedState)
+                && Self.datesWithinTolerance(activity.content.staleDate, staleDate) {
+                continue
+            }
             let content = ActivityContent(state: updatedState, staleDate: staleDate)
             await activity.update(content)
+        }
+    }
+
+    private static func isSemanticallyEqual(
+        _ lhs: CodingSessionAttributes.ContentState,
+        _ rhs: CodingSessionAttributes.ContentState
+    ) -> Bool {
+        lhs.usedPercent == rhs.usedPercent
+            && lhs.resetsAtEpochSeconds == rhs.resetsAtEpochSeconds
+            && lhs.todayTokens == rhs.todayTokens
+            && lhs.todayCostFormatted == rhs.todayCostFormatted
+            && lhs.latestTps == rhs.latestTps
+            && lhs.companions == rhs.companions
+    }
+
+    private static func datesWithinTolerance(_ lhs: Date?, _ rhs: Date?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?): return abs(a.timeIntervalSince(b)) <= 30
+        default: return false
         }
     }
 

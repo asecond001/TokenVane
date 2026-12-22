@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
 export interface AnimatedNumberProps {
   value: number;
@@ -12,35 +12,72 @@ function easeOutQuint(t: number): number {
   return 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 5);
 }
 
-function isAutomatedTestEnv(): boolean {
-  return typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent ?? '');
+function shouldSkipAnimation(): boolean {
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent ?? '')) {
+    return true;
+  }
+  if (typeof requestAnimationFrame !== 'function') {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    (document.hidden || document.documentElement.dataset.windowHidden === 'true')
+  ) {
+    return true;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function AnimatedNumber({ value, formatter, className }: AnimatedNumberProps) {
   const safeInitial = Number.isFinite(value) ? value : 0;
-  const [displayValue, setDisplayValue] = useState<number>(safeInitial);
+  const spanRef = useRef<HTMLSpanElement | null>(null);
   const currentRef = useRef<number>(safeInitial);
+  const formatterRef = useRef(formatter);
+  formatterRef.current = formatter;
+
+  // Keep text in sync if formatter changes (e.g. currency toggle) without restarting tween.
+  useEffect(() => {
+    const el = spanRef.current;
+    if (!el) return;
+    el.textContent = Number.isFinite(value) ? formatter(currentRef.current) : formatter(value);
+  }, [formatter, value]);
 
   useEffect(() => {
     if (!Number.isFinite(value)) {
+      if (spanRef.current) {
+        spanRef.current.textContent = formatterRef.current(value);
+      }
       return;
     }
 
     const from = currentRef.current;
     const to = value;
     if (from === to) {
+      if (spanRef.current) {
+        spanRef.current.textContent = formatterRef.current(to);
+      }
       return;
     }
 
-    if (isAutomatedTestEnv() || typeof requestAnimationFrame !== 'function') {
+    if (shouldSkipAnimation()) {
       currentRef.current = to;
-      setDisplayValue(to);
+      if (spanRef.current) {
+        spanRef.current.textContent = formatterRef.current(to);
+      }
       return;
     }
 
     let rafId = 0;
     let startTs: number | null = null;
 
+    // Update the DOM text node directly per frame to avoid React reconciliation overhead.
     const tick = (now: number) => {
       if (startTs === null) {
         startTs = now;
@@ -48,16 +85,15 @@ export function AnimatedNumber({ value, formatter, className }: AnimatedNumberPr
       const elapsed = now - startTs;
       const progress = Math.min(1, Math.max(0, elapsed / DURATION_MS));
       const eased = easeOutQuint(progress);
-      const next = from + (to - from) * eased;
+      const next = progress < 1 ? from + (to - from) * eased : to;
 
       currentRef.current = next;
-      setDisplayValue(next);
+      if (spanRef.current) {
+        spanRef.current.textContent = formatterRef.current(next);
+      }
 
       if (progress < 1) {
         rafId = requestAnimationFrame(tick);
-      } else {
-        currentRef.current = to;
-        setDisplayValue(to);
       }
     };
 
@@ -68,7 +104,11 @@ export function AnimatedNumber({ value, formatter, className }: AnimatedNumberPr
   }, [value]);
 
   const mergedClassName = className ? `tabular-nums ${className}` : 'tabular-nums';
-  const text = Number.isFinite(value) ? formatter(displayValue) : formatter(value);
+  const renderedValue = Number.isFinite(value) ? currentRef.current : value;
 
-  return <span className={mergedClassName}>{text}</span>;
+  return (
+    <span ref={spanRef} className={mergedClassName}>
+      {formatter(renderedValue)}
+    </span>
+  );
 }

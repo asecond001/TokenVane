@@ -379,7 +379,8 @@ impl Storage {
         tz_offset_minutes: i32,
     ) -> CoreResult<Vec<PaygAccountStatus>> {
         self.with_conn_mut(|conn| {
-            let mut own = query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false)?;
+            let mut own =
+                query_own_payg_accounts_conn(conn, now_ms, tz_offset_minutes, false, true)?;
             crate::account_quota::apply_shared_account_balances(
                 conn,
                 &mut own,
@@ -1759,16 +1760,29 @@ pub(crate) fn sync_auto_subscription_for_provider_conn(
         })
         .or_else(|| {
             if trimmed == provider_ids::ANTIGRAVITY {
+                // Query the compact daily rollups table first (orders of magnitude fewer rows
+                // than usage_events); fall back to usage_events only if rollups are empty.
                 let mut stmt = conn
-                    .prepare(
-                        "SELECT DISTINCT LOWER(model_id) FROM usage_events WHERE provider_id = ?1",
+                    .prepare_cached(
+                        "SELECT DISTINCT LOWER(model_id) FROM usage_daily_rollups WHERE provider_id = ?1",
                     )
                     .ok()?;
-                let models: Vec<String> = stmt
+                let mut models: Vec<String> = stmt
                     .query_map(params![provider_ids::ANTIGRAVITY], |r| r.get::<_, String>(0))
                     .ok()?
                     .flatten()
                     .collect();
+                if models.is_empty() {
+                    if let Ok(mut ev_stmt) = conn.prepare_cached(
+                        "SELECT DISTINCT LOWER(model_id) FROM usage_events WHERE provider_id = ?1",
+                    ) {
+                        if let Ok(rows) =
+                            ev_stmt.query_map(params![provider_ids::ANTIGRAVITY], |r| r.get::<_, String>(0))
+                        {
+                            models = rows.flatten().collect();
+                        }
+                    }
+                }
                 if models
                     .iter()
                     .any(|m| m.contains("ultra") && (m.contains("5x") || m.contains("99")))
@@ -2165,10 +2179,11 @@ pub(crate) fn query_own_payg_accounts_conn(
     now_ms: i64,
     tz_offset_minutes: i32,
     local_spend_only: bool,
+    sync_missing_auto: bool,
 ) -> CoreResult<Vec<OwnPaygAccountRow>> {
     let local_device_id = query_local_device(conn)?.device_id;
     let balances = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT provider_id, currency, total_balance_micro, granted_balance_micro,
                    topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
@@ -2210,7 +2225,9 @@ pub(crate) fn query_own_payg_accounts_conn(
             {
                 continue;
             }
-            sync_auto_payg_for_balance_conn(conn, &bal)?;
+            if sync_missing_auto {
+                sync_auto_payg_for_balance_conn(conn, &bal)?;
+            }
             map.insert(
                 bal.provider_id.to_ascii_lowercase(),
                 (bal, account_key, cycle_reset_ms),
@@ -2220,7 +2237,7 @@ pub(crate) fn query_own_payg_accounts_conn(
     };
 
     let accounts = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT account_id, provider_id, account_name, enabled,
                    manual_balance_micro_usd, balance_anchor_ms, monthly_budget_micro_usd,
@@ -2487,38 +2504,6 @@ pub(crate) fn load_window_samples_map_for_plans(
         if !samples.is_empty() {
             map.insert(provider_id, samples);
         }
-    }
-    Ok(map)
-}
-
-pub(crate) fn load_window_samples_map(
-    conn: &Connection,
-    now_ms: i64,
-) -> CoreResult<HashMap<String, Vec<WindowUsageSample>>> {
-    // Load up to 31 days of event samples for evaluating 5h / 7d / 30d windows accurately.
-    let lookback_start = now_ms.saturating_sub(31 * DAY_MS);
-    let mut stmt = conn.prepare_cached(
-        r#"
-        SELECT provider_id, timestamp_ms, estimated_cost_micro_usd,
-               (input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens) AS total_tokens
-        FROM usage_events
-        WHERE timestamp_ms >= ?1 AND timestamp_ms <= ?2
-        "#,
-    )?;
-    let rows = stmt.query_map(params![lookback_start, now_ms], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            WindowUsageSample {
-                timestamp_ms: row.get(1)?,
-                cost_micro_usd: row.get(2)?,
-                total_tokens: row.get(3)?,
-            },
-        ))
-    })?;
-    let mut map: HashMap<String, Vec<WindowUsageSample>> = HashMap::new();
-    for row in rows {
-        let (provider_id, sample) = row?;
-        map.entry(provider_id).or_default().push(sample);
     }
     Ok(map)
 }
