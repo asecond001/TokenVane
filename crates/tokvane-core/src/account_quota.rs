@@ -3,10 +3,11 @@
 //! A quota belongs to the account, not to the device, so two devices using the same account report
 //! two readings of the same number. Readings are never added up: the freshest one wins.
 //!
-//! Accounts are matched by `account_key`, a one-way fingerprint taken with each reading. Codex logs
-//! and the Antigravity CLI expose no account identity, so those two are matched by evidence instead:
-//! their weekly cycle starts at the account's first use, and two devices that report the same
-//! cycle end to the second are looking at the same account. Anything unproven stays separate.
+//! Accounts are matched by `account_key`, a one-way fingerprint taken with each reading. The Antigravity
+//! CLI exposes no account identity, and Codex readings may lack one (older versions, logins kept in the
+//! system keychain), so those two can also be matched by evidence: their weekly cycle starts at the
+//! account's first use, and two devices that report the same cycle end to the second are looking at the
+//! same account. Anything unproven stays separate.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -102,6 +103,7 @@ struct QuotaNode {
 #[derive(Debug, Clone)]
 pub(crate) struct AccountQuotaGroup {
     pub provider_id: String,
+    /// Known as soon as one member names it; the others were matched to that one by evidence.
     pub account_key: Option<String>,
     /// `(device_id, plan_id)` of every member.
     pub members: Vec<(String, String)>,
@@ -256,18 +258,17 @@ fn compare_cycles(a: &QuotaNode, b: &QuotaNode, now_ms: i64) -> CycleEvidence {
     evidence
 }
 
-/// Providers whose readings name no account, so devices are matched by their cycles.
+/// Providers whose readings may name no account, so devices can be matched by their cycles.
 pub(crate) fn is_matched_by_cycle(provider_id: &str) -> bool {
     [provider_ids::CODEX, provider_ids::ANTIGRAVITY]
         .iter()
         .any(|p| provider_id.eq_ignore_ascii_case(p))
 }
 
-/// Whether two plans may only be matched by evidence, because neither reading names its account.
+/// Whether two plans may only be matched by evidence, because not both readings name their account.
 fn needs_evidence(a: &QuotaNode, b: &QuotaNode) -> bool {
     a.device_id != b.device_id
-        && a.account_key.is_none()
-        && b.account_key.is_none()
+        && (a.account_key.is_none() || b.account_key.is_none())
         && a.provider_id.eq_ignore_ascii_case(&b.provider_id)
         && is_matched_by_cycle(&a.provider_id)
 }
@@ -275,8 +276,9 @@ fn needs_evidence(a: &QuotaNode, b: &QuotaNode) -> bool {
 /// Whether two plans may end up in one group. Being matched with the same third plan is not enough: that
 /// device may have gone quiet before the two parted ways.
 fn may_share_account(a: &QuotaNode, b: &QuotaNode, links: &HashSet<LinkKey>, now_ms: i64) -> bool {
-    if a.account_key.is_some() || b.account_key.is_some() {
-        return a.account_key == b.account_key;
+    let same_key = a.account_key == b.account_key;
+    if (a.account_key.is_some() && b.account_key.is_some()) || (!same_key && !needs_evidence(a, b)) {
+        return same_key;
     }
     match compare_cycles(a, b, now_ms) {
         CycleEvidence::Same => true,
@@ -497,7 +499,7 @@ fn merge_group(nodes: Vec<QuotaNode>, now_ms: i64) -> AccountQuotaGroup {
         .collect();
 
     let provider_id = anchor.provider_id.to_ascii_lowercase();
-    let account_key = common_account_key(nodes.iter().map(|n| n.account_key.as_ref()));
+    let account_key = nodes.iter().find_map(|n| n.account_key.clone());
     AccountQuotaGroup {
         provider_id,
         account_key,
@@ -1000,6 +1002,8 @@ struct SubDeviceTiming {
     max_obs: Option<i64>,
     cycle_start: Option<i64>,
     active_resets: Vec<i64>,
+    /// Whether this device's own readings name their account.
+    is_keyed: bool,
 }
 
 type SubDeviceTimingMap = HashMap<(String, String), SubDeviceTiming>;
@@ -1050,6 +1054,7 @@ fn subscription_groups_for_payg(
                 node_cycle_start = node_cycle_start.max(Some(start));
             }
         }
+        entry.is_keyed |= node.account_key.is_some();
         entry.max_obs = entry.max_obs.max(node_max_obs);
         entry.cycle_start = entry.cycle_start.max(node_cycle_start);
     }
@@ -1246,10 +1251,11 @@ fn group_payg_snapshots(
                 .flatten()
             {
                 Some(idx) => {
-                    if let Some(ref key) = sub_groups[idx].account_key {
+                    let dev_timing = sub_timing.get(&dev_prov);
+                    let group_key = sub_groups[idx].account_key.as_ref();
+                    if let Some(key) = group_key.filter(|_| dev_timing.is_some_and(|t| t.is_keyed)) {
                         PaygAccountIdentity::Key(provider_lower, key.clone())
                     } else {
-                        let dev_timing = sub_timing.get(&dev_prov);
                         let max_obs = dev_timing.and_then(|t| t.max_obs);
                         let cycle_start = dev_timing.and_then(|t| t.cycle_start);
                         let active_resets = dev_timing
@@ -1331,7 +1337,9 @@ fn group_payg_snapshots(
                             coherent_with_obs && coherent_with_cycle
                         };
                         if proven_coherent {
-                            PaygAccountIdentity::QuotaGroup(idx)
+                            group_key.map_or(PaygAccountIdentity::QuotaGroup(idx), |key| {
+                                PaygAccountIdentity::Key(provider_lower, key.clone())
+                            })
                         } else {
                             PaygAccountIdentity::Unproven(
                                 row.device_id.clone(),
@@ -2350,6 +2358,143 @@ mod tests {
             payg_snapshots: payg,
         };
         storage.apply_remote_sync_envelope_v1(&envelope, at).expect("apply");
+    }
+
+    fn keyed_credits(key: &str, micro: i64, at: i64) -> crate::domain::SyncPaygSnapshot {
+        let mut credits = codex_credits_snap(micro, at, 0, 0, at);
+        credits.account_key = Some(key.to_string());
+        credits
+    }
+
+    #[test]
+    fn codex_accounts_named_by_their_login_survive_an_early_weekly_reset() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let (old_end, new_end) = (cycle_end(t, 3), cycle_end(t, 6));
+        let key = compute_account_key("codex", &["ws", "me"]).expect("key");
+        let other = compute_account_key("codex", &["ws", "colleague"]).expect("key");
+        let credits = |db: &Storage| db.list_merged_remote_payg_snapshots(t, 480).expect("payg");
+
+        // The Mac was last used before the weekly limit was reset ahead of time, the PC after it.
+        push_with_payg(
+            &db,
+            "mac",
+            vec![keyed(snap("codex", "7d", 100.0, Some(old_end)), &key, t - HOUR_MS)],
+            vec![keyed_credits(&key, 41_771_000_000, t - HOUR_MS)],
+            t - HOUR_MS,
+        );
+        push_with_payg(
+            &db,
+            "pc",
+            vec![keyed(snap("codex", "7d", 16.0, Some(new_end)), &key, t)],
+            vec![keyed_credits(&key, 41_643_000_000, t)],
+            t,
+        );
+        let rows = merged(&db, t);
+        assert_eq!((rows.len(), rows[0].snapshot.used_percent), (1, 16.0));
+        let payg = credits(&db);
+        assert_eq!((payg.len(), payg[0].snapshot.total_balance_micro), (1, Some(41_643_000_000)));
+
+        // Someone else's login stays apart, even in the same cycle.
+        push_with_payg(
+            &db,
+            "laptop",
+            vec![keyed(snap("codex", "7d", 20.0, Some(new_end)), &other, t)],
+            vec![keyed_credits(&other, 5_000_000, t)],
+            t,
+        );
+        assert_eq!((merged(&db, t).len(), credits(&db).len()), (2, 2));
+    }
+
+    #[test]
+    fn a_codex_device_without_a_login_fingerprint_is_still_matched_by_cycle() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let end = cycle_end(t, 3);
+        let key = compute_account_key("codex", &["ws", "me"]).expect("key");
+        let other = compute_account_key("codex", &["ws", "colleague"]).expect("key");
+        let push_old_version = |end: i64, micro: i64, at: i64| {
+            push_with_payg(
+                &db,
+                "pc",
+                vec![snap("codex", "7d", 40.0, Some(end))],
+                vec![codex_credits_snap(micro, at, 0, 0, at)],
+                at,
+            );
+        };
+        push_with_payg(
+            &db,
+            "mac",
+            vec![keyed(snap("codex", "7d", 30.0, Some(end)), &key, t - MIN)],
+            vec![keyed_credits(&key, 700_000_000, t - MIN)],
+            t - MIN,
+        );
+        push_old_version(end, 690_000_000, t);
+        let credits = |at: i64| db.list_merged_remote_payg_snapshots(at, 480).expect("payg");
+        assert_eq!(merged(&db, t).len(), 1);
+        let payg = credits(t);
+        assert_eq!((payg.len(), payg[0].snapshot.total_balance_micro), (1, Some(690_000_000)));
+        assert_eq!(payg[0].snapshot.account_key.as_ref(), Some(&key));
+
+        // A device that names no account must not join two that do.
+        push(&db, "laptop", vec![keyed(snap("codex", "7d", 35.0, Some(end)), &other, t)], t);
+        let rows = merged(&db, t);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.devices.len() < 3));
+        push(&db, "laptop", Vec::new(), t);
+
+        push_old_version(end + DAY_MS, 9_000_000, t + MIN);
+        assert_eq!((merged(&db, t + MIN).len(), credits(t + MIN).len()), (2, 2), "another cycle");
+    }
+
+    #[test]
+    fn signing_in_to_another_codex_account_drops_the_old_balance() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let window = |key: Option<&str>, name: &str, at: i64| ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: name.to_string(),
+            used_percent: 20.0,
+            window_minutes: Some(10_080),
+            resets_at_ms: Some(cycle_end(t, 3)),
+            observed_at_ms: at,
+            source: Some("local_log".to_string()),
+            plan_hint: None,
+            account_key: key.map(str::to_string),
+        };
+        let store = |key: Option<&str>, name: &str, at: i64| {
+            db.upsert_observed_rate_limits(&[window(key, name, at)]).expect("window");
+        };
+        let balance = |key: Option<&str>, micro: i64, at: i64| {
+            let snapshot = ProviderBalanceSnapshot {
+                provider_id: "codex".to_string(),
+                currency: "CREDITS".to_string(),
+                total_balance_micro: Some(micro),
+                granted_balance_micro: None,
+                topped_up_balance_micro: None,
+                daily_quota_used_micro: None,
+                daily_quota_limit_micro: None,
+                fetched_at_ms: at,
+            };
+            db.upsert_logged_balance_if_newer(&snapshot, None, key).expect("balance");
+        };
+        let sent = || {
+            let envelope = db.build_sync_envelope_v1(0, t).expect("envelope");
+            let credits = envelope.payg_snapshots.first().cloned();
+            credits.and_then(|p| Some((p.account_key, p.total_balance_micro?)))
+        };
+        balance(None, 1_000_000, t - 9 * MIN);
+        store(Some("v1:a"), "secondary", t - 8 * MIN);
+        assert_eq!(sent(), None, "nothing tells whose balance that was");
+        balance(Some("v1:a"), 2_000_000, t - 8 * MIN);
+        store(Some("v1:a"), "primary", t - 7 * MIN);
+        assert_eq!(sent(), Some((Some("v1:a".to_string()), 2_000_000)));
+        assert_eq!(db.list_observed_rate_limits().expect("limits").len(), 1, "one weekly window");
+
+        store(Some("v1:b"), "secondary", t - 5 * MIN);
+        assert_eq!(sent(), None);
+        balance(Some("v1:b"), 3_000_000, t - 5 * MIN);
+        // A file of the old account that is read late changes nothing.
+        store(Some("v1:a"), "secondary", t - 6 * MIN);
+        balance(Some("v1:a"), 2_000_000, t - 6 * MIN);
+        assert_eq!(sent(), Some((Some("v1:b".to_string()), 3_000_000)));
     }
 
     #[test]

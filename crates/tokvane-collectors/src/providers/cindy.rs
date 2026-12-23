@@ -6,11 +6,14 @@
 //! Cindy may be signed in to other accounts than the user's own CLIs, and the logs carry no account
 //! identity. Quota snapshots are stored per provider, so parsers take only usage and titles from
 //! these places; otherwise two accounts would overwrite each other's limits. The exception is a Codex
-//! home that Cindy linked to the user's own Codex login: see [`codex_login_shared_since`].
+//! home that Cindy linked to the user's own Codex login, or whose login is the only one on this device:
+//! see [`codex_login_shared_since`].
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+use crate::providers::codex_login;
 
 /// Application-data folder names (per release region).
 const APP_DATA_DIRS: [&str; 2] = ["Cindy", "CindyGlobal"];
@@ -93,27 +96,70 @@ pub(crate) fn is_private_log(path: &Path) -> bool {
         })
 }
 
-/// Since when the Codex home that wrote `log` is signed in through the login file of `own_home`;
-/// `None` when it has a login of its own.
+/// Since when the Codex home that wrote `log` is signed in to the account this device's Codex quota
+/// belongs to; `None` when it may be another account.
 ///
-/// Cindy links its `auth.json` to the user's own one when both use the same account. Anything logged
-/// before the link was made may come from another account. Only the link itself and the resolved
-/// paths are looked at; the login file is never opened.
+/// Cindy links its `auth.json` to the user's own one when both use the same account. When the user's
+/// own CLI is signed out, Cindy's default home counts too, provided its login is the only one here.
+/// Anything logged before the link or login was made may come from another account. Only the files'
+/// presence, dates and resolved paths are looked at here; the login file is not opened.
 pub(crate) fn codex_login_shared_since(log: &Path, own_home: &Path) -> Option<i64> {
-    let home = log
-        .ancestors()
-        .find(|dir| {
-            dir.file_name()
-                .is_some_and(|name| name == "sessions" || name == "archived_sessions")
-        })?
-        .parent()?;
+    let home = codex_login::home_of(log)?;
     let login = home.join("auth.json");
-    let link = login.symlink_metadata().ok().filter(|m| m.is_symlink())?;
-    if login.canonicalize().ok()? != own_home.join("auth.json").canonicalize().ok()? {
+    let meta = login.symlink_metadata().ok()?;
+    let is_shared = if meta.is_symlink() {
+        login.canonicalize().ok()? == own_home.join("auth.json").canonicalize().ok()?
+    } else {
+        is_only_codex_login(home, own_home)
+    };
+    if !is_shared {
         return None;
     }
-    let linked_at = link.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    i64::try_from(linked_at.as_millis()).ok()
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// Whether Cindy's default Codex home holds the only Codex login of this user.
+fn is_only_codex_login(home: &Path, own_home: &Path) -> bool {
+    let is_default_home = home
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("codex-home"));
+    let (Some(data_dir), Some(user_home)) = (home.parent(), own_home.parent()) else {
+        return false;
+    };
+    if !is_default_home || may_have_codex_login(own_home) {
+        return false;
+    }
+    let siblings = data_dir
+        .parent()
+        .into_iter()
+        .flat_map(|base| APP_DATA_DIRS.iter().map(move |dir| base.join(dir)));
+    let this_home = home.canonicalize().ok();
+    !account_homes(user_home, "codex")
+        .into_iter()
+        .chain(siblings.flat_map(|dir| codex_homes(&dir)))
+        .filter(|other| other.canonicalize().ok() != this_home)
+        .any(|other| may_have_codex_login(&other))
+}
+
+/// A login file, or a config that lets Codex keep its login in the system keychain, where it can't be seen.
+fn may_have_codex_login(codex_home: &Path) -> bool {
+    if codex_home.join("auth.json").symlink_metadata().is_ok() {
+        return true;
+    }
+    match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(config) => config.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("cli_auth_credentials_store")
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .is_some_and(|value| {
+                    let value = value.trim_start().trim_start_matches(['"', '\'']);
+                    !value.starts_with("file")
+                })
+        }),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +204,48 @@ mod tests {
         for own in ["/home/t/.codex/sessions/a.jsonl", "/home/t/.gemini/antigravity-cli/brain/a", "/home/t/Cindy/a"] {
             assert!(!is_private_log(Path::new(own)), "{own}");
         }
+    }
+
+    #[test]
+    fn cindys_login_counts_only_while_it_is_the_only_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let own = dir.path().join(".codex");
+        let base = dir.path().join("data");
+        let home = base.join("CindyGlobal").join("codex-home");
+        let log = home.join("sessions/2026/12/24/rollout-1.jsonl");
+        let extra = base.join("CindyGlobal/codex-accounts/owner/linked-1");
+        for made in [&own, &home, &extra] {
+            std::fs::create_dir_all(made).expect("mkdir");
+        }
+        let since = || codex_login_shared_since(&log, &own);
+        assert_eq!(since(), None, "Cindy is signed out as well");
+
+        std::fs::write(home.join("auth.json"), "{}").expect("login");
+        assert!(since().is_some_and(|ms| ms > 0));
+
+        let others = [
+            own.clone(),
+            extra.clone(),
+            base.join("Cindy").join("codex-home"),
+            dir.path().join(".codex-cindy-owner-id"),
+        ];
+        for other in &others {
+            std::fs::create_dir_all(other).expect("mkdir");
+            std::fs::write(other.join("auth.json"), "{}").expect("other login");
+            assert_eq!(since(), None, "{other:?}");
+            std::fs::remove_file(other.join("auth.json")).expect("sign out");
+            assert!(since().is_some(), "{other:?}");
+        }
+
+        for (store, counts) in [("keyring", false), ("auto", false), ("file", true)] {
+            let config = format!("cli_auth_credentials_store = \"{store}\"\n");
+            std::fs::write(own.join("config.toml"), config).expect("config");
+            assert_eq!(since().is_some(), counts, "{store}");
+        }
+
+        // An additional account never stands for the device, even when it is the only login left.
+        std::fs::rename(home.join("auth.json"), extra.join("auth.json")).expect("move");
+        let extra_log = extra.join("sessions/rollout-2.jsonl");
+        assert_eq!(codex_login_shared_since(&extra_log, &own), None);
     }
 }

@@ -399,6 +399,7 @@ pub fn tail_file_incremental_cached(
     // Refresh Cindy Codex login-sharing status once per incremental read pass (not per line)
     // so account switches or auth.json relinks take effect immediately while keeping path checks cached.
     ctx.codex_shared_since_ms = None;
+    ctx.codex_login = None;
 
     file.seek(SeekFrom::Start(start_offset))?;
     let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, file);
@@ -415,6 +416,8 @@ pub fn tail_file_incremental_cached(
     let mut pending_rates: Vec<ObservedRateLimitWindow> = Vec::new();
     let mut pending_titles: Vec<SessionTitleRecord> = Vec::new();
     let mut latest_balance: Option<(ProviderBalanceSnapshot, Option<i64>)> = None;
+    // Account of `latest_balance`, if known. Such a balance needs no cycle to tell whose it is.
+    let mut balance_account_key: Option<String> = None;
 
     loop {
         raw_buf.clear();
@@ -454,7 +457,7 @@ pub fn tail_file_incremental_cached(
                 })
             });
             if !parsed.rate_limits.is_empty() {
-                if parsed.balance.is_none() {
+                if parsed.balance.is_none() && balance_account_key.is_none() {
                     if let Some((obs_ms, new_reset, dur_ms)) = line_long_cycle {
                         let tol_ms = if dur_ms <= 8 * 86_400_000 {
                             60_000
@@ -525,6 +528,7 @@ pub fn tail_file_incremental_cached(
                     .is_none_or(|(prev, _)| bal.fetched_at_ms >= prev.fetched_at_ms);
                 if is_newer {
                     latest_balance = Some((bal, bal_cycle));
+                    balance_account_key.clone_from(&ctx.quota_account_key);
                 }
             }
         }
@@ -569,7 +573,11 @@ pub fn tail_file_incremental_cached(
                 &batch_titles,
             )?;
             if let Some((bal, bal_cycle)) = latest_balance.take() {
-                let _ = storage.upsert_provider_balance_for_cycle_if_newer(&bal, bal_cycle);
+                let _ = storage.upsert_logged_balance_if_newer(
+                    &bal,
+                    bal_cycle,
+                    balance_account_key.take().as_deref(),
+                );
             }
             events_inserted += outcome.inserted;
             events_deduplicated += outcome.deduplicated;
@@ -616,7 +624,11 @@ pub fn tail_file_incremental_cached(
             &pending_titles,
         )?;
         if let Some((bal, bal_cycle)) = latest_balance.take() {
-            let _ = storage.upsert_provider_balance_for_cycle_if_newer(&bal, bal_cycle);
+            let _ = storage.upsert_logged_balance_if_newer(
+                &bal,
+                bal_cycle,
+                balance_account_key.take().as_deref(),
+            );
         }
         events_inserted += outcome.inserted;
         events_deduplicated += outcome.deduplicated;
@@ -1435,5 +1447,54 @@ mod tests {
             pass3.rate_limits_updated, 1,
             "re-sharing auth.json must resume attributing quotas to own account"
         );
+    }
+
+    #[test]
+    fn codex_readings_carry_the_fingerprint_of_the_login_in_use() {
+        use crate::providers::codex_login::tests::auth_json;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join(".codex");
+        let log = home.join("sessions").join("rollout-login.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).expect("sessions");
+        let parser = crate::providers::codex::CodexParser::with_own_home(home.clone());
+        let storage = Storage::open_in_memory().expect("db");
+        let dev = storage.local_device().expect("dev").device_id;
+        let mut cache = TailCache::default();
+        let mut read = |year: u32, balance: u32| {
+            let line = format!(
+                r#"{{"timestamp":"{year}-01-01T00:00:00Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"secondary":{{"used_percent":12.0,"window_minutes":10080,"resets_at":4102462800}},"credits":{{"has_credits":true,"balance":"{balance}"}}}}}}}}"#
+            );
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .and_then(|mut f| writeln!(f, "{line}"))
+                .expect("append");
+            tail_file_incremental_cached(
+                &storage,
+                &parser,
+                &log,
+                &dev,
+                CursorLookup::QueryStorage,
+                Some(&mut cache),
+            )
+            .expect("tail");
+            let limits = storage.list_observed_rate_limits().expect("limits");
+            assert_eq!(limits.len(), 1);
+            let envelope = storage.build_sync_envelope_v1(0, 4_070_908_800_000).expect("envelope");
+            let credits = &envelope.payg_snapshots[0];
+            assert_eq!(credits.total_balance_micro, Some(i64::from(balance) * 1_000_000));
+            assert_eq!(credits.account_key, limits[0].account_key);
+            limits[0].account_key.clone()
+        };
+
+        assert_eq!(read(2090, 5), None, "signed out");
+        std::fs::write(home.join("auth.json"), auth_json("ws", "me", "secret")).expect("login");
+        let mine = read(2091, 4).expect("fingerprint");
+        assert_eq!(read(2092, 3), Some(mine.clone()));
+        std::fs::remove_file(home.join("auth.json")).expect("sign out");
+        std::fs::write(home.join("auth.json"), auth_json("ws", "someone-else", "x")).expect("login");
+        assert!(read(2093, 2).is_some_and(|key| key != mine));
     }
 }

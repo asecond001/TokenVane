@@ -5,6 +5,7 @@ pub mod claude_cli;
 pub mod cli_login;
 pub mod claude_code;
 pub mod codex;
+pub mod codex_login;
 pub mod compatible_common;
 pub mod custom_compatible;
 pub mod deepseek_harness;
@@ -84,6 +85,10 @@ pub struct FileParseContext {
     pub is_cindy_private_log: Option<bool>,
     /// Cached result of `cindy::codex_login_shared_since` computed once in `init_context`.
     pub codex_shared_since_ms: Option<Option<i64>>,
+    /// Cached Codex login of the home this file is in, looked up once per read pass.
+    pub codex_login: Option<Option<codex_login::CodexLogin>>,
+    /// Account the quota reading of the last parsed line belongs to, if known.
+    pub quota_account_key: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

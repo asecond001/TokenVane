@@ -12,7 +12,7 @@ use tokvane_core::domain::{
 
 use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
-    cindy, compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
+    cindy, codex_login, compute_tps, extract_text_from_content, get_i64, now_ms, parse_timestamp_ms,
     provider_probe_dir, strip_ansi_codes, user_home_dir, CodexRawTotals, FileParseContext,
     ParsedLineResult, ProviderLogParser,
 };
@@ -497,7 +497,7 @@ impl CodexParser {
     }
 
     /// Whether a quota reading logged at `read_at_ms` belongs to the user's own Codex account. In
-    /// Cindy's logs that takes a login shared since before the reading, so an undated one never counts.
+    /// Cindy's logs that takes a login in use since before the reading, so an undated one never counts.
     fn is_own_quota(&self, ctx: &mut FileParseContext, read_at_ms: Option<i64>) -> bool {
         let is_private = *ctx
             .is_cindy_private_log
@@ -708,7 +708,7 @@ impl CodexParser {
                     return None;
                 }
 
-                let (rate_limits, balance) = if self.is_own_quota(ctx, logged_at_ms) {
+                let (mut rate_limits, balance) = if self.is_own_quota(ctx, logged_at_ms) {
                         (
                             extract_rate_limits(payload, ts_ms),
                             extract_codex_credits(payload, ts_ms),
@@ -716,6 +716,21 @@ impl CodexParser {
                     } else {
                         Default::default()
                     };
+                ctx.quota_account_key = if rate_limits.is_empty() && balance.is_none() {
+                    None
+                } else {
+                    let login = ctx
+                        .codex_login
+                        .get_or_insert_with(|| codex_login::login_for_log(Path::new(&ctx.file_path)));
+                    login
+                        .as_ref()
+                        .zip(logged_at_ms)
+                        .and_then(|(login, at)| login.account_key_at(at))
+                        .map(str::to_string)
+                };
+                for rl in &mut rate_limits {
+                    rl.account_key.clone_from(&ctx.quota_account_key);
+                }
                 if let Some((reset_ms, used_pct)) = rate_limits.iter().find_map(|rl| {
                     tokvane_core::account_quota::informative_long_cycle_reset_ms(rl)
                         .map(|r| (r, rl.used_percent))

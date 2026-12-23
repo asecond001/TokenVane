@@ -344,10 +344,22 @@ impl Storage {
         balance: &ProviderBalanceSnapshot,
         cycle_reset_ms: Option<i64>,
     ) -> CoreResult<()> {
+        self.upsert_logged_balance_if_newer(balance, cycle_reset_ms, None)
+    }
+
+    /// Store a balance read from a log. Without an `account_key` its cycle tells whose it is.
+    pub fn upsert_logged_balance_if_newer(
+        &self,
+        balance: &ProviderBalanceSnapshot,
+        cycle_reset_ms: Option<i64>,
+        account_key: Option<&str>,
+    ) -> CoreResult<()> {
+        let cycle_reset_ms = cycle_reset_ms.filter(|_| account_key.is_none());
         self.with_conn_mut(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let is_clear = balance.currency.eq_ignore_ascii_case("CREDITS_NONE");
-            if crate::account_quota::is_matched_by_cycle(&balance.provider_id)
+            if account_key.is_none()
+                && crate::account_quota::is_matched_by_cycle(&balance.provider_id)
                 && super::subscriptions::unkeyed_balance_conflicts_with_newer_cycle_conn(
                     &tx,
                     &balance.provider_id,
@@ -363,7 +375,7 @@ impl Storage {
                     provider_id, currency, total_balance_micro, granted_balance_micro,
                     topped_up_balance_micro, daily_quota_used_micro, daily_quota_limit_micro,
                     fetched_at_ms, account_key, cycle_reset_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9)
                 ON CONFLICT(provider_id) DO UPDATE SET
                     currency = excluded.currency,
                     total_balance_micro = excluded.total_balance_micro,
@@ -372,7 +384,7 @@ impl Storage {
                     daily_quota_used_micro = excluded.daily_quota_used_micro,
                     daily_quota_limit_micro = excluded.daily_quota_limit_micro,
                     fetched_at_ms = excluded.fetched_at_ms,
-                    account_key = NULL,
+                    account_key = excluded.account_key,
                     cycle_reset_ms = excluded.cycle_reset_ms
                 WHERE excluded.fetched_at_ms >= provider_balances.fetched_at_ms
                 "#,
@@ -386,6 +398,7 @@ impl Storage {
                     if is_clear { None } else { balance.daily_quota_limit_micro },
                     balance.fetched_at_ms,
                     cycle_reset_ms,
+                    account_key,
                 ],
             )?;
             if changed > 0 {

@@ -1313,10 +1313,18 @@ pub(super) fn upsert_rate_limit_conn(
     }
     maybe_tombstone_balance_on_cycle_switch(conn, obs)?;
 
-    // Prevent stale unkeyed weekly/monthly window aliases (`secondary/10080` vs `primary/10080` vs `7d`)
+    // A balance of another or an unknown account must not pass for one of the account known now.
+    if obs.account_key.is_some() && is_matched_by_cycle(&obs.provider_id) {
+        conn.execute(
+            "DELETE FROM provider_balances WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NOT ?2 AND fetched_at_ms < ?3",
+            params![obs.provider_id, obs.account_key, obs.observed_at_ms],
+        )?;
+    }
+
+    // Prevent stale weekly/monthly window aliases (`secondary/10080` vs `primary/10080` vs `7d`)
     // of the same logical pool from coexisting in `observed_rate_limits` across either forward
     // switches or reverse-order scans, while keeping distinct pool-qualified windows separate.
-    if obs.account_key.is_none() && is_matched_by_cycle(&obs.provider_id) {
+    if is_matched_by_cycle(&obs.provider_id) {
         if let Some(obs_pool) =
             crate::account_quota::long_cycle_pool_key(&obs.window_name, obs.window_minutes)
         {
@@ -1324,11 +1332,11 @@ pub(super) fn upsert_rate_limit_conn(
                 r#"
                 SELECT window_name, window_minutes, observed_at_ms
                 FROM observed_rate_limits
-                WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS NULL
+                WHERE LOWER(provider_id) = LOWER(?1) AND account_key IS ?2
                 "#,
             )?;
             let existing_long: Vec<(String, Option<i64>, i64)> = stmt
-                .query_map(params![obs.provider_id], |r| {
+                .query_map(params![obs.provider_id, obs.account_key], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -1346,8 +1354,8 @@ pub(super) fn upsert_rate_limit_conn(
                     && prev_ms <= obs.observed_at_ms
                 {
                     conn.execute(
-                        "DELETE FROM observed_rate_limits WHERE LOWER(provider_id) = LOWER(?1) AND window_name = ?2 AND account_key IS NULL",
-                        params![obs.provider_id, wname],
+                        "DELETE FROM observed_rate_limits WHERE LOWER(provider_id) = LOWER(?1) AND window_name = ?2 AND account_key IS ?3",
+                        params![obs.provider_id, wname, obs.account_key],
                     )?;
                 }
             }
