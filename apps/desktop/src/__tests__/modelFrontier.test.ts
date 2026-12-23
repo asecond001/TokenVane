@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildModelComparison,
+  applyPriceBasis,
   buildProviderComparison,
   priceForBasis,
   type ModelComparisonRow,
 } from '../lib/modelComparison';
+import { formatCost } from '../lib/format';
 import type { ModelSpeedStats, ModelStatRow, ModelStatsReport, SpeedLatencyReport } from '../types/ipc';
 
 function statRow(overrides: Partial<ModelStatRow>): ModelStatRow {
@@ -90,6 +92,48 @@ describe('model comparison data', () => {
     });
     const empty = { ...withoutPlan, total_tokens: 0 } as ModelComparisonRow;
     expect(priceForBasis(empty, 'actual')).toBeNull();
+  });
+
+  it('leaves models without a price out of the provider average', () => {
+    const models = report([
+      statRow({ total_tokens: 1_000_000, list_cost_micro_usd: 2_000_000, estimated_cost_micro_usd: 1_000_000 }),
+      statRow({ model_id: 'unpriced', total_tokens: 9_000_000 }),
+    ]);
+    const rows = buildModelComparison(models, undefined);
+    const providers = buildProviderComparison(rows, undefined, models);
+    expect(providers[0].total_tokens).toBe(10_000_000);
+    expect(applyPriceBasis(providers, 'list')[0]).toMatchObject({
+      cost_per_m_micro_usd: 2_000_000,
+      price_partial: true,
+    });
+    expect(applyPriceBasis(providers, 'actual')[0].cost_per_m_micro_usd).toBe(1_000_000);
+    expect(applyPriceBasis(rows, 'list').map((r) => r.cost_per_m_micro_usd)).toEqual([null, 2_000_000]);
+  });
+
+  it('prices providers on the same basis as their models', () => {
+    const models = report([
+      statRow({
+        total_tokens: 1_000_000,
+        estimated_cost_micro_usd: 2_000_000,
+        list_cost_micro_usd: 6_000_000,
+        subscription_cost_micro_usd: 20_000,
+      }),
+      statRow({
+        model_id: 'second-model',
+        total_tokens: 3_000_000,
+        estimated_cost_micro_usd: 2_000_000,
+        list_cost_micro_usd: 6_000_000,
+        subscription_cost_micro_usd: 20_600,
+      }),
+    ]);
+    const providers = buildProviderComparison(buildModelComparison(models, undefined), undefined, models);
+    const price = (basis: 'list' | 'actual' | 'subscription') =>
+      applyPriceBasis(providers, basis)[0].cost_per_m_micro_usd;
+    expect(price('list')).toBe(3_000_000);
+    expect(price('actual')).toBe(1_000_000);
+    expect(price('subscription')).toBeCloseTo(10_150);
+    expect(formatCost(10_150, 'USD', '7', 4)).toBe('$0.0102');
+    expect(formatCost(140_000, 'USD', '7', 4)).toBe('$0.1400');
   });
 
   it('carries the speed caliber of each model', () => {

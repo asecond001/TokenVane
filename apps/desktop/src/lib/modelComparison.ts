@@ -21,6 +21,8 @@ export interface ModelComparisonRow {
   list_cost_micro_usd: number;
   /** Prorated subscription fee allocated to this model; `null` without a paid plan. */
   subscription_cost_micro_usd: number | null;
+  /** Tokens of models without a known price, which a blended price must leave out. */
+  unpriced_tokens: { list: number; actual: number };
   /** List price per 1M output tokens from the effective pricing entry. */
   output_price_per_m_micro_usd: number | null;
   cache_hit_ratio: number | null;
@@ -43,6 +45,10 @@ export interface ProviderComparisonRow {
   token_share: number;
   cache_saved_micro_usd: number;
   cost_per_m_micro_usd: number | null;
+  list_cost_micro_usd: number;
+  /** Sum of the fees allocated to its models; `null` without a paid plan. */
+  subscription_cost_micro_usd: number | null;
+  unpriced_tokens: { list: number; actual: number };
   cache_hit_ratio: number | null;
   mean_tps: number | null;
   p95_tps: number | null;
@@ -94,6 +100,11 @@ export function buildModelComparison(
       cost_per_m_micro_usd: costPerMillion(m.estimated_cost_micro_usd, m.total_tokens),
       list_cost_micro_usd: m.list_cost_micro_usd,
       subscription_cost_micro_usd: m.subscription_cost_micro_usd,
+      // A catalog entry of zero means free; no entry and no cost means the price is unknown.
+      unpriced_tokens: {
+        list: m.effective_pricing || m.list_cost_micro_usd > 0 ? 0 : m.total_tokens,
+        actual: m.effective_pricing || m.estimated_cost_micro_usd > 0 ? 0 : m.total_tokens,
+      },
       output_price_per_m_micro_usd: positiveOrNull(m.effective_pricing?.output_per_m_micro_usd),
       cache_hit_ratio: cacheHitRatio(m),
       mean_tps: positiveOrNull(s?.mean_tps ?? m.avg_output_tps),
@@ -120,6 +131,7 @@ export function buildModelComparison(
       cost_per_m_micro_usd: null,
       list_cost_micro_usd: 0,
       subscription_cost_micro_usd: null,
+      unpriced_tokens: { list: 0, actual: 0 },
       output_price_per_m_micro_usd: null,
       cache_hit_ratio: null,
       mean_tps: positiveOrNull(s.mean_tps),
@@ -170,6 +182,9 @@ export function buildProviderComparison(
       token_share: 0,
       cache_saved_micro_usd: 0,
       cost_per_m_micro_usd: null,
+      list_cost_micro_usd: 0,
+      subscription_cost_micro_usd: null,
+      unpriced_tokens: { list: 0, actual: 0 },
       cache_hit_ratio: null,
       mean_tps: null,
       p95_tps: null,
@@ -181,6 +196,13 @@ export function buildProviderComparison(
     g.total_tokens += r.total_tokens;
     g.cost_micro_usd += r.cost_micro_usd;
     g.cache_saved_micro_usd += r.cache_saved_micro_usd;
+    g.list_cost_micro_usd += r.list_cost_micro_usd;
+    g.unpriced_tokens.list += r.unpriced_tokens.list;
+    g.unpriced_tokens.actual += r.unpriced_tokens.actual;
+    if (r.subscription_cost_micro_usd !== null) {
+      g.subscription_cost_micro_usd =
+        (g.subscription_cost_micro_usd ?? 0) + r.subscription_cost_micro_usd;
+    }
     grouped.set(r.provider_id, g);
   }
 
@@ -225,13 +247,32 @@ export function sortComparisonRows<T extends Record<ComparisonSortKey, number | 
   });
 }
 
-/** Price basis for the per-1M-token column of the model comparison table. */
+/** Price basis for the per-1M-token columns of the comparison tables. */
 export type PriceBasis = 'list' | 'actual' | 'subscription';
 
-export const PRICE_BASIS_OPTIONS: Array<{ id: PriceBasis; label: string }> = [
-  { id: 'list', label: 'API 标价' },
-  { id: 'actual', label: 'API 实付' },
-  { id: 'subscription', label: '订阅摊销' },
+/** `decimals` is set where prices are too small to tell apart at the default precision. */
+export const PRICE_BASIS_OPTIONS: Array<{
+  id: PriceBasis;
+  label: string;
+  hint: string;
+  decimals?: number;
+}> = [
+  {
+    id: 'list',
+    label: 'API 标价',
+    hint: '按目录标价、不计缓存折扣，把输入和输出费用合并后平均到每百万 Token，所以不一定等于目录里的单价。',
+  },
+  {
+    id: 'actual',
+    label: 'API 实付',
+    hint: '计入缓存折扣后，把输入和输出费用合并后平均到每百万 Token。',
+  },
+  {
+    id: 'subscription',
+    label: '订阅摊销',
+    hint: '先按各模型的 API 等效费用占比分摊所选时段的订阅费，再折算成每百万 Token 均价。灰色价格没有对应的订阅费，按 API 实付计算。',
+    decimals: 4,
+  },
 ];
 
 export interface BasisPrice {
@@ -241,9 +282,17 @@ export interface BasisPrice {
   basis: PriceBasis;
 }
 
-/** Cost per 1M tokens under `basis`; `null` when the row has no tokens or no price. */
-export function priceForBasis(row: ModelComparisonRow, basis: PriceBasis): BasisPrice | null {
-  if (row.total_tokens <= 0) return null;
+type PricedRow = Pick<
+  ModelComparisonRow,
+  | 'total_tokens'
+  | 'cost_micro_usd'
+  | 'list_cost_micro_usd'
+  | 'subscription_cost_micro_usd'
+  | 'unpriced_tokens'
+>;
+
+/** Input and output cost combined per 1M tokens under `basis`; `null` when the row has no tokens or no price. */
+export function priceForBasis(row: PricedRow, basis: PriceBasis): BasisPrice | null {
   let cost: number;
   let used: PriceBasis = basis;
   if (basis === 'list') {
@@ -254,6 +303,25 @@ export function priceForBasis(row: ModelComparisonRow, basis: PriceBasis): Basis
     cost = row.cost_micro_usd;
     used = 'actual';
   }
-  if (!(cost > 0)) return null;
-  return { per_m_micro_usd: (cost / row.total_tokens) * 1_000_000, basis: used };
+  // Fees cover all usage; API prices only cover the models that have one.
+  const tokens = row.total_tokens - (used === 'subscription' ? 0 : row.unpriced_tokens[used]);
+  if (!(cost > 0) || tokens <= 0) return null;
+  return { per_m_micro_usd: (cost / tokens) * 1_000_000, basis: used };
+}
+
+/** Re-prices rows under `basis`, flagging those that fell back to `actual` or leave out unpriced models. */
+export function applyPriceBasis<T extends PricedRow>(
+  rows: T[],
+  basis: PriceBasis
+): Array<T & { cost_per_m_micro_usd: number | null; price_fallback: boolean; price_partial: boolean }> {
+  return rows.map((row) => {
+    const price = priceForBasis(row, basis);
+    return {
+      ...row,
+      cost_per_m_micro_usd: price?.per_m_micro_usd ?? null,
+      price_fallback: price !== null && price.basis !== basis,
+      price_partial:
+        price !== null && price.basis !== 'subscription' && row.unpriced_tokens[price.basis] > 0,
+    };
+  });
 }

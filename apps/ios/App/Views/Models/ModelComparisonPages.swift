@@ -169,8 +169,9 @@ struct ModelCostView: View {
                 CardList {
                     ValueRow(title: L10n.tr("models.cost.saved", default: "缓存节省"), value: store.money(report?.totalCacheSavedMicroUsd ?? 0))
                     if let cheapest, let price = cheapest.costPerMMicroUsd {
-                        ValueRow(title: L10n.tr("models.highlight.cheapest", default: "每百万 Token 最便宜"), detail: cheapest.modelId,
-                                 value: store.price(price))
+                        ValueRow(title: L10n.tr("models.highlight.cheapest", default: "每百万 Token 均价最低"),
+                                 detail: "\(cheapest.modelId) · \(PriceBasis.actual.label)",
+                                 value: store.price(price, basis: .actual))
                     }
                 }
                 if !allocations.isEmpty {

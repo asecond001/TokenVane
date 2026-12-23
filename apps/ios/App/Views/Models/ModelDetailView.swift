@@ -63,9 +63,9 @@ struct ModelDetailView: View {
                 ForEach(PriceBasis.allCases) { basis in
                     if let price = ModelComparisonBuilder.priceForBasis(row: comparison, basis: basis), price.basis == basis {
                         ValueRow(
-                            title: L10n.tr("models.sort.cost_per_m", default: "每百万 Token"),
+                            title: L10n.tr("models.sort.cost_per_m", default: "每百万 Token 均价"),
                             detail: basis.label,
-                            value: store.price(price.perMMicroUsd)
+                            value: store.price(price.perMMicroUsd, basis: basis)
                         )
                     }
                 }

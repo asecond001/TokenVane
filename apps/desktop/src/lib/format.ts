@@ -37,16 +37,18 @@ export function convertMicroUsd(
 export function formatCost(
   microUsd: number,
   currency: CurrencyCode,
-  usdToCnyRateStr: string
+  usdToCnyRateStr: string,
+  /** Fixed number of decimals; by default 2, or 4 for amounts below one cent. */
+  decimals?: number
 ): string {
   const amount = convertMicroUsd(microUsd, currency, usdToCnyRateStr);
   const symbol = currency === 'CNY' ? '¥' : '$';
-  if (Math.abs(amount) > 0 && Math.abs(amount) < 0.01) {
+  if (decimals === undefined && Math.abs(amount) > 0 && Math.abs(amount) < 0.01) {
     return `${symbol}${amount.toFixed(4)}`;
   }
   return `${symbol}${amount.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: decimals ?? 2,
+    maximumFractionDigits: decimals ?? 2,
   })}`;
 }
 

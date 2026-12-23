@@ -101,6 +101,18 @@ public enum PriceBasis: String, CaseIterable, Identifiable, Sendable {
         case .subscription: return L10n.tr("models.frontier.basis_subscription", default: "订阅分摊")
         }
     }
+
+    /// What the per-1M price means; it blends input and output, so it is not a catalog price.
+    public var hint: String {
+        switch self {
+        case .list: return L10n.tr("models.price.hint_list", default: "按目录标价、不计缓存折扣，把输入和输出费用合并后平均，所以不一定等于目录里的单价。")
+        case .actual: return L10n.tr("models.price.hint_actual", default: "计入缓存折扣后，把输入和输出费用合并后平均。")
+        case .subscription: return L10n.tr("models.price.hint_subscription", default: "先按各模型的 API 等效费用占比分摊所选时段的订阅费，再折算成每百万 Token 均价。")
+        }
+    }
+
+    /// Allocated fees are often a few cents or less per 1M tokens, too close together at the usual precision.
+    public var priceDecimals: Int? { self == .subscription ? 4 : nil }
 }
 
 public struct BasisPrice: Equatable, Sendable {
@@ -127,7 +139,7 @@ public enum ComparisonSortKey: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .costMicroUsd: return L10n.tr("models.sort.cost", default: "等效费用")
         case .totalTokens: return L10n.tr("models.sort.tokens", default: "Token 用量")
-        case .costPerMMicroUsd: return L10n.tr("models.sort.cost_per_m", default: "每百万 Token")
+        case .costPerMMicroUsd: return L10n.tr("models.sort.cost_per_m", default: "每百万 Token 均价")
         case .meanTps: return L10n.tr("models.sort.tps", default: "平均速率")
         case .avgTtftMs: return L10n.tr("models.sort.ttft", default: "首字延迟")
         case .cacheHitRatio: return L10n.tr("models.sort.cache", default: "缓存命中")

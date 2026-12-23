@@ -181,7 +181,7 @@ function alignSeriesValues(series: TrendSeries, buckets: number[]): number[] {
   return buckets.map((ts) => byBucket.get(ts) ?? 0);
 }
 
-function DeltaBadge({ pct, prefix = '较昨日' }: { pct: number | null | undefined; prefix?: string }) {
+function DeltaBadge({ pct, prefix = '较昨日同期' }: { pct: number | null | undefined; prefix?: string }) {
   if (pct === null || pct === undefined || !Number.isFinite(pct)) {
     return (
       <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>

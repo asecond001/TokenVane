@@ -921,6 +921,153 @@ fn overview_today_shares_remain_fixed_across_time_ranges() {
 }
 
 #[test]
+fn overview_today_delta_compares_with_yesterday_up_to_the_same_time() {
+    let storage = Storage::open_in_memory().expect("in-memory");
+    let local_dev = storage.local_device().expect("local device").device_id;
+    let (today_start_ms, _) = local_day_bounds_ms(1_794_800_000_000, 480);
+    let now_ms = today_start_ms + 2 * HOUR_MS + HOUR_MS / 4; // 02:15
+    let yesterday = today_start_ms - DAY_MS;
+    let minute = HOUR_MS / 60;
+
+    let event = |id: &str, timestamp_ms: i64, tokens: i64| NormalizedUsageEvent {
+        event_id: compute_event_id("codex", "s", id, timestamp_ms),
+        device_id: local_dev.clone(),
+        provider_id: "codex".to_string(),
+        session_id: "s".to_string(),
+        project_label: "proj".to_string(),
+        model_id: "gpt-5.3-codex".to_string(),
+        timestamp_ms,
+        input_tokens: tokens,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        observable_only: false,
+        duration_ms: None,
+        ttft_ms: None,
+        output_tps: None,
+        estimated_cost_micro_usd: 0,
+        cache_saved_micro_usd: 0,
+    };
+    storage
+        .ingest_events_with_cursor(
+            &[
+                event("day-before", yesterday - minute, 50_000),
+                event("whole-hour", yesterday + HOUR_MS, 600),
+                event("before-cutoff", yesterday + 2 * HOUR_MS + 10 * minute, 400),
+                event("after-cutoff", yesterday + 2 * HOUR_MS + 20 * minute, 7_000),
+                event("evening", yesterday + 20 * HOUR_MS, 90_000),
+                event("today", today_start_ms + HOUR_MS, 1_500),
+            ],
+            None,
+            &[],
+        )
+        .expect("ingest");
+
+    let filter = |device_id: Option<&str>| AnalyticsFilter {
+        start_ms: today_start_ms,
+        end_ms: now_ms,
+        provider_id: None,
+        device_id: device_id.map(str::to_string),
+        tz_offset_minutes: 480,
+        all_time: false,
+    };
+    // Raw events put the cutoff at the minute: 1,500 today against 600 + 400.
+    let local = storage.query_overview(&filter(None), now_ms).expect("local");
+    assert!((local.today_tokens_delta_pct.expect("delta") - 50.0).abs() < 1e-6);
+
+    // A device with hourly totals only: a quarter of the 02:00 hour has passed.
+    storage
+        .with_conn(|conn| {
+            for (bucket, tokens) in [
+                (yesterday + HOUR_MS, 500),
+                (yesterday + 2 * HOUR_MS, 2_000),
+                (yesterday + 20 * HOUR_MS, 90_000),
+                (today_start_ms + HOUR_MS, 2_000),
+            ] {
+                conn.execute(
+                    "INSERT INTO usage_hourly_rollups (
+                        device_id, provider_id, model_id, bucket_start_ms, request_count,
+                        observable_step_count, input_tokens, output_tokens, cache_read_tokens,
+                        cache_write_tokens, reasoning_tokens, estimated_cost_micro_usd,
+                        cache_saved_micro_usd, total_duration_ms, tps_sample_count, tps_sum,
+                        max_output_tps, updated_at_ms
+                    ) VALUES ('remote', 'codex', 'm', ?1, 1, 0, ?2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+                    rusqlite::params![bucket, tokens],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("remote rollups");
+    let remote = storage.query_overview(&filter(Some("remote")), now_ms).expect("remote");
+    assert!((remote.today_tokens_delta_pct.expect("delta") - 100.0).abs() < 1e-6);
+
+    // Both together: 3,500 today against 1,000 + 1,000.
+    let all = storage.query_overview(&filter(None), now_ms).expect("all");
+    assert!((all.today_tokens_delta_pct.expect("delta") - 75.0).abs() < 1e-6);
+}
+
+#[test]
+fn overview_today_delta_covers_equal_windows_in_half_hour_time_zones() {
+    let storage = Storage::open_in_memory().expect("in-memory");
+    let device_id = storage.local_device().expect("local device").device_id;
+    let tz_offset_minutes = 330; // UTC+05:30: midnight falls inside an hourly bucket
+    let (today_start_ms, _) = local_day_bounds_ms(1_794_800_000_000, tz_offset_minutes);
+    let minute = HOUR_MS / 60;
+
+    // The same usage on both days, around midnight and before the cutoff, must read as no change.
+    let mut events = Vec::new();
+    for day_start in [today_start_ms - DAY_MS, today_start_ms] {
+        for (offset_min, tokens) in [(-10, 900), (5, 100), (45, 300)] {
+            let timestamp_ms = day_start + offset_min * minute;
+            events.push(NormalizedUsageEvent {
+                event_id: compute_event_id("codex", "s", "m", timestamp_ms),
+                device_id: device_id.clone(),
+                provider_id: "codex".to_string(),
+                session_id: "s".to_string(),
+                project_label: "proj".to_string(),
+                model_id: "gpt-5.3-codex".to_string(),
+                timestamp_ms,
+                input_tokens: tokens,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                observable_only: false,
+                duration_ms: None,
+                ttft_ms: None,
+                output_tps: None,
+                estimated_cost_micro_usd: tokens * 10,
+                cache_saved_micro_usd: 0,
+            });
+        }
+    }
+    let ingest = |events: &[NormalizedUsageEvent]| {
+        storage.ingest_events_with_cursor(events, None, &[]).expect("ingest");
+    };
+    let overview = |now_ms: i64| {
+        let filter = AnalyticsFilter {
+            start_ms: today_start_ms,
+            end_ms: now_ms,
+            provider_id: None,
+            device_id: None,
+            tz_offset_minutes,
+            all_time: false,
+        };
+        storage.query_overview(&filter, now_ms).expect("overview")
+    };
+
+    // 00:10, in the bucket that holds midnight, then 00:50, one bucket later.
+    ingest(&events[..5]);
+    let first_bucket = overview(today_start_ms + 10 * minute);
+    assert!(first_bucket.today_tokens_delta_pct.expect("tokens").abs() < 1e-6);
+    ingest(&events[5..]);
+    let next_bucket = overview(today_start_ms + 50 * minute);
+    assert!(next_bucket.today_tokens_delta_pct.expect("tokens").abs() < 1e-6);
+    assert!(next_bucket.today_cost_delta_pct.expect("cost").abs() < 1e-6);
+}
+
+#[test]
 fn overview_series_zero_fills_gaps_and_active_sessions_resolve_titles() {
     let storage = Storage::open_in_memory().expect("in-memory");
     let dev_id = storage.local_device().expect("device").device_id;

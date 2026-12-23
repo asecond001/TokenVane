@@ -19,6 +19,7 @@ private final class FormatterCache: @unchecked Sendable {
     private lazy var currency1Formatter: NumberFormatter = makeCurrencyFormatter(decimals: 1)
     private lazy var currency2Formatter: NumberFormatter = makeCurrencyFormatter(decimals: 2)
     private lazy var currency3Formatter: NumberFormatter = makeCurrencyFormatter(decimals: 3)
+    private lazy var currency4Formatter: NumberFormatter = makeCurrencyFormatter(decimals: 4)
 
     private lazy var bucketDateFormatter: DateFormatter = makeDateFormatter("MM-dd")
     private lazy var bucketDateTimeFormatter: DateFormatter = makeDateFormatter("MM-dd HH:mm")
@@ -35,6 +36,7 @@ private final class FormatterCache: @unchecked Sendable {
         f.groupingSize = 3
         f.minimumFractionDigits = decimals
         f.maximumFractionDigits = decimals
+        f.roundingMode = .halfUp
         return f
     }
 
@@ -58,6 +60,7 @@ private final class FormatterCache: @unchecked Sendable {
         switch decimals {
         case 1: formatter = currency1Formatter
         case 3: formatter = currency3Formatter
+        case 4: formatter = currency4Formatter
         default: formatter = currency2Formatter
         }
         return formatter.string(from: NSNumber(value: value)) ?? String(format: "%.\(decimals)f", value)
@@ -117,7 +120,11 @@ public enum TokenVaneFormatters {
         currency: String,
         rateString: String
     ) -> Double {
-        let usd = Double(microUsd) / 1_000_000.0
+        convertMicroUsd(Double(microUsd), currency: currency, rateString: rateString)
+    }
+
+    private static func convertMicroUsd(_ microUsd: Double, currency: String, rateString: String) -> Double {
+        let usd = microUsd / 1_000_000.0
         if currency.uppercased() == "CNY" {
             return usd * exchangeRate(from: rateString)
         }
@@ -129,12 +136,24 @@ public enum TokenVaneFormatters {
         currency: String,
         rateString: String
     ) -> String {
+        formatCurrency(microUsd: Double(microUsd), currency: currency, rateString: rateString)
+    }
+
+    /// Takes fractions of a micro-dollar, so a computed price is rounded only once.
+    public static func formatCurrency(
+        microUsd: Double,
+        currency: String,
+        rateString: String,
+        decimals fixedDecimals: Int? = nil
+    ) -> String {
         let amount = convertMicroUsd(microUsd, currency: currency, rateString: rateString)
         let symbol = currency.uppercased() == "CNY" ? "¥" : "$"
         let absAmount = abs(amount)
         let sign = (amount < 0 && absAmount >= 0.00005) ? "-" : ""
         let decimals: Int
-        if absAmount >= 100.0 {
+        if let fixedDecimals {
+            decimals = fixedDecimals
+        } else if absAmount >= 100.0 {
             decimals = 1
         } else if absAmount >= 1.0 || absAmount < 0.0001 {
             decimals = 2

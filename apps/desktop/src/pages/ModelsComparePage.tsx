@@ -16,10 +16,10 @@ import {
 import { ipc } from '../lib/ipc';
 import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 import {
+  applyPriceBasis,
   buildModelComparison,
   buildProviderComparison,
   PRICE_BASIS_OPTIONS,
-  priceForBasis,
   sortComparisonRows,
   type ComparisonSortKey,
   type PriceBasis,
@@ -52,7 +52,7 @@ const VIEWS: Array<{ id: CompareView; label: string }> = [
 const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string }> = [
   { id: 'total_tokens', label: 'Token' },
   { id: 'cost_micro_usd', label: '等效费用' },
-  { id: 'cost_per_m_micro_usd', label: '每百万 Token' },
+  { id: 'cost_per_m_micro_usd', label: '每百万 Token 均价' },
   { id: 'cache_hit_ratio', label: '缓存命中' },
   { id: 'mean_tps', label: '平均速率' },
   { id: 'avg_ttft_ms', label: '首字延迟' },
@@ -167,43 +167,28 @@ function ComparisonView() {
   });
 
   const modelRows = useMemo(() => buildModelComparison(models, speed), [models, speed]);
+  const basisOption =
+    PRICE_BASIS_OPTIONS.find((o) => o.id === priceBasis) ?? PRICE_BASIS_OPTIONS[0];
   const providerRows = useMemo(
-    () => buildProviderComparison(modelRows, speed, models),
-    [modelRows, speed, models]
+    () => applyPriceBasis(buildProviderComparison(modelRows, speed, models), priceBasis),
+    [modelRows, speed, models, priceBasis]
   );
   // Per-1M price under the selected basis; providers without a paid plan fall back to API 实付.
-  const basisRows = useMemo(
-    () =>
-      modelRows.map((r) => {
-        const price = priceForBasis(r, priceBasis);
-        return {
-          ...r,
-          cost_per_m_micro_usd: price?.per_m_micro_usd ?? null,
-          price_fallback: price !== null && price.basis !== priceBasis,
-        };
-      }),
-    [modelRows, priceBasis]
-  );
+  const basisRows = useMemo(() => applyPriceBasis(modelRows, priceBasis), [modelRows, priceBasis]);
   const sortedModels = useMemo(
     () => sortComparisonRows(basisRows, sortKey, sortDesc),
     [basisRows, sortKey, sortDesc]
   );
 
   const bestValue = useMemo(() => {
-    const priced = modelRows.filter((r) => r.cost_per_m_micro_usd !== null && r.total_tokens > 0);
+    // A fallback price is on another basis, so it cannot be the cheapest on this one.
+    const priced = basisRows.filter((r) => r.cost_per_m_micro_usd !== null && !r.price_fallback);
     const cheapest = sortComparisonRows(priced, 'cost_per_m_micro_usd', false)[0] ?? null;
     const fastest = sortComparisonRows(modelRows, 'mean_tps', true)[0] ?? null;
     const snappiest = sortComparisonRows(modelRows, 'avg_ttft_ms', false)[0] ?? null;
     const top = modelRows[0] ?? null;
     return { cheapest, fastest, snappiest, top };
-  }, [modelRows]);
-
-  const basisCheapestKey = useMemo(() => {
-    const priced = basisRows.filter(
-      (r) => r.cost_per_m_micro_usd !== null && r.cost_per_m_micro_usd > 0 && r.total_tokens > 0
-    );
-    return sortComparisonRows(priced, 'cost_per_m_micro_usd', false)[0]?.key ?? null;
-  }, [basisRows]);
+  }, [modelRows, basisRows]);
 
   const providerExtremes = useMemo(() => {
     if (providerRows.length <= 1) {
@@ -213,7 +198,7 @@ function ComparisonView() {
       .filter((p) => p.mean_tps !== null && p.mean_tps > 0)
       .sort((a, b) => (b.mean_tps ?? 0) - (a.mean_tps ?? 0))[0];
     const cheapest = [...providerRows]
-      .filter((p) => p.cost_per_m_micro_usd !== null && p.cost_per_m_micro_usd > 0)
+      .filter((p) => p.cost_per_m_micro_usd !== null && !p.price_fallback)
       .sort((a, b) => (a.cost_per_m_micro_usd ?? 0) - (b.cost_per_m_micro_usd ?? 0))[0];
     return {
       fastestId: fastest?.provider_id ?? null,
@@ -222,7 +207,15 @@ function ComparisonView() {
   }, [providerRows]);
 
   const loading = (modelsLoading && !models) || (speedLoading && !speed);
-  const fmtPerM = (v: number | null) => (v === null ? '—' : formatCost(v, currency, usdToCnyRate));
+  const fmtPrice = (v: number | null) => (v === null ? '—' : formatCost(v, currency, usdToCnyRate));
+  /** A blended price under the selected basis. */
+  const fmtPerM = (v: number | null) =>
+    v === null ? '—' : formatCost(v, currency, usdToCnyRate, basisOption.decimals);
+  const basisTag = (
+    <span className="block text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+      {basisOption.label}
+    </span>
+  );
   const toggleSort = (key: ComparisonSortKey) => {
     if (key === sortKey) {
       setSortDesc((d) => !d);
@@ -249,11 +242,43 @@ function ComparisonView() {
 
   return (
     <div className="space-y-4" data-testid="models-compare-view">
+      {/* One price basis for the headline and both tables */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div
+          className="seg-group"
+          role="radiogroup"
+          aria-label="价格口径"
+        >
+          {PRICE_BASIS_OPTIONS.map((o) => {
+            const active = priceBasis === o.id;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-active={active}
+                onClick={() => setPriceBasis(o.id)}
+                className="seg-pill px-2.5 py-0.5 text-[11.5px] cursor-pointer whitespace-nowrap"
+                style={{
+                  color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
+                  fontWeight: active ? 500 : 400,
+                }}
+              >
+                {o.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }} data-testid="price-basis-hint">
+          {basisOption.hint}「等效费用」始终按 API 实付。
+        </p>
+      </div>
       <StatStrip>
         {(
           [
             { label: '主力模型', row: bestValue.top, value: bestValue.top ? formatTokens(bestValue.top.total_tokens) : '—' },
-            { label: '单价最低', row: bestValue.cheapest, value: bestValue.cheapest ? `${fmtPerM(bestValue.cheapest.cost_per_m_micro_usd)} / M` : '—' },
+            { label: `均价最低（${basisOption.label}）`, row: bestValue.cheapest, value: bestValue.cheapest ? `${fmtPerM(bestValue.cheapest.cost_per_m_micro_usd)} / M` : '—' },
             { label: '速率最快', row: bestValue.fastest, value: formatTps(bestValue.fastest?.mean_tps) },
             { label: '首字最快', row: bestValue.snappiest, value: formatDurationMs(bestValue.snappiest?.avg_ttft_ms) },
           ] as const
@@ -281,7 +306,10 @@ function ComparisonView() {
                 <th className="py-2 pr-4">提供商</th>
                 <th className="py-2 px-3 w-[22%]">Token 占比</th>
                 <th className="py-2 px-3 text-right">等效费用</th>
-                <th className="py-2 px-3 text-right">每百万 Token</th>
+                <th className="py-2 px-3 text-right">
+                  每百万 Token 均价
+                  {basisTag}
+                </th>
                 <th className="py-2 px-3 text-right">缓存命中</th>
                 <th className="py-2 px-3 text-right">平均速率</th>
                 <th className="py-2 px-3 text-right">P95 速率</th>
@@ -312,18 +340,27 @@ function ComparisonView() {
                     </div>
                   </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{formatCost(p.cost_micro_usd, currency, usdToCnyRate)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">
+                  <td
+                    className="py-2.5 px-3 text-right tabular-nums"
+                    style={p.price_fallback ? { color: 'var(--text-muted)' } : undefined}
+                    title={
+                      [p.price_fallback && 'API 实付', p.price_partial && '不含没有单价的模型']
+                        .filter(Boolean)
+                        .join('，') || undefined
+                    }
+                  >
                     {isCheapestProvider ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
                         style={{ backgroundColor: 'var(--status-live-soft)', color: 'var(--accent-emerald)' }}
-                        title="最低单价"
+                        title="均价最低"
                       >
                         {fmtPerM(p.cost_per_m_micro_usd)}
                       </span>
                     ) : (
                       fmtPerM(p.cost_per_m_micro_usd)
                     )}
+                    {p.price_partial && '*'}
                   </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{p.cache_hit_ratio === null ? '—' : formatPercent(p.cache_hit_ratio, true)}</td>
                   <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
@@ -347,39 +384,16 @@ function ComparisonView() {
             </tbody>
           </table>
         </div>
+        {providerRows.some((p) => p.price_partial) && (
+          <p className="mt-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            * 部分模型没有单价，均价未计入它们的用量。
+          </p>
+        )}
       </section>
 
       {/* Model comparison */}
       <section className="surface-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 className="section-title">模型对比</h2>
-            <div
-              className="seg-group"
-              role="radiogroup"
-              aria-label="价格口径"
-            >
-              {PRICE_BASIS_OPTIONS.map((o) => {
-                const active = priceBasis === o.id;
-                return (
-                  <button
-                    key={o.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    data-active={active}
-                    onClick={() => setPriceBasis(o.id)}
-                    className="seg-pill px-2.5 py-0.5 text-[11.5px] cursor-pointer whitespace-nowrap"
-                    style={{
-                      color: active ? 'var(--accent-tonal-text)' : 'var(--text-secondary)',
-                      fontWeight: active ? 500 : 400,
-                    }}
-                  >
-                    {o.label}
-                  </button>
-                );
-              })}
-            </div>
-        </div>
+        <h2 className="section-title mb-3">模型对比</h2>
         <div className="overflow-x-auto">
           <table className="workspace-table w-full border-collapse text-left" data-testid="model-compare-table">
             <thead>
@@ -397,15 +411,16 @@ function ComparisonView() {
                   >
                     {col.label}
                     {sortKey === col.id ? (sortDesc ? ' ↓' : ' ↑') : ''}
+                    {col.id === 'cost_per_m_micro_usd' && basisTag}
                   </th>
                 ))}
-                <th className="py-2 pl-3 pr-5 text-right">输出单价 / M</th>
+                <th className="py-2 pl-3 pr-5 text-right">输出标价 / M</th>
               </tr>
             </thead>
             <tbody>
               {sortedModels.map((r) => {
                 const isFastest = sortedModels.length > 1 && r.key === bestValue.fastest?.key;
-                const isCheapest = sortedModels.length > 1 && r.key === basisCheapestKey;
+                const isCheapest = sortedModels.length > 1 && r.key === bestValue.cheapest?.key;
                 return (
                 <tr key={r.key} className="row-interactive" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
                   <td className="py-2.5 pr-4">
@@ -426,11 +441,11 @@ function ComparisonView() {
                     style={r.price_fallback ? { color: 'var(--text-muted)' } : undefined}
                     title={r.price_fallback ? 'API 实付' : undefined}
                   >
-                    {isCheapest && !r.price_fallback ? (
+                    {isCheapest ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
                         style={{ backgroundColor: 'var(--status-live-soft)', color: 'var(--accent-emerald)' }}
-                        title="最低单价"
+                        title="均价最低"
                       >
                         {fmtPerM(r.cost_per_m_micro_usd)}
                       </span>
@@ -453,7 +468,7 @@ function ComparisonView() {
                     )}
                   </td>
                   <td className="py-2.5 px-3 text-right tabular-nums">{formatDurationMs(r.avg_ttft_ms)}</td>
-                  <td className="py-2.5 pl-3 pr-5 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>{fmtPerM(r.output_price_per_m_micro_usd)}</td>
+                  <td className="py-2.5 pl-3 pr-5 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>{fmtPrice(r.output_price_per_m_micro_usd)}</td>
                 </tr>
                 );
               })}

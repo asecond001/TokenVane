@@ -232,6 +232,10 @@ describe('v0.4.6 desktop fixes & features', () => {
     expect(screen.getByRole('radio', { name: 'API 实付' })).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(screen.getByRole('radio', { name: 'API 标价' }));
     expect(screen.getByRole('radio', { name: 'API 标价' })).toHaveAttribute('aria-checked', 'true');
+    // Both tables name the basis of their blended price.
+    for (const table of [providerTable, modelTable]) {
+      expect(within(table).getByRole('columnheader', { name: /每百万 Token 均价\s*API 标价/ })).toBeInTheDocument();
+    }
     fireEvent.click(within(modelTable).getByRole('columnheader', { name: /平均速率/ }));
     const firstModel = within(modelTable).getAllByRole('row')[1];
     expect(within(firstModel).getByText('gpt-5.3-codex')).toBeInTheDocument();

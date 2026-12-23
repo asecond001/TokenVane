@@ -68,6 +68,10 @@ public struct ModelsCompareView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("models.priceBasisPicker")
+                Text(priceBasis.hint)
+                    .font(.footnote)
+                    .foregroundStyle(SemanticColors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             CardList {
@@ -107,7 +111,7 @@ public struct ModelsCompareView: View {
         switch sortKey {
         case .totalTokens: return TokenVaneFormatters.formatCompactTokens(row.totalTokens)
         case .costMicroUsd: return store.money(row.costMicroUsd)
-        case .costPerMMicroUsd: return row.costPerMMicroUsd.map(store.price) ?? "—"
+        case .costPerMMicroUsd: return row.costPerMMicroUsd.map { store.price($0, basis: priceBasis) } ?? "—"
         case .meanTps: return TokenVaneFormatters.formatTps(row.meanTps)
         case .avgTtftMs: return row.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—"
         case .cacheHitRatio: return row.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100) } ?? "—"

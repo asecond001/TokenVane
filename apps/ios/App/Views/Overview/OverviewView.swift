@@ -85,7 +85,7 @@ struct OverviewView: View {
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                         : AnyLayout(HStackLayout(spacing: 16))
                     layout {
-                        ChangeText(percent: report?.todayTokensDeltaPct, reference: L10n.tr("delta.vs_yesterday", default: "较昨日"))
+                        ChangeText(percent: report?.todayTokensDeltaPct, reference: L10n.tr("delta.vs_yesterday", default: "较昨日同期"))
                         Text(L10n.trFormat("overview.about_cost", default: "约 %@", store.money(report?.todayCostMicroUsd ?? 0)))
                             .monospacedDigit()
                     }
@@ -113,16 +113,41 @@ struct OverviewView: View {
         let points = store.overview?.todayHourlyPulse ?? []
         let start = points.first.map { Date(timeIntervalSince1970: Double($0.bucketStartMs) / 1000) }
             ?? Calendar.current.startOfDay(for: Date())
-        return Chart(points) { point in
+        let segments = IntradayPulseSegment.grouped(store.overview, by: .model)
+        let legend = IntradayPulseSegment.legend(segments, dimension: .model)
+        return VStack(alignment: .leading, spacing: 12) {
+            hourlyBars(segments, legend: legend, start: start)
+            if !legend.isEmpty {
+                WrappingRow(spacing: 14, lineSpacing: 6) {
+                    ForEach(legend, id: \.label) { item in
+                        HStack(spacing: 5) {
+                            Circle().fill(item.color).frame(width: 7, height: 7)
+                            Text(item.label).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(SemanticColors.textSecondary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("overview.hourlyLegend")
+            }
+        }
+    }
+
+    private func hourlyBars(
+        _ segments: [IntradayPulseSegment], legend: [(label: String, color: Color)], start: Date
+    ) -> some View {
+        Chart(segments) { segment in
             BarMark(
-                x: .value(L10n.tr("chart.axis.time", default: "时间"),
-                          Date(timeIntervalSince1970: Double(point.bucketStartMs) / 1000), unit: .hour),
-                y: .value(L10n.tr("chart.axis.tokens", default: "Tokens"), point.totalTokens),
+                x: .value(L10n.tr("chart.axis.time", default: "时间"), segment.date, unit: .hour),
+                y: .value(L10n.tr("chart.axis.tokens", default: "Tokens"), segment.tokens),
                 width: .ratio(0.64)
             )
-            .cornerRadius(3)
-            .foregroundStyle(.tint)
+            .cornerRadius(2)
+            .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), segment.typeLabel))
         }
+        .chartForegroundStyleScale(domain: legend.map(\.label), range: legend.map(\.color))
+        .chartLegend(.hidden)
         .chartXScale(domain: start...start.addingTimeInterval(86_400))
         .chartXAxis {
             AxisMarks(values: .stride(by: .hour, count: 6)) { value in
@@ -266,13 +291,51 @@ extension AppStore {
     }
 
     /// A price worked out from a cost and a token count. A large cost over very few tokens may not be a usable amount.
-    func price(_ microUsd: Double) -> String {
-        Int64(exactly: microUsd.rounded()).map(money) ?? "—"
+    func price(_ microUsd: Double, basis: PriceBasis = .actual) -> String {
+        guard Int64(exactly: microUsd.rounded()) != nil else { return "—" }
+        return TokenVaneFormatters.formatCurrency(
+            microUsd: microUsd, currency: currency, rateString: usdToCnyRate, decimals: basis.priceDecimals)
     }
 }
 
 extension TimeBucketPointDTO {
     var totalTokens: Int64 { inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens }
+}
+
+/// Lays items out left to right, starting a new line when one does not fit.
+private struct WrappingRow: Layout {
+    let spacing: CGFloat
+    let lineSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, arrange(subviews, width: bounds.width).frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        var frames = [CGRect]()
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = CGSize(width: min(ideal.width, width), height: ideal.height)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return (frames, CGSize(width: widest, height: y + lineHeight))
+    }
 }
 
 /// Orders overview subscription windows by recent actual movement instead of raw depletion,

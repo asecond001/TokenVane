@@ -45,8 +45,8 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     expect(modelBtn).toHaveAttribute('aria-pressed', 'true');
     expect(providerBtn).toHaveAttribute('aria-pressed', 'false');
     expect(chart).toHaveAttribute('data-series-names', 'claude-sonnet-4-5,gpt-5.3-codex');
-    expect(screen.getByText('较昨日 +9.8%')).toBeInTheDocument();
-    expect(screen.getByText('较昨日 +14.5%')).toBeInTheDocument();
+    expect(screen.getByText('较昨日同期 +9.8%')).toBeInTheDocument();
+    expect(screen.getByText('较昨日同期 +14.5%')).toBeInTheDocument();
 
     // Switch to provider grouping and verify persistence across remount
     fireEvent.click(providerBtn);

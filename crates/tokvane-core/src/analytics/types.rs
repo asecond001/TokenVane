@@ -139,6 +139,7 @@ pub struct OverviewReport {
     pub today_cache_hit_ratio: f64,
     #[serde(default)]
     pub today_cache_saved_micro_usd: i64,
+    /// Change against yesterday up to the same time of day.
     #[serde(default)]
     pub today_tokens_delta_pct: Option<f64>,
     #[serde(default)]

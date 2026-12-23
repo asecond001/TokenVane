@@ -1742,6 +1742,29 @@ final class TokenVaneTests: XCTestCase {
         )
         XCTAssertNil(ModelComparisonBuilder.priceForBasis(row: emptyRow, basis: .actual))
 
+        // Allocated fees keep four decimals; other bases use the usual precision.
+        XCTAssertEqual(TokenVaneFormatters.formatCurrency(microUsd: 10_149.75, currency: "USD", rateString: "7.25",
+                                                          decimals: PriceBasis.subscription.priceDecimals), "$0.0101")
+        XCTAssertEqual(TokenVaneFormatters.formatCurrency(microUsd: 10_250, currency: "USD", rateString: "7.25",
+                                                          decimals: PriceBasis.subscription.priceDecimals), "$0.0103")
+        XCTAssertEqual(TokenVaneFormatters.formatCurrency(microUsd: 1_530_000, currency: "USD", rateString: "7.25",
+                                                          decimals: PriceBasis.list.priceDecimals), "$1.53")
+
+        // The home chart keeps six models, folds the rest into one series and loses no tokens.
+        let hourly = (1...8).map { index in
+            TrendSeriesDTO(key: "m\(index)", label: "", totalTokens: 30, totalCostMicroUsd: 0, points: [
+                TrendPointDTO(bucketStartMs: 0, tokens: 10, costMicroUsd: 0, requests: 1),
+                TrendPointDTO(bucketStartMs: 3_600_000, tokens: 20, costMicroUsd: 0, requests: 1)
+            ])
+        }
+        let segments = IntradayPulseSegment.grouped(hourly, byModel: true)
+        let legend = IntradayPulseSegment.legend(segments, dimension: .model)
+        XCTAssertEqual(legend.count, 7)
+        XCTAssertEqual(legend.prefix(6).map(\.label), (1...6).map { "m\($0)" })
+        XCTAssertEqual(segments.filter { $0.bucketStartMs == 0 }.reduce(0) { $0 + $1.tokens }, 80)
+        XCTAssertEqual(segments.filter { $0.bucketStartMs == 3_600_000 }.reduce(0) { $0 + $1.tokens }, 160)
+        XCTAssertTrue(IntradayPulseSegment.grouped([], byModel: true).isEmpty)
+
         // 3. Carries speed_basis through DTO decoding.
         let speedJSON = """
         {

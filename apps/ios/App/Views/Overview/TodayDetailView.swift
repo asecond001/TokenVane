@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-private struct IntradayPulseSegment: Identifiable {
+struct IntradayPulseSegment: Identifiable {
     let bucketStartMs: Int64
     let typeKey: String
     let typeLabel: String
@@ -9,6 +9,44 @@ private struct IntradayPulseSegment: Identifiable {
 
     var date: Date { Date(timeIntervalSince1970: Double(bucketStartMs) / 1000) }
     var id: String { "\(bucketStartMs)::\(typeKey)" }
+
+    /// Hourly usage split by provider or model; models past the sixth are combined.
+    static func grouped(_ report: OverviewReportDTO?, by dimension: StackDimensionDTO) -> [IntradayPulseSegment] {
+        let byModel = dimension == .model
+        return grouped((byModel ? report?.todayHourlyModelSeries : report?.todayHourlyProviderSeries) ?? [], byModel: byModel)
+    }
+
+    static func grouped(_ series: [TrendSeriesDTO], byModel: Bool) -> [IntradayPulseSegment] {
+        var result = [IntradayPulseSegment]()
+        var other = [Int64: Double]()
+        for (index, item) in series.filter({ $0.totalTokens > 0 }).enumerated() {
+            let label = byModel ? (item.label.isEmpty ? item.key : item.label)
+                                : TokenVaneFormatters.providerDisplayName(item.key)
+            for point in item.points {
+                if byModel && index >= 6 {
+                    other[point.bucketStartMs, default: 0] += Double(point.tokens)
+                } else {
+                    result.append(IntradayPulseSegment(bucketStartMs: point.bucketStartMs, typeKey: item.key,
+                                                       typeLabel: label, tokens: Double(point.tokens)))
+                }
+            }
+        }
+        for ms in other.keys.sorted() {
+            result.append(IntradayPulseSegment(bucketStartMs: ms, typeKey: "__rest",
+                                               typeLabel: L10n.tr("overview.pulse.other", default: "其他"),
+                                               tokens: other[ms] ?? 0))
+        }
+        return result
+    }
+
+    /// Each series once, in drawing order, with its color.
+    static func legend(_ segments: [IntradayPulseSegment], dimension: StackDimensionDTO) -> [(label: String, color: Color)] {
+        var seen = Set<String>()
+        return segments.filter { seen.insert($0.typeLabel).inserted }.enumerated().map { index, segment in
+            (segment.typeLabel, segment.typeKey == "__rest" ? Color.gray : TokenVaneFormatters.seriesColor(
+                dimensionKey: dimension.rawValue, seriesKey: segment.typeKey, index: index))
+        }
+    }
 }
 
 /// Everything about today that does not fit in one glance.
@@ -86,7 +124,7 @@ struct TodayDetailView: View {
 
     private func change(_ percent: Double?) -> String? {
         guard let percent, percent.isFinite else { return nil }
-        return "\(L10n.tr("delta.vs_yesterday", default: "较昨日")) \(String(format: "%+.1f%%", locale: Self.posixLocale, percent))"
+        return "\(L10n.tr("delta.vs_yesterday", default: "较昨日同期")) \(String(format: "%+.1f%%", locale: Self.posixLocale, percent))"
     }
 
     @ViewBuilder
@@ -94,15 +132,9 @@ struct TodayDetailView: View {
         let points = store.overview?.todayHourlyPulse ?? []
         let start = points.first.map { Date(timeIntervalSince1970: Double($0.bucketStartMs) / 1000) }
             ?? Calendar.current.startOfDay(for: Date())
-        let segments = dimension == .tokenType ? tokenTypeSegments(points) : groupedSegments
-        let labels = segments.reduce(into: [String]()) { result, segment in
-            if !result.contains(segment.typeLabel) { result.append(segment.typeLabel) }
-        }
-        let colors = labels.enumerated().map { index, label in
-            let key = segments.first { $0.typeLabel == label }?.typeKey ?? label
-            if key == "__rest" { return Color.gray }
-            return TokenVaneFormatters.seriesColor(dimensionKey: dimension.rawValue, seriesKey: key, index: index)
-        }
+        let segments = dimension == .tokenType
+            ? tokenTypeSegments(points) : IntradayPulseSegment.grouped(store.overview, by: dimension)
+        let legend = IntradayPulseSegment.legend(segments, dimension: dimension)
         if segments.isEmpty {
             Text(L10n.tr("overview.pulse.waiting", default: "今天还没有用量"))
                 .foregroundStyle(SemanticColors.textSecondary)
@@ -118,7 +150,7 @@ struct TodayDetailView: View {
                 .foregroundStyle(by: .value(L10n.tr("chart.axis.series", default: "系列"), segment.typeLabel))
             }
             .chartXScale(domain: start...start.addingTimeInterval(86_400))
-            .chartForegroundStyleScale(domain: labels, range: colors)
+            .chartForegroundStyleScale(domain: legend.map(\.label), range: legend.map(\.color))
             .chartLegend(position: .bottom, alignment: .leading, spacing: 16)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .hour, count: 6)) { value in
@@ -141,31 +173,6 @@ struct TodayDetailView: View {
             }
             .frame(height: 230)
         }
-    }
-
-    private var groupedSegments: [IntradayPulseSegment] {
-        let byModel = dimension == .model
-        let series = (byModel ? store.overview?.todayHourlyModelSeries : store.overview?.todayHourlyProviderSeries) ?? []
-        var result = [IntradayPulseSegment]()
-        var other = [Int64: Double]()
-        for (index, item) in series.filter({ $0.totalTokens > 0 }).enumerated() {
-            let label = byModel ? (item.label.isEmpty ? item.key : item.label)
-                                : TokenVaneFormatters.providerDisplayName(item.key)
-            for point in item.points {
-                if byModel && index >= 6 {
-                    other[point.bucketStartMs, default: 0] += Double(point.tokens)
-                } else {
-                    result.append(IntradayPulseSegment(bucketStartMs: point.bucketStartMs, typeKey: item.key,
-                                                       typeLabel: label, tokens: Double(point.tokens)))
-                }
-            }
-        }
-        for ms in other.keys.sorted() {
-            result.append(IntradayPulseSegment(bucketStartMs: ms, typeKey: "__rest",
-                                               typeLabel: L10n.tr("overview.pulse.other", default: "其他"),
-                                               tokens: other[ms] ?? 0))
-        }
-        return result
     }
 
     private func tokenTypeSegments(_ points: [TimeBucketPointDTO]) -> [IntradayPulseSegment] {

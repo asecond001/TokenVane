@@ -243,6 +243,61 @@ pub(super) fn query_period_totals(
     .map_err(CoreError::from)
 }
 
+/// Tokens and cost from `start_ms` up to the exact moment `cutoff_ms`, which may fall inside an hour.
+///
+/// Whole hours come from the rollups. The hour containing the cutoff is read from raw events; devices
+/// that only sync hourly totals have none, so theirs is counted in proportion to the elapsed time.
+///
+/// `start_ms` is aligned down to its hour like every other rollup query. In time zones off the whole
+/// hour, today's totals include the same minutes before midnight, so both days cover equal windows.
+pub(super) fn query_usage_until(
+    conn: &Connection,
+    start_ms: i64,
+    cutoff_ms: i64,
+    provider: Option<&str>,
+    device_id: Option<&str>,
+) -> CoreResult<(f64, f64)> {
+    let cutoff_hour_ms = cutoff_ms.div_euclid(HOUR_MS) * HOUR_MS;
+    let whole_hours =
+        query_period_totals(conn, start_ms, cutoff_hour_ms.saturating_sub(1), provider, device_id)?;
+
+    let scope = build_scope_clause(3, provider, device_id);
+    let sql = format!(
+        r#"
+        SELECT COALESCE(SUM(tokens), 0.0), COALESCE(SUM(cost), 0.0) FROM (
+            SELECT input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+                       + reasoning_tokens AS tokens,
+                   estimated_cost_micro_usd AS cost
+            FROM usage_events
+            WHERE timestamp_ms >= ?1 AND timestamp_ms <= ?2{where_and}
+            UNION ALL
+            SELECT (input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+                       + reasoning_tokens) * ?3,
+                   estimated_cost_micro_usd * ?3
+            FROM usage_hourly_rollups AS hourly
+            WHERE bucket_start_ms = ?1{where_and}
+              AND NOT EXISTS (
+                  SELECT 1 FROM usage_events AS raw
+                  WHERE raw.device_id = hourly.device_id
+                    AND raw.timestamp_ms >= ?1 AND raw.timestamp_ms < ?1 + {HOUR_MS}
+              )
+        )
+        "#,
+        where_and = scope.sql_and
+    );
+    let mut bound = bound_range_params(cutoff_hour_ms, cutoff_ms, &[]);
+    bound.push(Value::Real((cutoff_ms - cutoff_hour_ms) as f64 / HOUR_MS as f64));
+    bound.extend_from_slice(&scope.params);
+    let (tokens, cost): (f64, f64) = conn
+        .prepare_cached(&sql)?
+        .query_row(params_from_iter(bound), |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    Ok((
+        whole_hours.total_tokens() as f64 + tokens,
+        whole_hours.cost_micro_usd as f64 + cost,
+    ))
+}
+
 pub(super) fn query_period_totals_by_provider(
     conn: &Connection,
     start_ms: i64,

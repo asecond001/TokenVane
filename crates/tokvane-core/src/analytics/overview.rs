@@ -187,10 +187,14 @@ impl Storage {
             // Build today hourly pulse + today totals/by-provider/shares in one scan of today's hourly rollups.
             let (today_start_ms, month_start_ms) =
                 local_day_bounds_ms(now_ms, filter.tz_offset_minutes);
-            let yesterday_start_ms = today_start_ms.saturating_sub(DAY_MS);
-            let yesterday_end_ms = today_start_ms.saturating_sub(1);
-            let yesterday_totals =
-                query_period_totals(conn, yesterday_start_ms, yesterday_end_ms, provider, device_id)?;
+            // Today is still running, so compare it with yesterday up to the same time of day.
+            let (yesterday_tokens, yesterday_cost) = query_usage_until(
+                conn,
+                today_start_ms.saturating_sub(DAY_MS),
+                now_ms.saturating_sub(DAY_MS),
+                provider,
+                device_id,
+            )?;
 
             let today_day_end_ms = today_start_ms.saturating_add(24 * HOUR_MS - 1);
             let today_hourly_rows =
@@ -279,11 +283,11 @@ impl Storage {
             }
             let today_tokens_delta_pct = pct_change(
                 today_totals.total_tokens() as f64,
-                yesterday_totals.total_tokens() as f64,
+                yesterday_tokens,
             );
             let today_cost_delta_pct = pct_change(
                 today_totals.cost_micro_usd as f64,
-                yesterday_totals.cost_micro_usd as f64,
+                yesterday_cost,
             );
             let today_hourly_provider_series = build_today_hourly_series(
                 StackDimension::Provider,
