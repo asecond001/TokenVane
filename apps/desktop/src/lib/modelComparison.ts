@@ -260,17 +260,17 @@ export const PRICE_BASIS_OPTIONS: Array<{
   {
     id: 'list',
     label: 'API 标价',
-    hint: '按目录标价、不计缓存折扣，把输入和输出费用合并后平均到每百万 Token，所以不一定等于目录里的单价。',
+    hint: '输入输出合并计价，不含缓存折扣。',
   },
   {
     id: 'actual',
     label: 'API 实付',
-    hint: '计入缓存折扣后，把输入和输出费用合并后平均到每百万 Token。',
+    hint: '输入输出合并计价，已含缓存折扣。',
   },
   {
     id: 'subscription',
     label: '订阅摊销',
-    hint: '先按各模型的 API 等效费用占比分摊所选时段的订阅费，再折算成每百万 Token 均价。灰色价格没有对应的订阅费，按 API 实付计算。',
+    hint: '订阅费按等效费用占比分摊，灰色为 API 实付。',
     decimals: 4,
   },
 ];

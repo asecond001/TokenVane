@@ -1,6 +1,7 @@
 import { Suspense, lazy, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useShallow } from 'zustand/react/shallow';
+import { InfoTooltip } from '../components/InfoTooltip';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { TimeRangeControl } from '../components/TimeRangeControl';
@@ -49,10 +50,15 @@ const VIEWS: Array<{ id: CompareView; label: string }> = [
   { id: 'catalog', label: '单价目录' },
 ];
 
-const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string }> = [
+const TABLE_CLASS = 'w-full min-w-[752px] table-fixed border-collapse text-left text-[12px] [&_tr>*]:px-1.5 [&_th]:whitespace-nowrap [&_td]:[overflow-wrap:anywhere]';
+const PRICE_LABEL = '均价 / M';
+const PRICE_HINT = '每百万 Token 均价';
+const COST_HINT = '等效费用始终按 API 实付计算。';
+
+const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string; hint?: string }> = [
   { id: 'total_tokens', label: 'Token' },
-  { id: 'cost_micro_usd', label: '等效费用' },
-  { id: 'cost_per_m_micro_usd', label: '每百万 Token 均价' },
+  { id: 'cost_micro_usd', label: '等效费用', hint: COST_HINT },
+  { id: 'cost_per_m_micro_usd', label: PRICE_LABEL, hint: PRICE_HINT },
   { id: 'cache_hit_ratio', label: '缓存命中' },
   { id: 'mean_tps', label: '平均速率' },
   { id: 'avg_ttft_ms', label: '首字延迟' },
@@ -243,7 +249,7 @@ function ComparisonView() {
   return (
     <div className="space-y-4" data-testid="models-compare-view">
       {/* One price basis for the headline and both tables */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div className="flex items-center gap-1.5">
         <div
           className="seg-group"
           role="radiogroup"
@@ -270,9 +276,10 @@ function ComparisonView() {
             );
           })}
         </div>
-        <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }} data-testid="price-basis-hint">
-          {basisOption.hint}「等效费用」始终按 API 实付。
-        </p>
+        <InfoTooltip label="价格口径说明">
+          <p data-testid="price-basis-hint">{basisOption.hint}</p>
+          <p className="text-[var(--text-secondary)]">{COST_HINT}</p>
+        </InfoTooltip>
       </div>
       <StatStrip>
         {(
@@ -297,23 +304,23 @@ function ComparisonView() {
       <section className="surface-card p-5">
         <h2 className="section-title mb-3">提供商对比</h2>
         <div className="overflow-x-auto">
-          <table className="workspace-table w-full border-collapse text-left" data-testid="provider-compare-table">
+          <table className={TABLE_CLASS} data-testid="provider-compare-table">
             <thead>
               <tr
                 className="text-[11px] font-medium uppercase tracking-wider"
                 style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-hairline)' }}
               >
-                <th className="py-2 pr-4">提供商</th>
-                <th className="py-2 px-3 w-[22%]">Token 占比</th>
-                <th className="py-2 px-3 text-right">等效费用</th>
-                <th className="py-2 px-3 text-right">
-                  每百万 Token 均价
+                <th className="py-2">提供商</th>
+                <th className="py-2 text-right">Token 占比</th>
+                <th className="py-2 text-right" title={COST_HINT}>等效费用</th>
+                <th className="py-2 text-right" title={PRICE_HINT}>
+                  {PRICE_LABEL}
                   {basisTag}
                 </th>
-                <th className="py-2 px-3 text-right">缓存命中</th>
-                <th className="py-2 px-3 text-right">平均速率</th>
-                <th className="py-2 px-3 text-right">P95 速率</th>
-                <th className="py-2 pl-3 pr-5 text-right">首字延迟</th>
+                <th className="py-2 text-right">缓存命中</th>
+                <th className="py-2 text-right">平均速率</th>
+                <th className="py-2 text-right">P95 速率</th>
+                <th className="py-2 text-right">首字延迟</th>
               </tr>
             </thead>
             <tbody>
@@ -322,26 +329,22 @@ function ComparisonView() {
                 const isCheapestProvider = providerExtremes.cheapestId === p.provider_id;
                 return (
                 <tr key={p.provider_id} className="row-interactive" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
-                  <td className="py-2.5 pr-4 font-medium">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: providerAccentColor(p.provider_id) }} />
-                      <span>{providerDisplayName(p.provider_id)}</span>
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {p.model_count} 模型
-                      </span>
+                  <td className="py-2.5 font-medium">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: providerAccentColor(p.provider_id) }} />
+                      <span className="truncate" title={providerDisplayName(p.provider_id)}>{providerDisplayName(p.provider_id)}</span>
                     </div>
+                    <span className="block pl-3.5 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                      {p.model_count} 模型
+                    </span>
                   </td>
-                  <td className="py-2.5 px-3">
-                    <div className="flex items-center gap-2 tabular-nums text-[12px]">
-                      <div className="flex-1 min-w-[60px]">
-                        <InlineProgressBar percent={p.token_share * 100} accentColor={providerAccentColor(p.provider_id)} heightPx={4} />
-                      </div>
-                      <span className="w-[86px] text-right">{formatTokens(p.total_tokens)}</span>
-                    </div>
+                  <td className="py-2.5 text-right tabular-nums">
+                    <span className="block mb-1">{formatTokens(p.total_tokens)}</span>
+                    <InlineProgressBar percent={p.token_share * 100} accentColor={providerAccentColor(p.provider_id)} heightPx={4} />
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatCost(p.cost_micro_usd, currency, usdToCnyRate)}</td>
+                  <td className="py-2.5 text-right tabular-nums">{formatCost(p.cost_micro_usd, currency, usdToCnyRate)}</td>
                   <td
-                    className="py-2.5 px-3 text-right tabular-nums"
+                    className="py-2.5 text-right tabular-nums"
                     style={p.price_fallback ? { color: 'var(--text-muted)' } : undefined}
                     title={
                       [p.price_fallback && 'API 实付', p.price_partial && '不含没有单价的模型']
@@ -362,8 +365,8 @@ function ComparisonView() {
                     )}
                     {p.price_partial && '*'}
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{p.cache_hit_ratio === null ? '—' : formatPercent(p.cache_hit_ratio, true)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  <td className="py-2.5 text-right tabular-nums">{p.cache_hit_ratio === null ? '—' : formatPercent(p.cache_hit_ratio, true)}</td>
+                  <td className="py-2.5 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
                     {isFastestProvider ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
@@ -376,8 +379,8 @@ function ComparisonView() {
                       formatTps(p.mean_tps)
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatTps(p.p95_tps)}</td>
-                  <td className="py-2.5 pl-3 pr-5 text-right tabular-nums">{formatDurationMs(p.avg_ttft_ms)}</td>
+                  <td className="py-2.5 text-right tabular-nums">{formatTps(p.p95_tps)}</td>
+                  <td className="py-2.5 text-right tabular-nums">{formatDurationMs(p.avg_ttft_ms)}</td>
                 </tr>
                 );
               })}
@@ -395,26 +398,27 @@ function ComparisonView() {
       <section className="surface-card p-5">
         <h2 className="section-title mb-3">模型对比</h2>
         <div className="overflow-x-auto">
-          <table className="workspace-table w-full border-collapse text-left" data-testid="model-compare-table">
+          <table className={TABLE_CLASS} data-testid="model-compare-table">
             <thead>
               <tr
                 className="text-[11px] font-medium uppercase tracking-wider"
                 style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-hairline)' }}
               >
-                <th className="py-2 pr-4">模型</th>
+                <th className="py-2">模型</th>
                 {SORT_COLUMNS.map((col) => (
                   <th
                     key={col.id}
+                    title={col.hint}
                     onClick={() => toggleSort(col.id)}
                     aria-sort={sortKey === col.id ? (sortDesc ? 'descending' : 'ascending') : 'none'}
-                    className="py-2 px-3 text-right cursor-pointer select-none hover:text-[var(--text-primary)]"
+                    className="py-2 text-right cursor-pointer select-none hover:text-[var(--text-primary)]"
                   >
                     {col.label}
                     {sortKey === col.id ? (sortDesc ? ' ↓' : ' ↑') : ''}
                     {col.id === 'cost_per_m_micro_usd' && basisTag}
                   </th>
                 ))}
-                <th className="py-2 pl-3 pr-5 text-right">输出标价 / M</th>
+                <th className="py-2 text-right">输出标价 / M</th>
               </tr>
             </thead>
             <tbody>
@@ -423,21 +427,21 @@ function ComparisonView() {
                 const isCheapest = sortedModels.length > 1 && r.key === bestValue.cheapest?.key;
                 return (
                 <tr key={r.key} className="row-interactive" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
-                  <td className="py-2.5 pr-4">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: providerAccentColor(r.provider_id) }} />
-                      <span className="font-mono text-[12px] truncate max-w-[220px]" title={r.model_id}>
-                        {r.model_id}
-                      </span>
-                      <span className="text-[10.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                  <td className="py-2.5">
+                    <span className="font-mono line-clamp-2" title={r.model_id}>
+                      {r.model_id}
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: providerAccentColor(r.provider_id) }} />
+                      <span className="truncate" title={providerDisplayName(r.provider_id)}>
                         {providerDisplayName(r.provider_id)}
                       </span>
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums font-medium">{formatTokens(r.total_tokens)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatCost(r.cost_micro_usd, currency, usdToCnyRate)}</td>
+                  <td className="py-2.5 text-right tabular-nums font-medium">{formatTokens(r.total_tokens)}</td>
+                  <td className="py-2.5 text-right tabular-nums">{formatCost(r.cost_micro_usd, currency, usdToCnyRate)}</td>
                   <td
-                    className="py-2.5 px-3 text-right tabular-nums"
+                    className="py-2.5 text-right tabular-nums"
                     style={r.price_fallback ? { color: 'var(--text-muted)' } : undefined}
                     title={r.price_fallback ? 'API 实付' : undefined}
                   >
@@ -453,8 +457,8 @@ function ComparisonView() {
                       fmtPerM(r.cost_per_m_micro_usd)
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{r.cache_hit_ratio === null ? '—' : formatPercent(r.cache_hit_ratio, true)}</td>
-                  <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  <td className="py-2.5 text-right tabular-nums">{r.cache_hit_ratio === null ? '—' : formatPercent(r.cache_hit_ratio, true)}</td>
+                  <td className="py-2.5 text-right tabular-nums" style={{ color: 'var(--text-primary)' }}>
                     {isFastest ? (
                       <span
                         className="inline-block px-1.5 py-0.5 rounded font-semibold"
@@ -467,8 +471,8 @@ function ComparisonView() {
                       formatTps(r.mean_tps)
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">{formatDurationMs(r.avg_ttft_ms)}</td>
-                  <td className="py-2.5 pl-3 pr-5 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>{fmtPrice(r.output_price_per_m_micro_usd)}</td>
+                  <td className="py-2.5 text-right tabular-nums">{formatDurationMs(r.avg_ttft_ms)}</td>
+                  <td className="py-2.5 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>{fmtPrice(r.output_price_per_m_micro_usd)}</td>
                 </tr>
                 );
               })}

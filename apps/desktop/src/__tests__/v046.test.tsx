@@ -234,7 +234,8 @@ describe('v0.4.6 desktop fixes & features', () => {
     expect(screen.getByRole('radio', { name: 'API 标价' })).toHaveAttribute('aria-checked', 'true');
     // Both tables name the basis of their blended price.
     for (const table of [providerTable, modelTable]) {
-      expect(within(table).getByRole('columnheader', { name: /每百万 Token 均价\s*API 标价/ })).toBeInTheDocument();
+      const price = within(table).getByRole('columnheader', { name: /均价 \/ M\s*API 标价/ });
+      expect(price).toHaveAttribute('title', '每百万 Token 均价');
     }
     fireEvent.click(within(modelTable).getByRole('columnheader', { name: /平均速率/ }));
     const firstModel = within(modelTable).getAllByRole('row')[1];
@@ -243,6 +244,25 @@ describe('v0.4.6 desktop fixes & features', () => {
     fireEvent.click(screen.getByRole('tab', { name: '速度' }));
     expect(await screen.findByText('模型提供商维度速度与延迟总览')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '速度监测' })).not.toBeInTheDocument();
+  });
+
+  it('shows the selected price explanation only on demand', async () => {
+    vi.spyOn(ipc, 'getModelsPricing').mockResolvedValue(modelsReport([modelRow({})]));
+    vi.spyOn(ipc, 'getSpeedLatency').mockResolvedValue(makeSpeedLatencyReport());
+    renderWithQuery(<ModelsComparePage />);
+
+    const info = await screen.findByRole('button', { name: '价格口径说明' });
+    expect(screen.queryByTestId('price-basis-hint')).not.toBeInTheDocument();
+    fireEvent.mouseEnter(info);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('已含缓存折扣');
+    fireEvent.mouseLeave(info);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: '订阅摊销' }));
+    fireEvent.focus(info);
+    expect(info).toHaveAccessibleDescription(/订阅费按等效费用占比分摊/);
+    fireEvent.keyDown(info, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 
   it('drives the 统计 page from the shared time range control', async () => {

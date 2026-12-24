@@ -63,7 +63,19 @@ export function Sidebar({ traySummary }: SidebarProps) {
             color: active ? 'var(--accent-tonal-text)' : 'var(--text-muted)',
           }}
         />
-        <span>{item.label}</span>
+        <span className="shrink-0">{item.label}</span>
+        {item.id === 'preferences' && availableUpdate && (
+          <span
+            className="ml-auto truncate px-1.5 py-0.5 rounded-md text-[10px] font-medium tabular-nums"
+            style={{
+              backgroundColor: 'var(--status-live-soft)',
+              color: 'var(--accent-emerald)',
+            }}
+            title={`发现新版本 v${availableUpdate.version}，点击前往偏好设置安装`}
+          >
+            新版本 v{availableUpdate.version}
+          </span>
+        )}
       </button>
     );
   };
@@ -87,29 +99,16 @@ export function Sidebar({ traySummary }: SidebarProps) {
 
         <div>
           <div
-            className="px-3 pb-2 flex items-center justify-between text-[11px] font-medium"
+            className="px-3 pb-2 flex items-center justify-between gap-2 text-[11px] font-medium"
             style={{ color: 'var(--text-muted)' }}
           >
-            <span>系统配置</span>
-            <div className="flex items-center gap-1.5">
-              {availableUpdate && (
-                <button
-                  type="button"
-                  onClick={() => setActivePage('preferences')}
-                  className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium normal-case tracking-normal cursor-pointer hover:opacity-90 tabular-nums"
-                  style={{
-                    backgroundColor: 'var(--status-live-soft)',
-                    color: 'var(--accent-emerald)',
-                  }}
-                  title={`发现新版本 v${availableUpdate.version}，点击前往偏好设置安装`}
-                >
-                  有新版本 v{availableUpdate.version}
-                </button>
-              )}
-              <span className="font-mono text-[10px] font-normal lowercase tabular-nums">
-                v{APP_VERSION}
-              </span>
-            </div>
+            <span className="shrink-0">系统配置</span>
+            <span
+              className="truncate font-mono text-[10px] font-normal lowercase tabular-nums"
+              title={`v${APP_VERSION}`}
+            >
+              v{APP_VERSION}
+            </span>
           </div>
           <nav className="space-y-0.5">{SYSTEM_NAV.map(renderItem)}</nav>
         </div>
