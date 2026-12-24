@@ -1681,6 +1681,12 @@ mod tests {
         chrono::Utc::now().timestamp_millis()
     }
 
+    /// UTC offset in minutes that puts `at_ms` at local noon. For tests that compare today's spend
+    /// across hours and must not cross midnight, whatever time they run.
+    fn noon_offset(at_ms: i64) -> i32 {
+        (12 * 60 - at_ms.rem_euclid(DAY_MS) / MIN) as i32
+    }
+
     /// A cycle end that is clearly not on the hour.
     fn cycle_end(now_ms: i64, days: i64) -> i64 {
         (now_ms + days * DAY_MS).div_euclid(HOUR_MS) * HOUR_MS + 17 * MIN + 31_000
@@ -5481,6 +5487,7 @@ mod tests {
         } else {
             base_t
         };
+        let tz = noon_offset(t);
         let reset_w = t + 90_000;
         let reset_x = t + 120_000 + 7 * DAY_MS;
         let cand_y = t + HOUR_MS + 13 * MIN + 29_000 + 7 * DAY_MS;
@@ -5523,7 +5530,7 @@ mod tests {
             t + 120_000,
         );
         let after_roll = db_viewer
-            .list_merged_remote_payg_snapshots(t + 120_000, 480)
+            .list_merged_remote_payg_snapshots(t + 120_000, tz)
             .expect("merged after natural w->x rollover");
         assert_eq!(after_roll.len(), 2, "mac+pc merged on W->X, work separate");
         let mac_pc_roll = after_roll
@@ -5547,7 +5554,7 @@ mod tests {
             t + HOUR_MS,
         );
         let after_switch = db_viewer
-            .list_merged_remote_payg_snapshots(t + HOUR_MS, 480)
+            .list_merged_remote_payg_snapshots(t + HOUR_MS, tz)
             .expect("after post-rollover positive switch");
         assert_eq!(after_switch.len(), 2);
         let pc_only = after_switch
@@ -5597,7 +5604,7 @@ mod tests {
             .expect("local w bal");
         assert_eq!(
             db_local
-                .query_payg_accounts(t, 480)
+                .query_payg_accounts(t, tz)
                 .expect("local linked on w")[0]
                 .shared_device_ids,
             vec!["pc".to_string()]
@@ -5618,7 +5625,7 @@ mod tests {
             .expect("local rolls to x");
         assert_eq!(
             db_local
-                .query_payg_accounts(t + 120_000, 480)
+                .query_payg_accounts(t + 120_000, tz)
                 .expect("local stays linked on w->x")[0]
                 .shared_device_ids,
             vec!["pc".to_string()]
@@ -5653,7 +5660,7 @@ mod tests {
             )
             .expect("local y bal");
         let local_after_y = db_local
-            .query_payg_accounts(t + HOUR_MS, 480)
+            .query_payg_accounts(t + HOUR_MS, tz)
             .expect("local splits from idle pc");
         assert!(local_after_y[0].shared_device_ids.is_empty());
         assert_eq!(
