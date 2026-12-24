@@ -4328,6 +4328,25 @@ final class TokenVaneTests: XCTestCase {
         ]
     }
 
+    func testProviderRowListsEveryQuotaWindow() throws {
+        func row(_ quotaJSON: String) throws -> ProviderSummaryRowDTO {
+            let json = """
+            {"provider_id": "antigravity", "enabled": true, "period_tokens": 0, "period_cost_micro_usd": 0,
+             "today_tokens": 0, "today_cost_micro_usd": 0, "month_tokens": 0, "month_cost_micro_usd": 0,
+             "cache_hit_ratio": 0, "observable_steps": 0, "active_window_label": "Gemini 模型池 · 7d 周限额",
+             "active_window_used_percent": 74\(quotaJSON)}
+            """
+            return try JSONDecoder().decode(ProviderSummaryRowDTO.self, from: Data(json.utf8))
+        }
+        let current = try row("""
+        , "quota_windows": [{"label": "Gemini 模型池 · 5h 限额", "used_percent": 5},
+                            {"label": "Gemini 模型池 · 7d 周限额", "used_percent": 74}]
+        """)
+        XCTAssertEqual(current.shownQuotaWindows.map(\.usedPercent), [5, 74])
+        // A report saved before the list existed still shows its one window.
+        XCTAssertEqual(try row("").shownQuotaWindows.map(\.label), ["Gemini 模型池 · 7d 周限额"])
+    }
+
     @MainActor
     func testWindowLabelDeduplicationAndSilentPollingStateStability() async throws {
         // 1. Deduplicate redundant duration prefixes and unify 周额度/周限额 -> 周限额.

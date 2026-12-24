@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useShallow } from 'zustand/react/shallow';
 import type { EChartsOption } from 'echarts';
@@ -24,6 +24,7 @@ import {
   remainingPercentFromUsed,
 } from '../lib/format';
 import { ipc } from '../lib/ipc';
+import { quotaLabel } from '../lib/quota';
 import {
   computeTimeRange,
   getPresetDateInputs,
@@ -407,7 +408,7 @@ export function OverviewPage() {
     (row) =>
       row.today_tokens > 0 ||
       row.month_tokens > 0 ||
-      row.active_window_used_percent !== null ||
+      row.quota_windows.length > 0 ||
       Boolean(row.last_error)
   );
   const idleProviderCount =
@@ -868,7 +869,7 @@ export function OverviewPage() {
                 <th className="py-2 px-3 text-right">今日用量 / 费用</th>
                 <th className="py-2 px-3 text-right">本月用量 / 费用</th>
                 <th className="py-2 px-3 text-right">缓存命中率</th>
-                <th className="py-2 px-3 w-[220px]">配额窗口</th>
+                <th className="py-2 px-3 w-[270px]">配额窗口</th>
                 <th className="py-2 pl-3 pr-5 text-right">最近活跃</th>
               </tr>
             </thead>
@@ -929,21 +930,28 @@ export function OverviewPage() {
                     {formatPercent(row.cache_hit_ratio, true)}
                   </td>
                   <td className="py-3 px-3">
-                    {row.active_window_used_percent !== null ? (
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] tabular-nums">
-                          <span style={{ color: 'var(--text-secondary)' }}>
-                            {row.active_window_label ?? '滚动窗口'}
-                          </span>
-                          <span>
-                            剩余 {remainingPercentFromUsed(row.active_window_used_percent).toFixed(1)}%
-                          </span>
-                        </div>
-                        <InlineProgressBar
-                          percent={remainingPercentFromUsed(row.active_window_used_percent)}
-                          accentColor={quotaSeverityColor(row.active_window_used_percent)}
-                          heightPx={4}
-                        />
+                    {row.quota_windows.length > 0 ? (
+                      <div className="grid grid-cols-[84px_minmax(48px,1fr)_66px] items-center gap-x-2.5 gap-y-1 whitespace-nowrap text-[11px] tabular-nums">
+                        {row.quota_windows.map((win) => {
+                          const remaining = remainingPercentFromUsed(win.used_percent);
+                          return (
+                            <Fragment key={win.label}>
+                              <span
+                                className="truncate"
+                                style={{ color: 'var(--text-secondary)' }}
+                                title={win.label}
+                              >
+                                {quotaLabel(win.label)}
+                              </span>
+                              <InlineProgressBar
+                                percent={remaining}
+                                accentColor={quotaSeverityColor(win.used_percent)}
+                                heightPx={4}
+                              />
+                              <span className="text-right">剩余 {remaining.toFixed(1)}%</span>
+                            </Fragment>
+                          );
+                        })}
                       </div>
                     ) : (
                       <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>

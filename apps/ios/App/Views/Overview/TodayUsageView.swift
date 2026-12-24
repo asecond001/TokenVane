@@ -75,7 +75,7 @@ struct TodayUsageView: View {
     private func providers(_ shares: [UsageShareItemDTO]) -> some View {
         let all = store.overview?.providers ?? []
         let active = all.filter {
-            $0.todayTokens > 0 || $0.monthTokens > 0 || $0.activeWindowUsedPercent != nil || $0.lastError?.isEmpty == false
+            $0.todayTokens > 0 || $0.monthTokens > 0 || !$0.shownQuotaWindows.isEmpty || $0.lastError?.isEmpty == false
         }
         let rows = (showsIdle || active.isEmpty ? all : active).sorted {
             metric == .tokens ? $0.todayTokens > $1.todayTokens : $0.todayCostMicroUsd > $1.todayCostMicroUsd
@@ -140,11 +140,14 @@ private struct ProviderUsageDetail: View {
         period(L10n.tr("range.month", default: "本月"),
                tokens: store.overviewMonth(TokenVaneFormatters.formatCompactTokens(row.monthTokens)),
                cost: store.overviewMonth(store.money(row.monthCostMicroUsd)))
-        if let label = row.activeWindowLabel, let used = row.activeWindowUsedPercent {
+        let windows = row.shownQuotaWindows
+        if !windows.isEmpty {
             CardList {
-                ValueRow(title: TokenVaneFormatters.windowTitle(label),
-                         value: TokenVaneFormatters.formatRemainingPercent(fromUsed: used, decimals: 0),
-                         valueColor: TokenVaneFormatters.quotaTextColor(usedPercent: used, normal: .primary))
+                ForEach(windows) { window in
+                    ValueRow(title: TokenVaneFormatters.windowTitle(window.label),
+                             value: TokenVaneFormatters.formatRemainingPercent(fromUsed: window.usedPercent, decimals: 0),
+                             valueColor: TokenVaneFormatters.quotaTextColor(usedPercent: window.usedPercent, normal: .primary))
+                }
             }
         }
     }

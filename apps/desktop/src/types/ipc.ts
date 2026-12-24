@@ -109,6 +109,11 @@ export interface TimeBucketPoint {
   requests: number;
 }
 
+export interface ProviderQuotaWindow {
+  label: string;
+  used_percent: number;
+}
+
 export interface ProviderSummaryRow {
   provider_id: string;
   enabled: boolean;
@@ -122,6 +127,8 @@ export interface ProviderSummaryRow {
   observable_steps: number;
   active_window_label: string | null;
   active_window_used_percent: number | null;
+  /** Every current window of the active window's quota pool, shortest first. */
+  quota_windows: ProviderQuotaWindow[];
   last_sync_at_ms: number | null;
   last_error: string | null;
 }

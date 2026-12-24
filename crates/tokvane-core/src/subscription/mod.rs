@@ -491,6 +491,21 @@ pub fn format_authoritative_window_label(window_name: &str, window_minutes: Opti
     }
 }
 
+/// Whether a window belongs to Antigravity's Claude / GPT pool rather than the plan's own Gemini one.
+pub(crate) fn is_third_party_pool_window(window_id: &str) -> bool {
+    window_id.trim().to_ascii_lowercase().starts_with("3p-")
+}
+
+/// The plan's own pool first, then shorter windows first. Summaries show only the first window.
+pub(crate) fn sort_windows_for_display(windows: &mut [SubscriptionWindowStatus]) {
+    windows.sort_by(|a, b| {
+        is_third_party_pool_window(&a.window_id)
+            .cmp(&is_third_party_pool_window(&b.window_id))
+            .then_with(|| a.duration_hours.cmp(&b.duration_hours))
+            .then_with(|| a.window_id.cmp(&b.window_id))
+    });
+}
+
 pub(crate) fn is_pool_qualified_window_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     lower.starts_with("gemini-")
@@ -682,13 +697,7 @@ pub(crate) fn append_unmatched_authoritative_windows(
         .iter()
         .any(|w| is_pool_qualified_window_name(&w.window_id))
     {
-        windows.sort_by(|a, b| {
-            let a_3p = a.window_id.to_ascii_lowercase().starts_with("3p-");
-            let b_3p = b.window_id.to_ascii_lowercase().starts_with("3p-");
-            a_3p.cmp(&b_3p)
-                .then_with(|| a.duration_hours.cmp(&b.duration_hours))
-                .then_with(|| a.window_id.cmp(&b.window_id))
-        });
+        sort_windows_for_display(windows);
     }
 }
 

@@ -28,7 +28,7 @@ describe('page structure', () => {
         provider_id: 'qcode',
         today_tokens: 0,
         month_tokens: 0,
-        active_window_used_percent: null,
+        quota_windows: [],
         last_error: null,
       },
     ];
@@ -39,6 +39,26 @@ describe('page structure', () => {
     expect(screen.queryByText('QCode')).not.toBeInTheDocument();
     fireEvent.click(toggle);
     expect(screen.getByText('QCode')).toBeInTheDocument();
+  });
+
+  it('lists every quota window of a provider with a short label', async () => {
+    const report = makeOverviewReport();
+    report.providers = [
+      {
+        ...report.providers[0],
+        quota_windows: [
+          { label: 'Gemini 模型池 · 5h 限额', used_percent: 5 },
+          { label: 'Gemini 模型池 · 7d 周限额', used_percent: 74 },
+        ],
+      },
+    ];
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(report);
+    renderWithQuery(<OverviewPage />);
+
+    expect(await screen.findByText('Gemini · 5h')).toHaveAttribute('title', 'Gemini 模型池 · 5h 限额');
+    expect(screen.getByText('剩余 95.0%')).toBeInTheDocument();
+    expect(screen.getByText('Gemini · 7d')).toBeInTheDocument();
+    expect(screen.getByText('剩余 26.0%')).toBeInTheDocument();
   });
 
   it('opens a data source by itself only when it needs attention', async () => {

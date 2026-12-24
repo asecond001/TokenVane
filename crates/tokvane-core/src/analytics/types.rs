@@ -68,6 +68,12 @@ pub struct TimeBucketPoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderQuotaWindow {
+    pub label: String,
+    pub used_percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSummaryRow {
     pub provider_id: String,
     pub enabled: bool,
@@ -81,6 +87,9 @@ pub struct ProviderSummaryRow {
     pub observable_steps: i64,
     pub active_window_label: Option<String>,
     pub active_window_used_percent: Option<f64>,
+    /// Every current window of the quota pool the active window belongs to, shortest first.
+    #[serde(default)]
+    pub quota_windows: Vec<ProviderQuotaWindow>,
     pub last_sync_at_ms: Option<i64>,
     pub last_error: Option<String>,
 }

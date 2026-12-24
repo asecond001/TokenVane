@@ -786,6 +786,18 @@ public struct UsageShareItemDTO: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct ProviderQuotaWindowDTO: Codable, Equatable, Identifiable, Sendable {
+    public let label: String
+    public let usedPercent: Double
+
+    public var id: String { label }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case usedPercent = "used_percent"
+    }
+}
+
 public struct ProviderSummaryRowDTO: Codable, Equatable, Identifiable, Sendable {
     public let providerId: String
     public let enabled: Bool
@@ -799,10 +811,20 @@ public struct ProviderSummaryRowDTO: Codable, Equatable, Identifiable, Sendable 
     public let observableSteps: Int64
     public let activeWindowLabel: String?
     public let activeWindowUsedPercent: Double?
+    /// Every current window of the active window's quota pool, shortest first.
+    /// Missing in reports saved by older versions.
+    public let quotaWindows: [ProviderQuotaWindowDTO]?
     public let lastSyncAtMs: Int64?
     public let lastError: String?
 
     public var id: String { providerId }
+
+    /// Quota windows to list; older reports only know the active one.
+    public var shownQuotaWindows: [ProviderQuotaWindowDTO] {
+        if let quotaWindows, !quotaWindows.isEmpty { return quotaWindows }
+        guard let activeWindowLabel, let activeWindowUsedPercent else { return [] }
+        return [ProviderQuotaWindowDTO(label: activeWindowLabel, usedPercent: activeWindowUsedPercent)]
+    }
 
     enum CodingKeys: String, CodingKey {
         case providerId = "provider_id"
@@ -817,6 +839,7 @@ public struct ProviderSummaryRowDTO: Codable, Equatable, Identifiable, Sendable 
         case observableSteps = "observable_steps"
         case activeWindowLabel = "active_window_label"
         case activeWindowUsedPercent = "active_window_used_percent"
+        case quotaWindows = "quota_windows"
         case lastSyncAtMs = "last_sync_at_ms"
         case lastError = "last_error"
     }

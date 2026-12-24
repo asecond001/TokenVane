@@ -850,7 +850,7 @@ pub(crate) fn account_group_index(
 }
 
 /// Length of a window, read off its id ("5h", "gemini-weekly", "30d").
-fn window_hours(window_id: &str) -> i64 {
+pub(crate) fn window_hours(window_id: &str) -> i64 {
     let id = window_id.to_ascii_lowercase();
     let spelled_out = id.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|token| {
         let (number, unit) = if let Some(n) = token.strip_suffix('h') {
@@ -904,8 +904,13 @@ pub(crate) fn apply_shared_account_readings(
         }) {
             status.shared_devices = others.clone();
             status.shared_device_ids = other_ids.clone();
+            let local_count = status.windows.len();
             for row in group.rows.iter().filter(|r| r.reported_by_device_id != local_id) {
                 apply_reading(&mut status.windows, &row.snapshot, now_ms);
+            }
+            // Windows only the other device still has a reading for were appended at the end.
+            if status.windows.len() > local_count {
+                crate::subscription::sort_windows_for_display(&mut status.windows);
             }
         }
     }
@@ -1745,6 +1750,59 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_shows_the_gemini_pool_when_only_another_device_still_reads_it() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let shown = |device: Option<&str>| {
+            let filter = crate::analytics::AnalyticsFilter {
+                start_ms: t - HOUR_MS,
+                end_ms: t,
+                provider_id: None,
+                device_id: device.map(str::to_string),
+                tz_offset_minutes: 0,
+                all_time: false,
+            };
+            let row = db.query_mobile_overview(&filter, t).expect("overview").providers.into_iter()
+                .find(|p| p.provider_id == "antigravity").expect("row");
+            let windows: Vec<_> = row.quota_windows.into_iter().map(|w| (w.label, w.used_percent)).collect();
+            assert_eq!(windows, [("gemini-5h".to_string(), 5.0), ("gemini-weekly".to_string(), 74.0)]);
+            (row.active_window_label.expect("label"), row.active_window_used_percent.expect("used"))
+        };
+        push(&db, "mac", vec![
+            keyed(snap("antigravity", "3p-weekly", 100.0, Some(cycle_end(t, 1))), "v1:a", t),
+            keyed(snap("antigravity", "gemini-weekly", 74.0, Some(cycle_end(t, 4))), "v1:a", t),
+            keyed(snap("antigravity", "gemini-5h", 5.0, Some(t + HOUR_MS)), "v1:a", t),
+        ], t);
+        // Without a plan on this device the most used window counts, but only within the Gemini pool.
+        assert_eq!(shown(None), ("gemini-weekly".to_string(), 74.0));
+        assert_eq!(shown(Some("mac")), ("gemini-weekly".to_string(), 74.0));
+
+        // This device last looked days ago: its Gemini cycles are over, while the unused Claude / GPT
+        // pool had no reset time and so still counts as current.
+        let seen = t - 6 * DAY_MS;
+        let window = |name: &str, used: f64, minutes: i64, reset: Option<i64>| ObservedRateLimitWindow {
+            provider_id: "antigravity".to_string(),
+            window_name: name.to_string(),
+            used_percent: used,
+            window_minutes: Some(minutes),
+            resets_at_ms: reset,
+            observed_at_ms: seen,
+            source: Some("official_cli".to_string()),
+            plan_hint: Some("ultra".to_string()),
+            account_key: Some("v1:a".to_string()),
+        };
+        db.replace_provider_source_rate_limits("antigravity", "official_cli", &[
+            window("gemini-weekly", 34.0, 10_080, Some(t - DAY_MS)),
+            window("gemini-5h", 18.0, 300, Some(seen + HOUR_MS)),
+            window("3p-weekly", 0.0, 10_080, None),
+            window("3p-5h", 0.0, 300, None),
+        ]).expect("observe");
+        let plans = db.query_subscriptions(t).expect("plans");
+        let ids: Vec<_> = plans[0].windows.iter().map(|w| w.window_id.as_str()).collect();
+        assert_eq!(ids, ["gemini-5h", "gemini-weekly", "3p-weekly"]);
+        assert_eq!(shown(None), ("gemini-5h".to_string(), 5.0));
+    }
+
+    #[test]
     fn same_account_shows_the_freshest_reading_once() {
         let (db, t) = (Storage::open_in_memory().expect("db"), now());
         let reset = cycle_end(t, 3);
@@ -2157,7 +2215,7 @@ mod tests {
         ], t);
         let plan = db.query_subscriptions(t).expect("plans").remove(0);
         let ids: Vec<_> = plan.windows.iter().map(|w| w.window_id.as_str()).collect();
-        assert_eq!(ids, ["7d", "24h"]);
+        assert_eq!(ids, ["24h", "7d"]);
         assert!(plan.windows.iter().all(|w| w.alert_level == "normal"));
     }
 

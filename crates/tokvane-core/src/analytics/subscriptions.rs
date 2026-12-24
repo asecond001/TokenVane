@@ -40,59 +40,39 @@ impl Storage {
     }
 }
 
-pub(super) fn is_observed_window_fresh(obs: &ObservedRateLimitWindow, is_secondary: bool, now_ms: i64) -> bool {
-    match obs.resets_at_ms {
-        Some(reset_ms) if reset_ms > 0 => reset_ms > now_ms,
-        _ => {
-            let fallback_ms = obs
-                .window_minutes
-                .map(|m| m.max(1) * 60_000)
-                .unwrap_or_else(|| if is_secondary { 7 * DAY_MS } else { 5 * HOUR_MS });
-            now_ms.saturating_sub(obs.observed_at_ms) < fallback_ms
-        }
+/// What the overview shows of a provider's quota.
+pub(super) struct ProviderQuota {
+    pub active: ProviderQuotaWindow,
+    /// All windows of the active one's pool, shortest first.
+    pub windows: Vec<ProviderQuotaWindow>,
+}
+
+impl ProviderQuota {
+    /// `windows` must be in display order; the first one is the active one.
+    pub fn from_windows(windows: &[SubscriptionWindowStatus]) -> Option<Self> {
+        let third_party = is_third_party_pool_window(&windows.first()?.window_id);
+        let windows: Vec<_> = windows
+            .iter()
+            .filter(|w| is_third_party_pool_window(&w.window_id) == third_party)
+            .map(|w| ProviderQuotaWindow {
+                label: w.label.clone(),
+                used_percent: w.used_percent,
+            })
+            .collect();
+        Some(Self { active: windows.first()?.clone(), windows })
     }
 }
 
-pub(super) fn fallback_observed_window_status(
+/// Quota this device observed for a provider without an active plan.
+pub(super) fn observed_provider_quota(
     observed: &[ObservedRateLimitWindow],
     provider_id: &str,
     now_ms: i64,
-) -> (Option<String>, Option<f64>) {
-    let mut best_primary: Option<(i64, f64)> = None;
-    let mut best_secondary: Option<(i64, f64)> = None;
-
-    for obs in observed {
-        if !obs.provider_id.eq_ignore_ascii_case(provider_id) {
-            continue;
-        }
-        let name = obs.window_name.to_ascii_lowercase();
-        let is_secondary = obs.window_minutes.is_some_and(|m| m >= 1_440)
-            || name.contains("secondary")
-            || name.contains("7d");
-        if !is_observed_window_fresh(obs, is_secondary, now_ms) {
-            continue;
-        }
-        let pct = if obs.used_percent.is_finite() {
-            obs.used_percent.clamp(0.0, 100.0)
-        } else {
-            continue;
-        };
-        if is_secondary {
-            if best_secondary.is_none_or(|(ts, _)| obs.observed_at_ms >= ts) {
-                best_secondary = Some((obs.observed_at_ms, pct));
-            }
-        } else if best_primary.is_none_or(|(ts, _)| obs.observed_at_ms >= ts) {
-            best_primary = Some((obs.observed_at_ms, pct));
-        }
-    }
-
-    if let Some((_, pct)) = best_primary {
-        (Some("5h 官方限额".to_string()), Some(pct))
-    } else if let Some((_, pct)) = best_secondary {
-        (Some("7d 官方限额".to_string()), Some(pct))
-    } else {
-        (None, None)
-    }
+) -> Option<ProviderQuota> {
+    let mut windows = Vec::new();
+    append_unmatched_authoritative_windows(provider_id, &mut windows, &[], observed, now_ms);
+    sort_windows_for_display(&mut windows);
+    ProviderQuota::from_windows(&windows)
 }
 
 /// Match the usage page's unbound providers without reintroducing paused or removed plans.

@@ -328,15 +328,12 @@ impl Storage {
             if !active_evals.is_empty() {
                 apply_shared_account_readings(conn, &mut active_evals, now_ms)?;
             }
-            let mut active_window_by_provider: HashMap<String, (String, f64)> = HashMap::new();
+            let mut quota_by_provider: HashMap<String, ProviderQuota> = HashMap::new();
             for eval in &active_evals {
-                let key = eval.plan.provider_id.to_ascii_lowercase();
-                if let std::collections::hash_map::Entry::Vacant(e) =
-                    active_window_by_provider.entry(key)
-                {
-                    if let Some(w) = eval.windows.first() {
-                        e.insert((w.label.clone(), w.used_percent));
-                    }
+                if let Some(quota) = ProviderQuota::from_windows(&eval.windows) {
+                    quota_by_provider
+                        .entry(eval.plan.provider_id.to_ascii_lowercase())
+                        .or_insert(quota);
                 }
             }
 
@@ -379,8 +376,8 @@ impl Storage {
                 }
             }
 
-            // Lazily load synced remote account groups at most ONCE when `device_id.is_none()`.
-            let mut remote_busiest_by_provider: Option<HashMap<String, (String, f64)>> = None;
+            // Quotas other devices reported, one entry per account; loaded only when needed.
+            let mut remote_accounts: Option<Vec<Vec<RemoteSubscriptionSnapshot>>> = None;
 
             for (pid, enabled, last_sync_at_ms, last_error) in provider_entries {
                 if let Some(filter_pid) = provider {
@@ -393,44 +390,20 @@ impl Storage {
                 let today_t = today_by_provider.get(&pid_lower);
                 let month_t = month_by_provider.get(&pid_lower);
 
-                let (mut active_window_label, mut active_window_used_percent) =
-                    if let Some((lbl, pct)) = active_window_by_provider.get(&pid_lower) {
-                        (Some(lbl.clone()), Some(*pct))
-                    } else {
-                        fallback_observed_window_status(&observed, &pid, now_ms)
+                let mut quota = quota_by_provider
+                    .remove(&pid_lower)
+                    .or_else(|| observed_provider_quota(&observed, &pid, now_ms));
+                if quota.is_none() {
+                    let accounts = match remote_accounts.as_ref() {
+                        Some(loaded) => loaded,
+                        None => remote_accounts.insert(load_remote_accounts(conn, device_id, now_ms)?),
                     };
-                if active_window_label.is_none() {
-                    if device_id.is_none() {
-                        let map = match remote_busiest_by_provider.as_ref() {
-                            Some(cached) => cached,
-                            None => {
-                                let mut built: HashMap<String, (String, f64)> = HashMap::new();
-                                for group in load_synced_account_groups(conn, now_ms)? {
-                                    for row in group.rows {
-                                        let snap = row.snapshot;
-                                        let key = snap.provider_id.to_ascii_lowercase();
-                                        let replace = built.get(&key).is_none_or(|(_, pct)| {
-                                            snap.used_percent.total_cmp(pct).is_gt()
-                                        });
-                                        if replace {
-                                            built.insert(key, (snap.window_label, snap.used_percent));
-                                        }
-                                    }
-                                }
-                                remote_busiest_by_provider.insert(built)
-                            }
-                        };
-                        if let Some((lbl, pct)) = map.get(&pid_lower) {
-                            active_window_label = Some(lbl.clone());
-                            active_window_used_percent = Some(*pct);
-                        }
-                    } else {
-                        let (remote_lbl, remote_pct) =
-                            fallback_remote_window_status(conn, &pid, device_id, now_ms)?;
-                        active_window_label = remote_lbl;
-                        active_window_used_percent = remote_pct;
-                    }
+                    quota = remote_provider_quota(accounts, &pid);
                 }
+                let (active, quota_windows) =
+                    quota.map_or((None, Vec::new()), |q| (Some(q.active), q.windows));
+                let (active_window_label, active_window_used_percent) =
+                    active.map_or((None, None), |w| (Some(w.label), Some(w.used_percent)));
 
                 prov_rows.push(ProviderSummaryRow {
                     provider_id: pid,
@@ -445,6 +418,7 @@ impl Storage {
                     observable_steps: period_t.map_or(0, |t| t.observable_steps),
                     active_window_label,
                     active_window_used_percent,
+                    quota_windows,
                     last_sync_at_ms,
                     last_error,
                 });
@@ -760,37 +734,56 @@ pub(super) fn compute_live_model_speeds_and_tps(
     (fallback_recent.map(|(tps, _, _)| tps), Vec::new())
 }
 
-fn fallback_remote_window_status(
+/// Remote quota rows grouped by account, or by plan when only one device is looked at.
+fn load_remote_accounts(
     conn: &Connection,
-    provider_id: &str,
     device_id: Option<&str>,
     now_ms: i64,
-) -> CoreResult<(Option<String>, Option<f64>)> {
-    if device_id.is_none() {
-        let busiest = load_synced_account_groups(conn, now_ms)?
+) -> CoreResult<Vec<Vec<RemoteSubscriptionSnapshot>>> {
+    let Some(device_id) = device_id else {
+        return Ok(load_synced_account_groups(conn, now_ms)?
             .into_iter()
-            .flat_map(|g| g.rows)
-            .map(|r| r.snapshot)
-            .filter(|r| r.provider_id.eq_ignore_ascii_case(provider_id))
-            .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent));
-        return Ok(busiest.map_or((None, None), |r| (Some(r.window_label), Some(r.used_percent))));
+            .map(|g| g.rows.into_iter().map(|r| r.snapshot).collect())
+            .collect());
+    };
+    let mut by_plan: BTreeMap<String, Vec<RemoteSubscriptionSnapshot>> = BTreeMap::new();
+    for row in load_remote_subscription_snapshots(conn)? {
+        if row.device_id == device_id && !is_expired(&row, now_ms) {
+            by_plan.entry(row.plan_id.clone()).or_default().push(row);
+        }
     }
-    let mut sql = String::from(
-        "SELECT window_label, used_percent FROM remote_subscription_snapshots WHERE LOWER(provider_id) = LOWER(?1)",
-    );
-    let mut params_vec: Vec<Value> = vec![Value::Text(provider_id.to_string())];
-    if let Some(dev) = device_id {
-        sql.push_str(" AND device_id = ?2");
-        params_vec.push(Value::Text(dev.to_string()));
-    }
-    sql.push_str(" ORDER BY used_percent DESC, updated_at_ms DESC LIMIT 1");
-    match conn.query_row(&sql, params_from_iter(params_vec), |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
-    }) {
-        Ok((lbl, pct)) => Ok((Some(lbl), Some(pct))),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok((None, None)),
-        Err(e) => Err(CoreError::from(e)),
-    }
+    Ok(by_plan.into_values().collect())
+}
+
+/// The account with the most used window stands for the provider. Its own pool comes before
+/// Antigravity's Claude / GPT one.
+fn remote_provider_quota(
+    accounts: &[Vec<RemoteSubscriptionSnapshot>],
+    provider_id: &str,
+) -> Option<ProviderQuota> {
+    let (rows, active) = accounts
+        .iter()
+        .flat_map(|rows| rows.iter().map(move |row| (rows, row)))
+        .filter(|(_, row)| row.provider_id.eq_ignore_ascii_case(provider_id))
+        .max_by(|(_, a), (_, b)| {
+            is_third_party_pool_window(&b.window_id)
+                .cmp(&is_third_party_pool_window(&a.window_id))
+                .then_with(|| a.used_percent.total_cmp(&b.used_percent))
+        })?;
+    let third_party = is_third_party_pool_window(&active.window_id);
+    let mut pool: Vec<_> = rows
+        .iter()
+        .filter(|row| is_third_party_pool_window(&row.window_id) == third_party)
+        .collect();
+    pool.sort_by_key(|row| (window_hours(&row.window_id), &row.window_id));
+    let window = |row: &RemoteSubscriptionSnapshot| ProviderQuotaWindow {
+        label: row.window_label.clone(),
+        used_percent: row.used_percent,
+    };
+    Some(ProviderQuota {
+        active: window(active),
+        windows: pool.into_iter().map(window).collect(),
+    })
 }
 
 /// Recent live generation speeds for pure-rollup mobile databases (active if updated within 3 minutes).
