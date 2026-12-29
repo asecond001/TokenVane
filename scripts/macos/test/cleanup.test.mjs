@@ -146,3 +146,31 @@ test('a login item already on the installed app is left alone', () => {
     rmSync(s.root, { recursive: true, force: true });
   }
 });
+
+test('--keep-build-cache removes bundle outputs while keeping universal Rust build caches', () => {
+  const s = sandbox();
+  try {
+    mkdirSync(join(s.repo, 'target/universal-apple-darwin/release/local-release-assets'), { recursive: true });
+    run(s, '--keep-build-cache');
+    assert.ok(!existsSync(s.testApp), 'bundled test app should be removed');
+    assert.ok(
+      !existsSync(join(s.repo, 'target/universal-apple-darwin/release/bundle')),
+      'bundle directory should be removed',
+    );
+    assert.ok(
+      !existsSync(join(s.repo, 'target/universal-apple-darwin/release/local-release-assets')),
+      'staged local release assets should be removed',
+    );
+    for (const kept of [
+      'target/aarch64-apple-darwin/release',
+      'target/x86_64-apple-darwin/release',
+      'target/debug/deps',
+      'target/release/deps',
+    ]) {
+      assert.ok(existsSync(join(s.repo, kept)), `${kept} should be kept for incremental builds`);
+    }
+    assert.equal(agentTarget(s), join(s.app, 'Contents/MacOS/tokvane-desktop'));
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});

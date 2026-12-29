@@ -7,6 +7,9 @@ inputs:
   rust-targets:
     description: Extra Rust targets to install, comma separated
     default: ''
+  rust-components:
+    description: Extra Rust components to install, comma separated
+    default: ''
   lookup-only:
     description: Only check whether the Cargo cache exists, and skip the remaining setup if it does
     default: 'false'
@@ -31,6 +34,7 @@ runs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: ${{ inputs.rust-targets }}
+        components: ${{ inputs.rust-components }}
     # Tags cannot read each other's caches, only those of main. Saving from a tag would just push
     # useful caches out of the repository's 10 GB quota.
     - uses: Swatinem/rust-cache@v2

@@ -7,11 +7,15 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'apps/ios/**'
+      - 'scripts/ios/**'
+      - 'ci/testflight-candidate.json'
       - '**/*.md'
   pull_request:
     paths-ignore:
       - 'docs/**'
       - 'apps/ios/**'
+      - 'scripts/ios/**'
+      - 'ci/testflight-candidate.json'
       - '**/*.md'
   # Reused by release-desktop.yml as the pre-release verification gate.
   workflow_call:
@@ -93,7 +97,9 @@ jobs:
   rust-macos:
     name: Rust workspace (macOS)
     if: ${{ !inputs.skip-macos }}
-    runs-on: macos-latest
+    # macos-latest (macOS 26) is heavily congested and often hits the 15-minute runner acquisition
+    # timeout; macos-15 is also Apple Silicon and generally queues much faster.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

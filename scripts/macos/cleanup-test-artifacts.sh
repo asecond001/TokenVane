@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Remove what local macOS release testing leaves behind, without touching the installed app.
 #
-#   scripts/macos/cleanup-test-artifacts.sh            # clean up
-#   scripts/macos/cleanup-test-artifacts.sh --dry-run  # only print what would happen
+#   scripts/macos/cleanup-test-artifacts.sh                    # clean up
+#   scripts/macos/cleanup-test-artifacts.sh --dry-run          # only print what would happen
+#   scripts/macos/cleanup-test-artifacts.sh --keep-build-cache # remove bundle/ outputs only, keeping
+#                                                              # compiled universal Rust caches for fast local releases
 #
 # Removed:
 #   - local test builds: target/**/bundle (TokenVane.app, .dmg, updater archives) in every
@@ -27,9 +29,11 @@
 set -euo pipefail
 
 DRY_RUN=0
+KEEP_BUILD_CACHE=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run|-n) DRY_RUN=1 ;;
+    --keep-build-cache) KEEP_BUILD_CACHE=1 ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -104,12 +108,21 @@ test_apps=()
 test_dirs=()
 for wt in "${WORKTREES[@]}"; do
   [[ -d "$wt/target" ]] || continue
-  for d in "$wt"/target/{universal-apple-darwin,aarch64-apple-darwin,x86_64-apple-darwin}; do
-    [[ -d "$d" ]] && test_dirs+=("$d")
-  done
-  for d in "$wt"/target/{debug,release}/bundle; do
-    [[ -d "$d" ]] && test_dirs+=("$d")
-  done
+  if (( KEEP_BUILD_CACHE )); then
+    for d in \
+      "$wt"/target/universal-apple-darwin/{debug,release}/bundle \
+      "$wt"/target/universal-apple-darwin/release/local-release-assets \
+      "$wt"/target/{aarch64-apple-darwin,x86_64-apple-darwin,debug,release}/bundle; do
+      [[ -d "$d" ]] && test_dirs+=("$d")
+    done
+  else
+    for d in "$wt"/target/{universal-apple-darwin,aarch64-apple-darwin,x86_64-apple-darwin}; do
+      [[ -d "$d" ]] && test_dirs+=("$d")
+    done
+    for d in "$wt"/target/{debug,release}/bundle; do
+      [[ -d "$d" ]] && test_dirs+=("$d")
+    done
+  fi
   while IFS= read -r app; do test_apps+=("$app"); done < <(
     find "$wt/target" -maxdepth 5 -type d -name '*.app' -path '*/bundle/macos/*' 2>/dev/null
   )

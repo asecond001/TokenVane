@@ -10,8 +10,12 @@
     "desktop:build": "pnpm --filter desktop tauri build",
     "ios:check:local": "node scripts/ios/local-check.mjs",
     "mac:check": "bash scripts/macos/release.sh check",
+    "mac:signing-check": "bash scripts/macos/release.sh signing-check",
     "mac:test-build": "bash scripts/macos/release.sh test-build",
+    "mac:local-build": "bash scripts/macos/release.sh local-build",
     "mac:release": "bash scripts/macos/release.sh publish",
+    "mac:release:local": "bash scripts/macos/release.sh publish --local",
+    "mac:release:cloud": "bash scripts/macos/release.sh publish --cloud",
     "mac:cleanup": "bash scripts/macos/cleanup-test-artifacts.sh",
     "version:check": "node scripts/bump-version.mjs --check",
     "version:bump": "node scripts/bump-version.mjs"

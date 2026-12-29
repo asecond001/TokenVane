@@ -15,43 +15,78 @@ on:
         description: 'Only check and build; publish nothing'
         type: boolean
         default: false
+      macos-build:
+        description: 'Where to build macOS: cloud (GitHub Actions) or local (stage Windows draft for local Mac publish)'
+        type: choice
+        default: cloud
+        options:
+          - cloud
+          - local
+      macos-runner:
+        description: 'GitHub-hosted macOS runner label when macos-build is cloud'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
+          - macos-15-intel
 
 permissions:
   contents: read
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_NOTES: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
 
-# The checks and both builds run at the same time. Nothing is public until `publish`, which needs all
-# of them to succeed.
+# Preflight checks whether this tag is already published (e.g. when a local Mac publish flips a
+# draft release to public and GitHub emits a tag-push event) and whether CI already passed on main.
+# In cloud mode, verify (Linux/Windows), build-windows and build-macos run in parallel on at most
+# ONE macOS runner (macOS Rust checks run inside build-macos when main CI did not pass).
+# In local mode, GitHub Actions skips macOS entirely and stages the Windows assets into a draft
+# release so the local Mac script can upload the signed macOS bundle and publish atomically.
 jobs:
-  # macOS runners are scarce, and GitHub cancels a job that waits 15 minutes for one. Releases are
-  # normally tagged after CI passed on main, so the macOS checks only run again if it has not.
-  main-ci:
+  preflight:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     outputs:
-      passed: ${{ steps.lookup.outputs.passed }}
+      already-published: ${{ steps.check.outputs.already-published }}
+      main-ci-passed: ${{ steps.check.outputs.main-ci-passed }}
     steps:
-      - name: Look up CI on main for this commit
-        id: lookup
+      - name: Check release state and main CI
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          already_published=false
+          if [ "${{ inputs.dry-run }}" != "true" ]; then
+            draft_state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.draft' 2>/dev/null || echo 'missing')"
+            if [ "$draft_state" = "false" ]; then
+              already_published=true
+            fi
+          fi
+          echo "Release $RELEASE_TAG already published: $already_published"
+          echo "already-published=$already_published" >> "$GITHUB_OUTPUT"
+
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success"
           count="$(gh api "$runs" --jq .total_count)" || count=0
           if [ "$count" -gt 0 ]; then passed=true; else passed=false; fi
           echo "CI already passed on main for $GITHUB_SHA: $passed"
-          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+          echo "main-ci-passed=$passed" >> "$GITHUB_OUTPUT"
 
+  # Never spawns a separate macOS runner: macOS Rust checks either already passed on main, run
+  # inside build-macos (cloud mode), or run locally on the build Mac (local mode).
   verify:
-    needs: main-ci
+    needs: preflight
+    if: ${{ needs.preflight.outputs.already-published != 'true' }}
     uses: ./.github/workflows/ci.yml
     with:
-      skip-macos: ${{ needs.main-ci.outputs.passed == 'true' }}
+      skip-macos: true
 
   build-windows:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.already-published != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -79,7 +114,11 @@ jobs:
           retention-days: 7
 
   build-macos:
-    runs-on: macos-latest
+    needs: preflight
+    if: >-
+      ${{ needs.preflight.outputs.already-published != 'true'
+      && (inputs.macos-build || 'cloud') != 'local' }}
+    runs-on: ${{ inputs.macos-runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
       - name: Verify tag matches manifest version
@@ -87,6 +126,17 @@ jobs:
       - uses: ./.github/actions/setup-desktop-build
         with:
           rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          rust-components: ${{ needs.preflight.outputs.main-ci-passed != 'true' && 'clippy' || '' }}
+      # Run macOS Rust checks on this same runner when main CI did not pass, instead of requesting
+      # a second scarce macOS runner. Use a separate target dir so debug artifacts never bloat the
+      # release Cargo cache.
+      - name: Run macOS Rust checks (main CI did not pass for this commit)
+        if: ${{ needs.preflight.outputs.main-ci-passed != 'true' }}
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/ci-target
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
       # macOS ties access to TokenVane's Keychain items to the app's signature. An ad hoc signature
       # is different in every build, so each update asks for the login password again; a Developer ID
       # signature keeps the same team ID.
@@ -148,12 +198,44 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  stage-windows:
+    needs: [preflight, verify, build-windows]
+    if: >-
+      ${{ !cancelled() && !inputs.dry-run
+      && inputs.macos-build == 'local'
+      && needs.preflight.outputs.already-published != 'true'
+      && needs.verify.result == 'success'
+      && needs.build-windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-windows
+          path: release-assets
+      - name: Stage Windows assets into draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$RELEASE_NOTES"
+          else
+            gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$RELEASE_NOTES"
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+
   publish:
-    needs: [verify, build-windows, build-macos]
+    needs: [preflight, verify, build-windows, build-macos]
     # Spelled out because a skipped macOS check must not skip publishing as well.
     if: >-
-      ${{ !cancelled() && !inputs.dry-run && needs.verify.result == 'success'
-      && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' }}
+      ${{ !cancelled() && !inputs.dry-run
+      && (inputs.macos-build || 'cloud') != 'local'
+      && needs.preflight.outputs.already-published != 'true'
+      && needs.verify.result == 'success'
+      && needs.build-windows.result == 'success'
+      && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,13 +250,15 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: 'TokenVane desktop release: signed Windows installers, a universal macOS app (Apple Silicon and Intel) and the latest.json updater manifest.'
         run: |
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
-            || gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$NOTES"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$RELEASE_NOTES"
+          else
+            gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "TokenVane $RELEASE_TAG" --notes "$RELEASE_NOTES"
+          fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
           gh release view "$RELEASE_TAG" --json assets > "$RUNNER_TEMP/assets.json"
-          node scripts/release/updater-manifest.mjs --version "${RELEASE_TAG#v}" --notes "$NOTES" \
+          node scripts/release/updater-manifest.mjs --version "${RELEASE_TAG#v}" --notes "$RELEASE_NOTES" \
             --files release-assets --assets "$RUNNER_TEMP/assets.json" --out "$RUNNER_TEMP/latest.json"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/latest.json" --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
