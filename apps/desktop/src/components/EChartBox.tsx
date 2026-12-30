@@ -43,6 +43,15 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * ZRender creates a canvas that was never painted at the size from before the resize and then keeps
+ * it, cutting the chart off. Painting first makes the canvas exist, so the resize reaches it.
+ */
+function resizeChart(chart: echarts.EChartsType) {
+  chart.getZr().flush();
+  chart.resize();
+}
+
+/**
  * Full-width borderless ECharts container with automatic resize & theme-aware sizing.
  */
 export const EChartBox = memo(function EChartBox({
@@ -73,7 +82,7 @@ export const EChartBox = memo(function EChartBox({
     const scheduleResize = () => {
       if (typeof requestAnimationFrame !== 'function') {
         if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-          chart.resize();
+          resizeChart(chart);
         }
         return;
       }
@@ -83,7 +92,7 @@ export const EChartBox = memo(function EChartBox({
       rafId = requestAnimationFrame(() => {
         rafId = null;
         if (!chart.isDisposed() && el.clientWidth > 0 && el.clientHeight > 0) {
-          chart.resize();
+          resizeChart(chart);
         }
       });
     };
@@ -152,7 +161,7 @@ export const EChartBox = memo(function EChartBox({
     const el = containerRef.current;
     if (!chart || !el || chart.isDisposed()) return;
     if (el.clientWidth > 0 && el.clientHeight > 0) {
-      chart.resize();
+      resizeChart(chart);
     }
   }, [height]);
 
