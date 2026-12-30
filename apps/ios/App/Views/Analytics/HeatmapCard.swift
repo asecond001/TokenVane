@@ -64,8 +64,9 @@ struct HeatmapRangeOutline: View, @preconcurrency Animatable {
         set { corners = newValue }
     }
 
-    /// 1 for two neighbouring weeks that share no weekday, which are two separate boxes. On the way there the
+    /// 1 for two neighbouring weeks with days between them, which are two separate boxes. On the way there the
     /// boxes replace the single loop, so the bridge between them fades instead of vanishing at the end.
+    /// Weeks that touch at a corner, as in most 7-day ranges, stay one loop that narrows to a point.
     static func splitShare(_ corners: HeatmapCorners) -> Double {
         let v = corners.values
         let bridgeWidth = v[10] - v[2]
@@ -353,7 +354,9 @@ struct HeatmapCard: View {
             grid = HeatmapGridModel.build(cells: store.monthly?.heatmap365d ?? [], endDateKey: next.endDate)
             if let selectedDate, grid.slot(forDateKey: selectedDate) == nil { self.selectedDate = nil }
         }
-        .onChange(of: span, initial: true) { _, next in
+        .onChange(of: span, initial: true) { previous, next in
+            // A day looked up in the last range would hide the note about this one.
+            if previous != next { selectedDate = nil }
             // Later outlines grow out of the last one, unless the calendar has moved away from it.
             let weeks = grid.originWeek..<(grid.originWeek + HeatmapGridModel.cols)
             let growsFromLast = outlined.map { weeks.contains($0.startWeek) || weeks.contains($0.endWeek) } ?? false
@@ -394,11 +397,8 @@ struct HeatmapCard: View {
                 }
             }
             if let selected {
-                context.stroke(
-                    Path(roundedRect: rect(selected).insetBy(dx: -0.5, dy: -0.5), cornerRadius: 3.5),
-                    with: .color(.primary),
-                    lineWidth: 2
-                )
+                // A dot rather than a frame, which would read as another selected range.
+                context.fill(Path(ellipseIn: rect(selected).insetBy(dx: 4, dy: 4)), with: .color(.primary))
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)

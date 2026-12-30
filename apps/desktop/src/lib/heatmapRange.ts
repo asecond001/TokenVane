@@ -116,8 +116,9 @@ export interface OutlineLayer {
 
 /**
  * SVG paths of an outline, whether settled or halfway between two spans. Two neighbouring weeks that
- * share no weekday are two separate boxes; the closer an outline gets to that, the more the boxes
- * replace the single loop, so the bridge between them fades instead of vanishing at the end.
+ * have days between them are two separate boxes; the closer an outline gets to that, the more the
+ * boxes replace the single loop, so the bridge between them fades instead of vanishing at the end.
+ * Weeks that touch at a corner, as in most 7-day ranges, stay one loop that narrows to a point.
  */
 export function outlineLayers(
   corners: Point[],

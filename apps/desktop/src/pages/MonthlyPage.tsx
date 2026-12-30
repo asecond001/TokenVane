@@ -268,7 +268,7 @@ export function MonthlyPage() {
     const startLabel = range.all_time
       ? (data?.daily_ledger[0]?.date ?? localYmd(Date.now()))
       : localYmd(range.start_ms);
-    const endLabel = localYmd(Math.min(range.end_ms, Date.now()));
+    const endLabel = localYmd(range.end_ms);
     const defaultName =
       startLabel === endLabel
         ? `tokenvane-${startLabel}.${format}`

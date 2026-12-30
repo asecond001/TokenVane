@@ -26,7 +26,7 @@ describe('heatmap range outline', () => {
     expect(span('bad', '2026-02-01')).toBeNull();
   });
 
-  it('draws one outline, or two when neighbouring weeks share no weekday', () => {
+  it('draws one outline, or two when days lie between neighbouring weeks', () => {
     const path = (from: string, to: string) => {
       const visible = outlineLayers(spanCorners(span(from, to)!), geometry).filter((l) => l.opacity > 0);
       expect(visible).toHaveLength(1);
@@ -35,6 +35,8 @@ describe('heatmap range outline', () => {
     expect(loops(path('2026-12-30', '2026-12-30'))).toBe(1);
     expect(loops(path('2026-12-01', '2026-12-30'))).toBe(1);
     expect(loops(path('2026-12-21', '2026-12-27'))).toBe(1);
+    // Thursday to Wednesday: both halves meet in one point.
+    expect(loops(path('2026-12-24', '2026-12-30'))).toBe(1);
     expect(loops(path('2026-10-10', '2026-10-13'))).toBe(2);
   });
 

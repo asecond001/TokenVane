@@ -1435,6 +1435,24 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(share(HeatmapSpan(startWeek: 1, startRow: 2, endWeek: 1, endRow: 2)), 0)
     }
 
+    @MainActor
+    func testCustomDateLabelShowsTheChosenDaysEvenInTheFuture() throws {
+        let store = AppStore(demoMode: true)
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        func day(_ offset: Int) throws -> Date { try XCTUnwrap(cal.date(byAdding: .day, value: offset, to: today)) }
+        store.customPrecise = false
+        store.timeRange = .custom
+        for (from, to) in [(2, 4), (-3, 3), (-9, -5)] {
+            store.customStartDate = try day(from)
+            store.customEndDate = try day(to)
+            XCTAssertEqual(store.resolvedDateSpanLabel,
+                           try "\(TokenVaneFormatters.formatDayKey(day(from))) ~ \(TokenVaneFormatters.formatDayKey(day(to)))")
+        }
+        store.timeRange = .today
+        XCTAssertEqual(store.resolvedDateSpanLabel, TokenVaneFormatters.formatDayKey(today))
+    }
+
     func testHeatmapSpanCoversTheSelectedDaysAndClipsToTheCalendar() throws {
         // 2026-08-14 is a Friday, so the last column holds Monday to Friday.
         let grid = HeatmapGridModel.build(cells: [], endDateKey: "2026-08-14")

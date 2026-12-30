@@ -496,7 +496,6 @@ public final class AppStore {
     }
 
     public var resolvedDateSpanLabel: String {
-        let now = Date()
         let filter = currentFilter
         if timeRange == .all {
             return L10n.tr("range.span.all", default: "全部记录")
@@ -509,7 +508,7 @@ public final class AppStore {
             return "\(sLabel) ~ \(eLabel)"
         }
         let sStr = TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(filter.startMs) / 1000.0))
-        let eStr = TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(min(filter.endMs, Int64(now.timeIntervalSince1970 * 1000))) / 1000.0))
+        let eStr = TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(filter.endMs) / 1000.0))
         return sStr == eStr ? sStr : "\(sStr) ~ \(eStr)"
     }
 

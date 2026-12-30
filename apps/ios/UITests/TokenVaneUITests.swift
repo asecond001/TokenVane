@@ -108,6 +108,12 @@ final class TokenVaneUITests: XCTestCase {
         stats.tap()
         XCTAssertTrue(app.buttons["stats.shareMenu"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["stats.heatmap"].firstMatch.waitForExistence(timeout: 4))
+        // A day looked up on the calendar is let go once the range changes.
+        app.descendants(matching: .any)["stats.heatmap"].firstMatch.tap()
+        let day = app.descendants(matching: .any)["stats.heatmapSelection"].firstMatch
+        XCTAssertTrue(day.waitForExistence(timeout: 2))
+        app.buttons["rangeBar.today"].tap()
+        XCTAssertTrue(day.waitForNonExistence(timeout: 2))
 
         openTab("模型", in: app)
         XCTAssertTrue(app.buttons["models.sortMenu"].waitForExistence(timeout: 4))
