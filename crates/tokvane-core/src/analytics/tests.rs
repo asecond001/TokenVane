@@ -2492,3 +2492,66 @@ fn remote_usage_and_speed_do_not_carry_over_midnight() {
     assert_eq!((today.total_tokens, today.request_count), (1_500, 2));
     assert_eq!(today.latest_output_tps, Some(10.0));
 }
+
+#[test]
+fn heatmap_keeps_recent_days_outside_an_older_range() {
+    let storage = Storage::open_in_memory().expect("db");
+    let device_id = storage.local_device().expect("device").device_id;
+    let noon = |days_ago: i64| {
+        (Utc::now() - chrono::Duration::days(days_ago))
+            .date_naive()
+            .and_hms_opt(12, 0, 0)
+            .expect("noon")
+            .and_utc()
+            .timestamp_millis()
+    };
+    let events: Vec<_> = [40, 10]
+        .into_iter()
+        .map(|days_ago| {
+            let ts = noon(days_ago);
+            NormalizedUsageEvent {
+                event_id: compute_event_id("codex", "s", "m", ts),
+                device_id: device_id.clone(),
+                provider_id: "codex".to_string(),
+                session_id: "s".to_string(),
+                project_label: "app".to_string(),
+                model_id: "m".to_string(),
+                timestamp_ms: ts,
+                input_tokens: 1_000,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                observable_only: false,
+                duration_ms: None,
+                ttft_ms: None,
+                output_tps: None,
+                estimated_cost_micro_usd: 0,
+                cache_saved_micro_usd: 0,
+            }
+        })
+        .collect();
+    storage
+        .ingest_events_with_cursor(&events, None, &[])
+        .expect("ingest");
+
+    let report = storage
+        .query_monthly(&MonthlyQuery {
+            year: 2026,
+            month: 1,
+            provider_id: None,
+            device_id: None,
+            tz_offset_minutes: 0,
+            start_ms: Some(noon(45)),
+            end_ms: Some(noon(35)),
+        })
+        .expect("monthly");
+    assert_eq!(
+        report.heatmap_end_date,
+        Utc::now().format("%Y-%m-%d").to_string()
+    );
+    assert_eq!(report.heatmap_365d.len(), 2);
+    // The figures still cover only the range.
+    assert_eq!(report.daily_ledger.len(), 1);
+    assert_eq!(report.month_total_tokens, 1_000);
+}

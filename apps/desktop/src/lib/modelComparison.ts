@@ -228,6 +228,7 @@ export type ComparisonSortKey =
   | 'total_tokens'
   | 'cost_per_m_micro_usd'
   | 'mean_tps'
+  | 'p95_tps'
   | 'avg_ttft_ms'
   | 'cache_hit_ratio';
 

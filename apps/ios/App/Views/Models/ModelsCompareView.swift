@@ -33,7 +33,10 @@ public struct ModelsCompareView: View {
 
             comparisons(store.modelsAreCurrent ? rows : [])
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { sortMenu } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) {
+            ComparisonSortMenu(sortKey: $sortKey, descending: $sortDescending)
+                .accessibilityIdentifier("models.sortMenu")
+        } }
         .scopeFilter(store)
         .task { await store.ensureModelsLoaded() }
     }
@@ -46,21 +49,10 @@ public struct ModelsCompareView: View {
         )
         let highest = sorted.compactMap { $0.sortValue(for: sortKey) }.max() ?? 0
         let visible = showsAll ? sorted : Array(sorted.prefix(Self.collapsedCount))
-        let title = L10n.trFormat("models.ranked_by", default: "按%@", sortKey.label).replacingOccurrences(of: "按T", with: "按 T")
-        let direction = sortDescending
-            ? L10n.tr("models.sort.descending", default: "从高到低")
-            : L10n.tr("models.sort.ascending", default: "从低到高")
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Text(title)
-                Image(systemName: sortDescending ? "arrow.down" : "arrow.up").font(.body.weight(.semibold))
-            }
-            .font(.title3.weight(.semibold))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title)，\(direction)")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("models.rankingTitle")
+            RankingTitle(sortKey: sortKey, descending: sortDescending)
+                .accessibilityIdentifier("models.rankingTitle")
 
             if sortKey == .costPerMMicroUsd {
                 Picker(L10n.tr("models.price_basis", default: "计价口径"), selection: $priceBasis) {
@@ -82,7 +74,7 @@ public struct ModelsCompareView: View {
                         RankedRow(
                             title: row.modelId,
                             detail: detail(row),
-                            value: value(row),
+                            value: store.metricText(row, for: sortKey, basis: priceBasis),
                             ratio: highest > 0 ? (row.sortValue(for: sortKey) ?? 0) / highest : 0,
                             color: TokenVaneFormatters.providerColor(row.providerId)
                         )
@@ -105,17 +97,6 @@ public struct ModelsCompareView: View {
         let provider = TokenVaneFormatters.providerDisplayName(row.providerId)
         guard sortKey == .costPerMMicroUsd, row.priceFallback else { return provider }
         return "\(provider) · \(L10n.tr("models.price.fallback_hint", default: "无分摊，按实付"))"
-    }
-
-    private func value(_ row: ModelComparisonRow) -> String {
-        switch sortKey {
-        case .totalTokens: return TokenVaneFormatters.formatCompactTokens(row.totalTokens)
-        case .costMicroUsd: return store.money(row.costMicroUsd)
-        case .costPerMMicroUsd: return row.costPerMMicroUsd.map { store.price($0, basis: priceBasis) } ?? "—"
-        case .meanTps: return TokenVaneFormatters.formatTps(row.meanTps)
-        case .avgTtftMs: return row.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—"
-        case .cacheHitRatio: return row.cacheHitRatio.map { TokenVaneFormatters.formatPercent($0 * 100) } ?? "—"
-        }
     }
 
     private func comparisons(_ rows: [ModelComparisonRow]) -> some View {
@@ -144,20 +125,46 @@ public struct ModelsCompareView: View {
             }
         }
     }
+}
 
-    private var sortMenu: some View {
+/// "By Token usage ↓": what a ranked list is sorted by.
+struct RankingTitle: View {
+    let sortKey: ComparisonSortKey
+    let descending: Bool
+
+    var body: some View {
+        let title = L10n.trFormat("models.ranked_by", default: "按%@", sortKey.label).replacingOccurrences(of: "按T", with: "按 T")
+        let direction = descending
+            ? L10n.tr("models.sort.descending", default: "从高到低")
+            : L10n.tr("models.sort.ascending", default: "从低到高")
+        HStack(spacing: 6) {
+            Text(title)
+            Image(systemName: descending ? "arrow.down" : "arrow.up").font(.body.weight(.semibold))
+        }
+        .font(.title3.weight(.semibold))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title)，\(direction)")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct ComparisonSortMenu: View {
+    @Binding var sortKey: ComparisonSortKey
+    @Binding var descending: Bool
+
+    var body: some View {
         Menu {
             Picker(L10n.tr("models.sort.title", default: "排序指标"), selection: Binding(
                 get: { sortKey },
                 set: { next in
                     sortKey = next
                     // Lower is better for latency and unit price.
-                    sortDescending = next != .avgTtftMs && next != .costPerMMicroUsd
+                    descending = next != .avgTtftMs && next != .costPerMMicroUsd
                 }
             )) {
                 ForEach(ComparisonSortKey.allCases) { Text($0.label).tag($0) }
             }
-            Picker(L10n.tr("models.sort.direction", default: "顺序"), selection: $sortDescending) {
+            Picker(L10n.tr("models.sort.direction", default: "顺序"), selection: $descending) {
                 Text(L10n.tr("models.sort.descending", default: "从高到低")).tag(true)
                 Text(L10n.tr("models.sort.ascending", default: "从低到高")).tag(false)
             }
@@ -165,13 +172,24 @@ public struct ModelsCompareView: View {
             Image(systemName: "arrow.up.arrow.down")
         }
         .accessibilityLabel(L10n.tr("models.sort.button", default: "排序"))
-        .accessibilityIdentifier("models.sortMenu")
     }
 }
 
 extension AppStore {
     var modelComparison: [ModelComparisonRow] {
         cachedModelComparison
+    }
+
+    func metricText(_ row: some ComparisonSortableRow, for key: ComparisonSortKey, basis: PriceBasis) -> String {
+        guard let value = row.sortValue(for: key) else { return "—" }
+        switch key {
+        case .totalTokens: return TokenVaneFormatters.formatCompactTokens(Int64(value))
+        case .costMicroUsd: return money(Int64(value))
+        case .costPerMMicroUsd: return price(value, basis: basis)
+        case .meanTps: return TokenVaneFormatters.formatTps(value)
+        case .avgTtftMs: return TokenVaneFormatters.formatDurationMs(value)
+        case .cacheHitRatio: return TokenVaneFormatters.formatPercent(value * 100)
+        }
     }
 }
 

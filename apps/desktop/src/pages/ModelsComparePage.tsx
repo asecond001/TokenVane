@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useShallow } from 'zustand/react/shallow';
 import { InfoTooltip } from '../components/InfoTooltip';
@@ -55,7 +55,23 @@ const PRICE_LABEL = '均价 / M';
 const PRICE_HINT = '每百万 Token 均价';
 const COST_HINT = '等效费用始终按 API 实付计算。';
 
-const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string; hint?: string }> = [
+interface SortColumn {
+  id: ComparisonSortKey;
+  label: string;
+  hint?: string;
+}
+
+const PROVIDER_COLUMNS: SortColumn[] = [
+  { id: 'total_tokens', label: 'Token 占比' },
+  { id: 'cost_micro_usd', label: '等效费用', hint: COST_HINT },
+  { id: 'cost_per_m_micro_usd', label: PRICE_LABEL, hint: PRICE_HINT },
+  { id: 'cache_hit_ratio', label: '缓存命中' },
+  { id: 'mean_tps', label: '平均速率' },
+  { id: 'p95_tps', label: 'P95 速率' },
+  { id: 'avg_ttft_ms', label: '首字延迟' },
+];
+
+const MODEL_COLUMNS: SortColumn[] = [
   { id: 'total_tokens', label: 'Token' },
   { id: 'cost_micro_usd', label: '等效费用', hint: COST_HINT },
   { id: 'cost_per_m_micro_usd', label: PRICE_LABEL, hint: PRICE_HINT },
@@ -63,6 +79,55 @@ const SORT_COLUMNS: Array<{ id: ComparisonSortKey; label: string; hint?: string 
   { id: 'mean_tps', label: '平均速率' },
   { id: 'avg_ttft_ms', label: '首字延迟' },
 ];
+
+/** Sort column and direction of one comparison table; clicking the active column reverses it. */
+function useComparisonSort() {
+  const [key, setKey] = useState<ComparisonSortKey>('total_tokens');
+  const [desc, setDesc] = useState(true);
+  const toggle = (next: ComparisonSortKey) => {
+    if (next === key) {
+      setDesc((d) => !d);
+    } else {
+      setKey(next);
+      // Lower is better for unit price and latency.
+      setDesc(next !== 'cost_per_m_micro_usd' && next !== 'avg_ttft_ms');
+    }
+  };
+  return { key, desc, toggle };
+}
+
+function SortHeaders({
+  columns,
+  sort,
+  basisTag,
+}: {
+  columns: SortColumn[];
+  sort: ReturnType<typeof useComparisonSort>;
+  basisTag: ReactNode;
+}) {
+  return columns.map((col) => {
+    const active = sort.key === col.id;
+    return (
+      <th
+        key={col.id}
+        title={col.hint}
+        tabIndex={0}
+        onClick={() => sort.toggle(col.id)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          sort.toggle(col.id);
+        }}
+        aria-sort={active ? (sort.desc ? 'descending' : 'ascending') : 'none'}
+        className="py-2 text-right cursor-pointer select-none hover:text-[var(--text-primary)]"
+      >
+        {col.label}
+        {active ? (sort.desc ? ' ↓' : ' ↑') : ''}
+        {col.id === 'cost_per_m_micro_usd' && basisTag}
+      </th>
+    );
+  });
+}
 
 /** Merged 模型对比 page: price, usage and speed comparison across models and providers. */
 export function ModelsComparePage() {
@@ -144,8 +209,8 @@ function ComparisonView() {
   const rangeFields = { customStartDate, customEndDate, customPrecise, customStartMs, customEndMs };
   const customRange = selectCustomRange(rangeFields);
   const customRangeKey = buildCustomRangeKey(rangeFields);
-  const [sortKey, setSortKey] = useState<ComparisonSortKey>('total_tokens');
-  const [sortDesc, setSortDesc] = useState(true);
+  const providerSort = useComparisonSort();
+  const modelSort = useComparisonSort();
   const [priceBasis, setPriceBasis] = useState<PriceBasis>('actual');
 
   // Same primitive query keys as the 开销 / 速度 views so switching views reuses the cache.
@@ -182,8 +247,12 @@ function ComparisonView() {
   // Per-1M price under the selected basis; providers without a paid plan fall back to API 实付.
   const basisRows = useMemo(() => applyPriceBasis(modelRows, priceBasis), [modelRows, priceBasis]);
   const sortedModels = useMemo(
-    () => sortComparisonRows(basisRows, sortKey, sortDesc),
-    [basisRows, sortKey, sortDesc]
+    () => sortComparisonRows(basisRows, modelSort.key, modelSort.desc),
+    [basisRows, modelSort.key, modelSort.desc]
+  );
+  const sortedProviders = useMemo(
+    () => sortComparisonRows(providerRows, providerSort.key, providerSort.desc),
+    [providerRows, providerSort.key, providerSort.desc]
   );
 
   const bestValue = useMemo(() => {
@@ -222,14 +291,6 @@ function ComparisonView() {
       {basisOption.label}
     </span>
   );
-  const toggleSort = (key: ComparisonSortKey) => {
-    if (key === sortKey) {
-      setSortDesc((d) => !d);
-    } else {
-      setSortKey(key);
-      setSortDesc(key !== 'cost_per_m_micro_usd' && key !== 'avg_ttft_ms');
-    }
-  };
 
   if (loading) {
     return (
@@ -311,20 +372,11 @@ function ComparisonView() {
                 style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-hairline)' }}
               >
                 <th className="py-2">提供商</th>
-                <th className="py-2 text-right">Token 占比</th>
-                <th className="py-2 text-right" title={COST_HINT}>等效费用</th>
-                <th className="py-2 text-right" title={PRICE_HINT}>
-                  {PRICE_LABEL}
-                  {basisTag}
-                </th>
-                <th className="py-2 text-right">缓存命中</th>
-                <th className="py-2 text-right">平均速率</th>
-                <th className="py-2 text-right">P95 速率</th>
-                <th className="py-2 text-right">首字延迟</th>
+                <SortHeaders columns={PROVIDER_COLUMNS} sort={providerSort} basisTag={basisTag} />
               </tr>
             </thead>
             <tbody>
-              {providerRows.map((p) => {
+              {sortedProviders.map((p) => {
                 const isFastestProvider = providerExtremes.fastestId === p.provider_id;
                 const isCheapestProvider = providerExtremes.cheapestId === p.provider_id;
                 return (
@@ -405,19 +457,7 @@ function ComparisonView() {
                 style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-hairline)' }}
               >
                 <th className="py-2">模型</th>
-                {SORT_COLUMNS.map((col) => (
-                  <th
-                    key={col.id}
-                    title={col.hint}
-                    onClick={() => toggleSort(col.id)}
-                    aria-sort={sortKey === col.id ? (sortDesc ? 'descending' : 'ascending') : 'none'}
-                    className="py-2 text-right cursor-pointer select-none hover:text-[var(--text-primary)]"
-                  >
-                    {col.label}
-                    {sortKey === col.id ? (sortDesc ? ' ↓' : ' ↑') : ''}
-                    {col.id === 'cost_per_m_micro_usd' && basisTag}
-                  </th>
-                ))}
+                <SortHeaders columns={MODEL_COLUMNS} sort={modelSort} basisTag={basisTag} />
                 <th className="py-2 text-right">输出标价 / M</th>
               </tr>
             </thead>

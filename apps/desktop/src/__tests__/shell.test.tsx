@@ -470,6 +470,9 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
 
     renderWithQuery(<MonthlyPage />);
     expect(await screen.findByTestId('heatmap-legend')).toBeInTheDocument();
+    const outline = screen.getByTestId('heatmap-range-outline');
+    expect(outline).toHaveAttribute('data-visible', 'true');
+    expect(outline.querySelector('path')?.getAttribute('d')).toMatch(/^M/);
 
     await waitFor(() => {
       const chart = screen.getByTestId('echart-stub');

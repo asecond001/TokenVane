@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct HeatmapSlot: Identifiable {
+struct HeatmapSlot: Identifiable {
     let col: Int
     let row: Int
     let dateKey: String
@@ -10,7 +10,7 @@ private struct HeatmapSlot: Identifiable {
     var id: String { dateKey }
 }
 
-private struct HeatmapMonthLabel: Identifiable {
+struct HeatmapMonthLabel: Identifiable {
     let col: Int
     let text: String
 
@@ -19,11 +19,89 @@ private struct HeatmapMonthLabel: Identifiable {
 
 private struct HeatmapRenderKey: Equatable {
     let monthlyRevision: Int
-    let endMs: Int64?
+    let endDate: String?
     let hasMonthly: Bool
 }
 
-private struct HeatmapGridModel {
+/// The selected days in weeks and weekdays. Weeks count from a fixed Monday, so they stay valid when the calendar moves.
+struct HeatmapSpan: Equatable {
+    var startWeek: Int
+    var startRow: Int
+    var endWeek: Int
+    var endRow: Int
+
+    /// Eight corners clockwise from the first day. Every span has all of them (some coincide), so any
+    /// outline can turn into any other corner by corner.
+    var corners: HeatmapCorners {
+        let oneWeek = startWeek == endWeek
+        let top = Double(oneWeek ? startRow : 0)
+        let bottom = Double(oneWeek ? endRow + 1 : 7)
+        let (x0, y0, x1, y1) = (Double(startWeek), Double(startRow), Double(endWeek), Double(endRow + 1))
+        return HeatmapCorners(values: SIMD16(
+            x0, y0, x0 + 1, y0, x0 + 1, top, x1 + 1, top,
+            x1 + 1, y1, x1, y1, x1, bottom, x0, bottom
+        ))
+    }
+}
+
+struct HeatmapCorners: VectorArithmetic {
+    var values: SIMD16<Double>
+
+    static var zero: Self { Self(values: .zero) }
+    static func + (lhs: Self, rhs: Self) -> Self { Self(values: lhs.values + rhs.values) }
+    static func - (lhs: Self, rhs: Self) -> Self { Self(values: lhs.values - rhs.values) }
+    mutating func scale(by rhs: Double) { values *= rhs }
+    var magnitudeSquared: Double { (values * values).sum() }
+}
+
+/// Outline around the selected days that reshapes when the range changes.
+struct HeatmapRangeShape: Shape {
+    var corners: HeatmapCorners
+    let originWeek: Int
+
+    var animatableData: HeatmapCorners {
+        get { corners }
+        set { corners = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // Runs through the middle of the 3 pt gaps between days.
+        let p = (0..<8).map { index in
+            CGPoint(
+                x: (corners.values[index * 2] - Double(originWeek)) * HeatmapGridModel.step - 0.5,
+                y: HeatmapGridModel.top + corners.values[index * 2 + 1] * HeatmapGridModel.step - 1.5
+            )
+        }
+        var path = Path()
+        // Two neighbouring weeks that share no weekday, as in most 7-day ranges, are two separate boxes.
+        if p[5].x - p[1].x < 0.01, p[5].y <= p[1].y + 0.01 {
+            Self.addLoop([p[0], p[1], CGPoint(x: p[1].x, y: p[6].y), p[7]], to: &path)
+            Self.addLoop([CGPoint(x: p[5].x, y: p[2].y), p[3], p[4], p[5]], to: &path)
+        } else {
+            Self.addLoop(p, to: &path)
+        }
+        return path
+    }
+
+    private static func addLoop(_ points: [CGPoint], to path: inout Path) {
+        func length(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+        let loop = points.indices.filter { length(points[$0], points[($0 + points.count - 1) % points.count]) > 0.01 }.map { points[$0] }
+        for (index, point) in loop.enumerated() {
+            let previous = loop[(index + loop.count - 1) % loop.count]
+            let next = loop[(index + 1) % loop.count]
+            let radius = min(4, length(point, previous) / 2, length(point, next) / 2)
+            func toward(_ other: CGPoint) -> CGPoint {
+                let share = radius / length(point, other)
+                return CGPoint(x: point.x + (other.x - point.x) * share, y: point.y + (other.y - point.y) * share)
+            }
+            if index == 0 { path.move(to: toward(previous)) } else { path.addLine(to: toward(previous)) }
+            path.addQuadCurve(to: toward(next), control: point)
+        }
+        if !loop.isEmpty { path.closeSubpath() }
+    }
+}
+
+struct HeatmapGridModel {
     static let cols = 53
     static let rows = 7
     static let cell: CGFloat = 14
@@ -36,14 +114,25 @@ private struct HeatmapGridModel {
     let monthLabels: [HeatmapMonthLabel]
     /// Pre-batched rounded-rect paths by intensity level (0...4) so Canvas draws in at most 5 fills.
     let levelPaths: [Path]
+    /// Week of the first column, counted like `HeatmapSpan`.
+    let originWeek: Int
 
     static let empty = HeatmapGridModel(
         slots: Array(repeating: nil, count: 53 * 7),
         slotByDateKey: [:],
         populatedKeys: [],
         monthLabels: [],
-        levelPaths: Array(repeating: Path(), count: 5)
+        levelPaths: Array(repeating: Path(), count: 5),
+        originWeek: 0
     )
+
+    /// The part of a range (`yyyy-MM-dd`, inclusive) the calendar shows; nil when it shows none of it.
+    func span(from startKey: String, to endKey: String) -> HeatmapSpan? {
+        guard let first = populatedKeys.first(where: { $0 >= startKey }).flatMap({ slotByDateKey[$0] }),
+              let last = populatedKeys.last(where: { $0 <= endKey }).flatMap({ slotByDateKey[$0] }),
+              first.dateKey <= last.dateKey else { return nil }
+        return HeatmapSpan(startWeek: originWeek + first.col, startRow: first.row, endWeek: originWeek + last.col, endRow: last.row)
+    }
 
     func slot(col: Int, row: Int) -> HeatmapSlot? {
         guard col >= 0, col < Self.cols, row >= 0, row < Self.rows else { return nil }
@@ -54,12 +143,12 @@ private struct HeatmapGridModel {
         slotByDateKey[key]
     }
 
-    static func build(cells: [HeatmapDayCellDTO], endMs: Int64?) -> HeatmapGridModel {
+    static func build(cells: [HeatmapDayCellDTO], endDateKey: String?) -> HeatmapGridModel {
         var cal = Calendar(identifier: .gregorian)
         cal.locale = .current
         let today = cal.startOfDay(for: Date())
-        // The core counts up to the last day of the range; later days would look like days without usage.
-        let endDate = endMs.map { min(cal.startOfDay(for: Date(timeIntervalSince1970: Double($0) / 1000)), today) } ?? today
+        // The core counts up to this day; later days would look like days without usage.
+        let endDate = endDateKey.flatMap { date($0, cal) }.map { min($0, today) } ?? today
 
         let endWeekdayRow = (cal.component(.weekday, from: endDate) + 5) % 7
         let lastWeekMonday = cal.date(byAdding: .day, value: -endWeekdayRow, to: endDate) ?? endDate
@@ -131,32 +220,61 @@ private struct HeatmapGridModel {
             slotByDateKey: slotByDateKey,
             populatedKeys: populatedKeys,
             monthLabels: monthLabels,
-            levelPaths: levelPaths
+            levelPaths: levelPaths,
+            originWeek: week(of: firstWeekMonday, cal)
         )
+    }
+
+    private static func date(_ key: String, _ cal: Calendar) -> Date? {
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    private static func week(of monday: Date, _ cal: Calendar) -> Int {
+        guard let reference = date("2001-01-01", cal) else { return 0 }
+        return (cal.dateComponents([.day], from: reference, to: monday).day ?? 0) / rows
     }
 }
 
 /// One year of days. Cells keep a readable size and scroll sideways, starting at the most recent week.
 struct HeatmapCard: View {
     @Environment(\.vaneAccentColor) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: AppStore
     @State private var grid = HeatmapGridModel.empty
     @State private var selectedDate: String?
+    /// Last range on the calendar, kept while the outline fades out.
+    @State private var outlined: HeatmapSpan?
+    @State private var scroll = ScrollPosition(edge: .trailing)
+    @State private var viewportWidth: CGFloat = 0
 
     private static let cell: CGFloat = HeatmapGridModel.cell
     private static let step: CGFloat = HeatmapGridModel.step
     private static let top: CGFloat = HeatmapGridModel.top
+    /// Room for the range outline at either end of the year.
+    private static let inset: CGFloat = 2
 
     private var key: HeatmapRenderKey {
         HeatmapRenderKey(
             monthlyRevision: store.monthlyDataRevision,
-            endMs: store.monthly?.rangeEndMs,
+            endDate: store.monthly?.heatmapEndDate,
             hasMonthly: store.monthly != nil
         )
     }
 
+    /// Follows the range control right away instead of waiting for the new report.
+    private var span: HeatmapSpan? {
+        func key(_ ms: Int64) -> String {
+            TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(ms) / 1000))
+        }
+        let filter = store.currentFilter
+        return grid.span(from: filter.allTime ? "" : key(filter.startMs), to: key(filter.endMs))
+    }
+
     var body: some View {
         let selected = selectedDate.flatMap { grid.slot(forDateKey: $0) }
+        let span = span
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(spacing: 0) {
@@ -173,8 +291,23 @@ struct HeatmapCard: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     days(selected)
+                        .overlay {
+                            if let outlined {
+                                HeatmapRangeShape(corners: outlined.corners, originWeek: grid.originWeek)
+                                    .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                                    .opacity(span == nil ? 0 : 1)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.horizontal, Self.inset)
                 }
                 .defaultScrollAnchor(.trailing)
+                .scrollPosition($scroll)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    viewportWidth = width
+                    if let span { reveal(span) }
+                }
             }
 
             if let selected {
@@ -190,17 +323,37 @@ struct HeatmapCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("stats.heatmapSelection")
             } else {
-                Text(L10n.tr("analytics.heatmap.hint", default: "点一天查看用量，颜色越深用量越多"))
+                Text(L10n.tr("analytics.heatmap.hint", default: "点一天看用量，越深越多，线框为所选区间"))
                     .font(.footnote)
                     .foregroundStyle(SemanticColors.textSecondary)
             }
         }
         .surfaceCard()
         .onChange(of: key, initial: true) { _, next in
-            grid = HeatmapGridModel.build(cells: store.monthly?.heatmap365d ?? [], endMs: next.endMs)
+            grid = HeatmapGridModel.build(cells: store.monthly?.heatmap365d ?? [], endDateKey: next.endDate)
             if let selectedDate, grid.slot(forDateKey: selectedDate) == nil { self.selectedDate = nil }
         }
+        .onChange(of: span, initial: true) { _, next in
+            // The first outline appears in place; later ones grow out of it.
+            let animation: Animation? = outlined == nil || reduceMotion ? nil : .smooth(duration: 0.42)
+            withAnimation(animation) {
+                if let next {
+                    outlined = next
+                    reveal(next)
+                }
+            }
+        }
         .sensoryFeedback(.selection, trigger: selectedDate)
+    }
+
+    /// Scrolls the range into view: centered when it fits, otherwise at its most recent day.
+    private func reveal(_ span: HeatmapSpan) {
+        guard viewportWidth > 0 else { return }
+        let start = CGFloat(span.startWeek - grid.originWeek) * Self.step
+        let end = CGFloat(span.endWeek - grid.originWeek + 1) * Self.step
+        let content = CGFloat(HeatmapGridModel.cols) * Self.step + Self.inset * 2
+        let x = end - start <= viewportWidth ? (start + end - viewportWidth) / 2 : end - viewportWidth
+        scroll.scrollTo(x: min(max(0, x + Self.inset), max(0, content - viewportWidth)))
     }
 
     private func days(_ selected: HeatmapSlot?) -> some View {

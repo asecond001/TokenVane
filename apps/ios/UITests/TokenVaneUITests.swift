@@ -107,6 +107,7 @@ final class TokenVaneUITests: XCTestCase {
         for _ in 0..<4 where !stats.isHittable { app.swipeUp() }
         stats.tap()
         XCTAssertTrue(app.buttons["stats.shareMenu"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["stats.heatmap"].firstMatch.waitForExistence(timeout: 4))
 
         openTab("模型", in: app)
         XCTAssertTrue(app.buttons["models.sortMenu"].waitForExistence(timeout: 4))

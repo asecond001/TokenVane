@@ -46,7 +46,13 @@ impl Storage {
             // Compute 365-day heatmap bounds upfront so we can collapse overlapping scans into
             // SQL-grouped daily queries and format each YYYY-MM-DD key once per distinct day.
             let end_date = if custom_range.is_some() {
-                local_date_from_ms(end_ms, offset).unwrap_or(month_start_date)
+                let range_end = local_date_from_ms(end_ms, offset).unwrap_or(month_start_date);
+                let range_start = local_date_from_ms(start_ms, offset).unwrap_or(range_end);
+                heatmap_end_date(
+                    range_start,
+                    range_end,
+                    Utc::now().with_timezone(&offset).date_naive(),
+                )
             } else {
                 next_month_date.pred_opt().unwrap_or(month_start_date)
             };
@@ -58,6 +64,7 @@ impl Storage {
                 .and_then(|ndt| offset.from_local_datetime(&ndt).single())
                 .map(|d| d.timestamp_millis())
                 .unwrap_or_else(|| end_ms.saturating_sub(365 * DAY_MS));
+            let heatmap_end_ms = heatmap_start_ms.saturating_add(365 * DAY_MS - 1);
 
             // SQL-side local-day aggregation avoids loading tens of thousands of hourly rows into Rust
             // and formats each YYYY-MM-DD date string once per day bucket instead of once per hour.
@@ -84,7 +91,7 @@ impl Storage {
                 let (hm_rows, _) = fetch_daily_rows_with_min_bucket(
                     conn,
                     heatmap_start_ms,
-                    end_ms,
+                    heatmap_end_ms,
                     provider,
                     device_id,
                     query.tz_offset_minutes,
@@ -331,11 +338,26 @@ impl Storage {
                 model_shares,
                 daily_ledger,
                 heatmap_365d,
+                heatmap_end_date: end_date_str,
                 range_start_ms: start_ms,
                 range_end_ms: end_ms,
                 subscription_period_fee_micro_usd,
             })
         })
+    }
+}
+
+/// Last day of the 365-day heatmap. A range within the past year keeps the calendar on today, so
+/// switching ranges never moves it; an older range ends the calendar on its own last day instead.
+fn heatmap_end_date(
+    range_start: NaiveDate,
+    range_end: NaiveDate,
+    today: NaiveDate,
+) -> NaiveDate {
+    if range_start <= today && range_start >= today - chrono::Duration::days(364) {
+        today
+    } else {
+        range_end
     }
 }
 
@@ -392,4 +414,30 @@ pub fn export_monthly_csv(report: &MonthlyReport) -> String {
 /// Export a `MonthlyReport` as pretty-printed JSON.
 pub fn export_monthly_json(report: &MonthlyReport) -> CoreResult<String> {
     serde_json::to_string_pretty(report).map_err(CoreError::from)
+}
+
+#[cfg(test)]
+mod heatmap_window_tests {
+    use super::*;
+
+    #[test]
+    fn heatmap_stays_on_today_for_ranges_within_the_past_year() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).expect("date");
+        let today = day(2026, 12, 30);
+        // A short range months ago, and the oldest day the calendar still shows.
+        assert_eq!(
+            heatmap_end_date(day(2026, 8, 1), day(2026, 8, 15), today),
+            today
+        );
+        assert_eq!(
+            heatmap_end_date(day(2025, 12, 31), day(2026, 1, 2), today),
+            today
+        );
+        // Starts before the calendar would: end on the range so all of its recent part is visible.
+        assert_eq!(
+            heatmap_end_date(day(2025, 12, 30), day(2026, 1, 2), today),
+            day(2026, 1, 2)
+        );
+        assert_eq!(heatmap_end_date(day(1970, 1, 1), today, today), today);
+    }
 }

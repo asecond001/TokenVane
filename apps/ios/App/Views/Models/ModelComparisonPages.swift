@@ -203,24 +203,42 @@ struct ModelCostView: View {
 
 struct ProviderComparisonView: View {
     let store: AppStore
+    @State private var sortKey = ComparisonSortKey.totalTokens
+    @State private var sortDescending = true
 
     var body: some View {
-        let rows = store.providerComparison
+        let rows = ModelComparisonBuilder.sortComparisonRows(
+            store.providerComparison,
+            key: sortKey,
+            descending: sortDescending
+        )
         ModelsSubpage(store: store, title: L10n.tr("models.providers.title", default: "服务商表现")) {
             if rows.isEmpty {
                 NoUsageView(store: store)
             } else {
-                CardList {
-                    ForEach(rows) { row in
-                        PageLink(ValueRow(
-                            title: TokenVaneFormatters.providerDisplayName(row.providerId),
-                            detail: L10n.trFormat("models.providers.count", default: "%lld 个模型", Int64(row.modelCount)),
-                            value: TokenVaneFormatters.formatCompactTokens(row.totalTokens),
-                            valueDetail: TokenVaneFormatters.formatPercent(row.tokenShare * 100),
-                            dot: TokenVaneFormatters.providerColor(row.providerId)
-                        )) { ProviderComparisonDetail(store: store, providerId: row.providerId) }
+                VStack(alignment: .leading, spacing: 12) {
+                    RankingTitle(sortKey: sortKey, descending: sortDescending)
+                        .accessibilityIdentifier("models.providerRankingTitle")
+                    CardList {
+                        ForEach(rows) { row in
+                            PageLink(ValueRow(
+                                title: TokenVaneFormatters.providerDisplayName(row.providerId),
+                                detail: L10n.trFormat("models.providers.count", default: "%lld 个模型", Int64(row.modelCount)),
+                                value: store.metricText(row, for: sortKey, basis: .actual),
+                                valueDetail: sortKey == .totalTokens
+                                    ? TokenVaneFormatters.formatPercent(row.tokenShare * 100)
+                                    : "\(TokenVaneFormatters.formatCompactTokens(row.totalTokens)) Token",
+                                dot: TokenVaneFormatters.providerColor(row.providerId)
+                            )) { ProviderComparisonDetail(store: store, providerId: row.providerId) }
+                        }
                     }
                 }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ComparisonSortMenu(sortKey: $sortKey, descending: $sortDescending)
+                    .accessibilityIdentifier("models.providerSortMenu")
             }
         }
     }

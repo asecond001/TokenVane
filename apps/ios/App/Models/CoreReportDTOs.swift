@@ -1205,6 +1205,8 @@ public struct MonthlyReportDTO: Codable, Equatable, Sendable {
     public let modelShares: [UsageShareItemDTO]
     public let dailyLedger: [MonthlyDailyLedgerRowDTO]
     public let heatmap365d: [HeatmapDayCellDTO]
+    /// Last calendar day (`yyyy-MM-dd`) of the heatmap, which can be later than the range.
+    public let heatmapEndDate: String?
     public let rangeStartMs: Int64?
     public let rangeEndMs: Int64?
     public let subscriptionPeriodFeeMicroUsd: Int64?
@@ -1222,6 +1224,7 @@ public struct MonthlyReportDTO: Codable, Equatable, Sendable {
         case modelShares = "model_shares"
         case dailyLedger = "daily_ledger"
         case heatmap365d = "heatmap_365d"
+        case heatmapEndDate = "heatmap_end_date"
         case rangeStartMs = "range_start_ms"
         case rangeEndMs = "range_end_ms"
         case subscriptionPeriodFeeMicroUsd = "subscription_period_fee_micro_usd"
@@ -1240,6 +1243,7 @@ public struct MonthlyReportDTO: Codable, Equatable, Sendable {
         modelShares: [UsageShareItemDTO] = [],
         dailyLedger: [MonthlyDailyLedgerRowDTO],
         heatmap365d: [HeatmapDayCellDTO],
+        heatmapEndDate: String? = nil,
         rangeStartMs: Int64? = nil,
         rangeEndMs: Int64? = nil,
         subscriptionPeriodFeeMicroUsd: Int64? = nil
@@ -1256,6 +1260,7 @@ public struct MonthlyReportDTO: Codable, Equatable, Sendable {
         self.modelShares = modelShares
         self.dailyLedger = dailyLedger
         self.heatmap365d = heatmap365d
+        self.heatmapEndDate = heatmapEndDate
         self.rangeStartMs = rangeStartMs
         self.rangeEndMs = rangeEndMs
         self.subscriptionPeriodFeeMicroUsd = subscriptionPeriodFeeMicroUsd
@@ -1275,6 +1280,7 @@ public struct MonthlyReportDTO: Codable, Equatable, Sendable {
         self.modelShares = try container.decodeIfPresent([UsageShareItemDTO].self, forKey: .modelShares) ?? []
         self.dailyLedger = try container.decode([MonthlyDailyLedgerRowDTO].self, forKey: .dailyLedger)
         self.heatmap365d = try container.decode([HeatmapDayCellDTO].self, forKey: .heatmap365d)
+        self.heatmapEndDate = try container.decodeIfPresent(String.self, forKey: .heatmapEndDate)
         self.rangeStartMs = try container.decodeIfPresent(Int64.self, forKey: .rangeStartMs)
         self.rangeEndMs = try container.decodeIfPresent(Int64.self, forKey: .rangeEndMs)
         self.subscriptionPeriodFeeMicroUsd = try container.decodeIfPresent(Int64.self, forKey: .subscriptionPeriodFeeMicroUsd)

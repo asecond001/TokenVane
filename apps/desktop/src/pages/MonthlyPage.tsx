@@ -23,6 +23,7 @@ import type { EChartsOption } from 'echarts';
 import { ChevronDown, ChevronRight, Download, ReceiptText } from 'lucide-react';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { EChartBox } from '../components/EChartBox';
+import { HeatmapRangeOutline } from '../components/HeatmapRangeOutline';
 import { InlineProgressBar } from '../components/InlineProgressBar';
 import { useChartTheme } from '../lib/chartTheme';
 import {
@@ -32,6 +33,7 @@ import {
   providerAccentColor,
   providerDisplayName,
 } from '../lib/format';
+import { parseYmdUtcMs, resolveHeatmapSpan } from '../lib/heatmapRange';
 import { ipc, isTauriRuntime } from '../lib/ipc';
 import {
   buildCustomRangeKey,
@@ -115,25 +117,6 @@ export interface HeatmapLayoutMetrics {
   calendarLeft: number;
   height: number;
   minWidth: number;
-}
-
-function parseYmdUtcMs(ymd: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const ms = Date.UTC(year, month - 1, day);
-  if (!Number.isFinite(ms)) return null;
-  const date = new Date(ms);
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return ms;
 }
 
 export function countCalendarWeeks(startDay: string, endDay: string, firstDayOfWeek = 1): number {
@@ -317,9 +300,8 @@ export function MonthlyPage() {
   };
 
   const heatmapRange = useMemo(() => {
-    const endMs = data?.range_end_ms ?? Date.now();
-    const endDateObj = new Date(endMs);
-    const endDay = localYmd(endMs);
+    const endDay = data?.heatmap_end_date || localYmd(data?.range_end_ms ?? Date.now());
+    const endDateObj = new Date(`${endDay}T00:00:00`);
     const startDay = localYmd(
       new Date(endDateObj.getFullYear(), endDateObj.getMonth(), endDateObj.getDate() - 364).getTime()
     );
@@ -328,11 +310,20 @@ export function MonthlyPage() {
       endDay,
       weeks: countCalendarWeeks(startDay, endDay, 1),
     };
-  }, [data?.range_end_ms]);
+  }, [data?.heatmap_end_date, data?.range_end_ms]);
 
   const heatmapLayout = useMemo(
     () => computeHeatmapLayout(heatmapWidth, heatmapRange.weeks),
     [heatmapWidth, heatmapRange.weeks]
+  );
+
+  // Follows the control right away instead of waiting for the new report.
+  const selectedRange = computeTimeRange(timePreset, customRange, now);
+  const selectedStartDay = selectedRange.all_time ? heatmapRange.startDay : localYmd(selectedRange.start_ms);
+  const selectedEndDay = localYmd(selectedRange.end_ms);
+  const heatmapSpan = useMemo(
+    () => resolveHeatmapSpan(selectedStartDay, selectedEndDay, heatmapRange.startDay, heatmapRange.endDay),
+    [selectedStartDay, selectedEndDay, heatmapRange]
   );
 
   const heatmapSeriesData = useMemo(() => {
@@ -782,6 +773,18 @@ export function MonthlyPage() {
               ))}
               <span>多</span>
             </div>
+            <div
+              data-testid="heatmap-range-legend"
+              className="inline-flex items-center gap-1 text-[10.5px]"
+              style={{ color: 'var(--text-muted)' }}
+              title={spanLabel}
+            >
+              <span
+                className="inline-block w-2.5 h-2.5 rounded-[3px]"
+                style={{ border: '1.5px solid var(--text-primary)' }}
+              />
+              <span>所选区间</span>
+            </div>
           </div>
           <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
             区间累计 {formatTokens(data?.month_total_tokens ?? 0)} ·{' '}
@@ -793,8 +796,15 @@ export function MonthlyPage() {
           data-testid="heatmap-container"
           className="w-full overflow-x-auto"
         >
-          <div style={{ minWidth: `${heatmapLayout.minWidth}px` }}>
+          <div className="relative" style={{ minWidth: `${heatmapLayout.minWidth}px` }}>
             <EChartBox option={heatmapOption} height={heatmapLayout.height} />
+            <HeatmapRangeOutline
+              span={heatmapSpan}
+              originDay={heatmapRange.startDay}
+              left={heatmapLayout.calendarLeft}
+              top={HEATMAP_TOP}
+              cellSize={heatmapLayout.cellSize}
+            />
           </div>
         </div>
       </section>

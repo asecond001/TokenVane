@@ -3100,8 +3100,8 @@
     },
     "analytics.heatmap.hint": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Tap a day to see its usage. Darker means more." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点一天查看用量，颜色越深用量越多" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tap a day to see its usage. Darker means more; the outline marks the selected range." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点一天看用量，越深越多，线框为所选区间" } }
       }
     },
     "analytics.heatmap.none": {

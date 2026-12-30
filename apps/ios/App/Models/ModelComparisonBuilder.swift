@@ -374,7 +374,8 @@ public enum ModelComparisonBuilder {
                 costMicroUsd: acc.costMicroUsd,
                 tokenShare: totalTokens > 0 ? Double(acc.totalTokens) / Double(totalTokens) : 0,
                 cacheSavedMicroUsd: acc.cacheSavedMicroUsd,
-                costPerMMicroUsd: costPerMillion(costMicro: acc.costMicroUsd, tokens: acc.totalTokens),
+                // No cost means the price is unknown, not that the provider is the cheapest.
+                costPerMMicroUsd: positiveOrNull(costPerMillion(costMicro: acc.costMicroUsd, tokens: acc.totalTokens)),
                 cacheHitRatio: cacheRatio,
                 meanTps: positiveOrNull(s?.meanTps),
                 p95Tps: positiveOrNull(s?.p95Tps),

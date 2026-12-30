@@ -1380,6 +1380,45 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(levels["2026-11-18"], 4)
     }
 
+    func testProviderComparisonSortsByEveryMetricWithUnknownPricesLast() {
+        func row(_ provider: String, tokens: Int64, cost: Int64) -> ModelComparisonRow {
+            ModelComparisonRow(
+                key: provider, modelId: provider, providerId: provider, requests: 1, totalTokens: tokens, outputTokens: 0,
+                costMicroUsd: cost, cacheSavedMicroUsd: 0, costPerMMicroUsd: nil, outputPricePerMMicroUsd: nil,
+                cacheHitRatio: nil, meanTps: nil, p95Tps: nil, avgTtftMs: nil, avgDurationMs: nil, speedSamples: 0
+            )
+        }
+        let providers = ModelComparisonBuilder.buildProviderComparison(
+            rows: [row("a", tokens: 3_000_000, cost: 0), row("b", tokens: 2_000_000, cost: 4_000_000), row("c", tokens: 1_000_000, cost: 1_000_000)],
+            speed: nil,
+            models: nil
+        )
+        func order(_ key: ComparisonSortKey, _ descending: Bool) -> [String] {
+            ModelComparisonBuilder.sortComparisonRows(providers, key: key, descending: descending).map(\.providerId)
+        }
+        XCTAssertEqual(order(.totalTokens, true), ["a", "b", "c"])
+        XCTAssertEqual(order(.costMicroUsd, true), ["b", "c", "a"])
+        XCTAssertEqual(order(.costPerMMicroUsd, false), ["c", "b", "a"])
+        XCTAssertEqual(order(.costPerMMicroUsd, true), ["b", "c", "a"])
+    }
+
+    func testHeatmapSpanCoversTheSelectedDaysAndClipsToTheCalendar() throws {
+        // 2026-08-14 is a Friday, so the last column holds Monday to Friday.
+        let grid = HeatmapGridModel.build(cells: [], endDateKey: "2026-08-14")
+        let last = grid.originWeek + HeatmapGridModel.cols - 1
+        XCTAssertEqual(grid.span(from: "2026-08-08", to: "2026-08-14"),
+                       HeatmapSpan(startWeek: last - 1, startRow: 5, endWeek: last, endRow: 4))
+        XCTAssertEqual(grid.span(from: "2026-08-12", to: "2026-09-30"),
+                       HeatmapSpan(startWeek: last, startRow: 2, endWeek: last, endRow: 4))
+        XCTAssertEqual(grid.span(from: "", to: "2026-08-14")?.startWeek, grid.originWeek)
+        XCTAssertNil(grid.span(from: "2026-08-15", to: "2026-08-20"))
+        XCTAssertNil(grid.span(from: "2020-01-01", to: "2020-01-31"))
+
+        // Moving the calendar must not move the days.
+        let later = HeatmapGridModel.build(cells: [], endDateKey: "2026-11-20")
+        XCTAssertEqual(later.span(from: "2026-08-08", to: "2026-08-14"), grid.span(from: "2026-08-08", to: "2026-08-14"))
+    }
+
     func testPairingURIEscapesPlusForFormDecoders() throws {
         let uri = try XCTUnwrap(DesktopPairingPayload.makePairingURI(
             url: "https://hub.example.workers.dev",

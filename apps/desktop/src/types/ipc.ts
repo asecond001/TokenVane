@@ -296,6 +296,8 @@ export interface MonthlyReport {
   model_shares?: UsageShareItem[];
   daily_ledger: MonthlyDailyLedgerRow[];
   heatmap_365d: HeatmapDayCell[];
+  /** Last calendar day (`YYYY-MM-DD`) of the heatmap, which can be later than the range. */
+  heatmap_end_date?: string;
   range_start_ms?: number;
   range_end_ms?: number;
   /** Subscription fee prorated to the statistics range; ROI is based on this. */

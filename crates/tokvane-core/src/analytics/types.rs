@@ -264,6 +264,9 @@ pub struct MonthlyReport {
     pub model_shares: Vec<UsageShareItem>,
     pub daily_ledger: Vec<MonthlyDailyLedgerRow>,
     pub heatmap_365d: Vec<HeatmapDayCell>,
+    /// Last calendar day (`YYYY-MM-DD`) of the heatmap, which can be later than the range.
+    #[serde(default)]
+    pub heatmap_end_date: String,
     /// Resolved statistics range (inclusive, epoch ms).
     #[serde(default)]
     pub range_start_ms: i64,

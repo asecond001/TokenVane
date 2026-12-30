@@ -246,6 +246,34 @@ describe('v0.4.6 desktop fixes & features', () => {
     expect(screen.queryByRole('heading', { name: '速度监测' })).not.toBeInTheDocument();
   });
 
+  it('sorts the provider table by any column, independently of the model table', async () => {
+    vi.spyOn(ipc, 'getModelsPricing').mockResolvedValue(
+      modelsReport([
+        modelRow({ provider_id: 'claude_code', model_id: 'big', total_tokens: 3_000_000, estimated_cost_micro_usd: 9_000_000 }),
+        modelRow({ provider_id: 'codex', model_id: 'small', total_tokens: 1_000_000, estimated_cost_micro_usd: 1_000_000 }),
+      ])
+    );
+    renderWithQuery(<ModelsComparePage />);
+    const table = await screen.findByTestId('provider-compare-table');
+    const first = () => within(within(table).getAllByRole('row')[1]);
+    const header = (name: RegExp) => within(table).getByRole('columnheader', { name });
+
+    expect(header(/Token 占比/)).toHaveAttribute('aria-sort', 'descending');
+    expect(first().getByText('Claude Code')).toBeInTheDocument();
+
+    // Cheapest first, then reversed.
+    fireEvent.click(header(/均价/));
+    expect(header(/均价/)).toHaveAttribute('aria-sort', 'ascending');
+    expect(first().getByText('Codex')).toBeInTheDocument();
+    fireEvent.keyDown(header(/均价/), { key: 'Enter' });
+    expect(header(/均价/)).toHaveAttribute('aria-sort', 'descending');
+    expect(first().getByText('Claude Code')).toBeInTheDocument();
+    expect(header(/P95 速率/)).toHaveAttribute('aria-sort', 'none');
+
+    const modelToken = within(screen.getByTestId('model-compare-table')).getByRole('columnheader', { name: /Token/ });
+    expect(modelToken).toHaveAttribute('aria-sort', 'descending');
+  });
+
   it('shows the selected price explanation only on demand', async () => {
     vi.spyOn(ipc, 'getModelsPricing').mockResolvedValue(modelsReport([modelRow({})]));
     vi.spyOn(ipc, 'getSpeedLatency').mockResolvedValue(makeSpeedLatencyReport());
