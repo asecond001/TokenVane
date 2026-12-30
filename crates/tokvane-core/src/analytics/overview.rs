@@ -327,6 +327,12 @@ impl Storage {
                 .collect();
             if !active_evals.is_empty() {
                 apply_shared_account_readings(conn, &mut active_evals, now_ms)?;
+                append_reset_codex_windows(
+                    &mut active_evals,
+                    &observed,
+                    &load_vanished_windows(conn)?,
+                    now_ms,
+                );
             }
             let mut quota_by_provider: HashMap<String, ProviderQuota> = HashMap::new();
             for eval in &active_evals {

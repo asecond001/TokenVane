@@ -600,6 +600,7 @@ impl Storage {
             }
             if any_remote {
                 refresh_inferred_account_links(&tx, received_at_ms)?;
+                crate::account_quota::mark_vanished_codex_windows(&tx, received_at_ms)?;
             }
             rebuild_remote_daily_rollups_tx(&tx, &affected_days)?;
             tx.commit()?;
@@ -2570,6 +2571,7 @@ fn merge_remote_envelope_with_options_tx(
     }
     if refresh_links {
         refresh_inferred_account_links(tx, received_at_ms)?;
+        crate::account_quota::mark_vanished_codex_windows(tx, received_at_ms)?;
     }
 
     Ok(RemoteSyncApplyResult {

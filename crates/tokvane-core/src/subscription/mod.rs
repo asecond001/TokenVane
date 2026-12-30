@@ -787,6 +787,67 @@ pub fn evaluate_subscription_plan(
     }
 }
 
+/// Keep showing a short Codex window (5h) that ran out since the last reading, as reset and unused.
+///
+/// Codex only reports limits while it is used, so after a break the window would vanish from the plan
+/// until the next request. Must run after readings of other devices were applied: a running window
+/// always wins. `vanished` windows no longer exist. For display only; synced readings must stay what was actually observed.
+pub(crate) fn append_reset_codex_windows(
+    statuses: &mut [SubscriptionPlanStatus],
+    observed: &[ObservedRateLimitWindow],
+    vanished: &HashSet<(String, String)>,
+    now_ms: i64,
+) {
+    let is_codex = |provider_id: &str| provider_id.eq_ignore_ascii_case(provider_ids::CODEX);
+    let Some(latest_ms) = observed
+        .iter()
+        .filter(|o| is_codex(&o.provider_id))
+        .map(|o| o.observed_at_ms)
+        .max()
+    else {
+        return;
+    };
+    for status in statuses.iter_mut().filter(|s| is_codex(&s.plan.provider_id)) {
+        let mut reset = Vec::new();
+        for rule in status.plan.windows.iter().filter(|r| r.duration_hours <= 24) {
+            if status.windows.iter().any(|w| w.duration_hours == rule.duration_hours) {
+                continue;
+            }
+            // Windows missing from the latest reading no longer exist.
+            let Some((obs, ended_at_ms)) = observed.iter().find_map(|o| {
+                let ended_at_ms = o.resets_at_ms.filter(|&ts| ts > 0 && ts <= now_ms)?;
+                (is_codex(&o.provider_id)
+                    && o.window_minutes == Some(rule.duration_hours * 60)
+                    && o.observed_at_ms == latest_ms
+                    && !vanished.contains(&(o.provider_id.clone(), o.window_name.clone())))
+                    .then_some((o, ended_at_ms))
+            }) else {
+                continue;
+            };
+            // Only next to a running long window of the same account; otherwise nothing is known any more.
+            if !status
+                .windows
+                .iter()
+                .any(|w| w.duration_hours > 24 && w.account_key == obs.account_key)
+            {
+                continue;
+            }
+            let mut window = evaluate_window(&status.plan.provider_id, rule, &[], &[], now_ms);
+            window.source = "official_log_snapshot".to_string();
+            window.resets_at_ms = Some(ended_at_ms);
+            window.resets_in_seconds = 0;
+            window.observed_at_ms = Some(obs.observed_at_ms);
+            window.account_key = obs.account_key.clone();
+            window.observed_window_name = Some(obs.window_name.clone());
+            reset.push(window);
+        }
+        if !reset.is_empty() {
+            status.windows.extend(reset);
+            status.windows.sort_by_key(|w| w.duration_hours);
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RemoteCatalogPlanRaw {
     template_id: String,

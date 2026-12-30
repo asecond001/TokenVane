@@ -750,6 +750,63 @@ fn own_plan_statuses(conn: &Connection, now_ms: i64) -> CoreResult<Vec<Subscript
         .collect())
 }
 
+/// `(provider, window name)` of windows marked by [`mark_vanished_codex_windows`].
+pub(crate) fn load_vanished_windows(conn: &Connection) -> CoreResult<HashSet<(String, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT provider_id, window_name FROM observed_rate_limits WHERE vanished_at_ms IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Clocks of two devices may differ by this much when a reading is compared with the end of a cycle.
+const CLOCK_TOLERANCE_MS: i64 = 5 * 60_000;
+
+/// Mark a short Codex window (5h) that ran out here as gone when another device proves the account has none
+/// any more; otherwise it would keep being shown as reset (see `append_reset_codex_windows`). The reading
+/// itself stays: it may be all that names this device's account, and a log read again must not revive it.
+///
+/// Using the account after the end must have started a new short window. If that would still be running
+/// and yet no device reports it, there is none. A reading from before the end proves nothing: devices stop
+/// sending a window once it ran out. Must run when readings of other devices arrive: the proof only holds
+/// until the new window would have ended as well.
+pub(crate) fn mark_vanished_codex_windows(conn: &Connection, now_ms: i64) -> CoreResult<()> {
+    let mut statuses = own_plan_statuses(conn, now_ms)?;
+    statuses.retain(|s| s.plan.enabled && s.plan.provider_id.eq_ignore_ascii_case(provider_ids::CODEX));
+    if statuses.is_empty() {
+        return Ok(());
+    }
+    apply_shared_account_readings(conn, &mut statuses, now_ms)?;
+    for obs in load_observed_rate_limits(conn)? {
+        let (Some(minutes), Some(ended_at_ms), Some(_)) =
+            (obs.window_minutes, obs.resets_at_ms.filter(|&ts| ts > 0), &obs.account_key)
+        else {
+            continue;
+        };
+        if !obs.provider_id.eq_ignore_ascii_case(provider_ids::CODEX)
+            || !(1..=24 * 60).contains(&minutes)
+            || !(ended_at_ms..ended_at_ms.saturating_add(minutes * 60_000)).contains(&now_ms)
+        {
+            continue;
+        }
+        let gone_at_ms = statuses
+            .iter()
+            .filter(|s| !s.windows.iter().any(|w| w.duration_hours * 60 == minutes))
+            .flat_map(|s| &s.windows)
+            .filter(|w| w.duration_hours > 24 && w.account_key == obs.account_key)
+            .filter_map(|w| w.observed_at_ms)
+            .filter(|&at| at > ended_at_ms + CLOCK_TOLERANCE_MS)
+            .max();
+        if let Some(gone_at_ms) = gone_at_ms {
+            conn.execute(
+                "UPDATE observed_rate_limits SET vanished_at_ms = MAX(COALESCE(vanished_at_ms, 0), ?3) WHERE provider_id = ?1 AND window_name = ?2",
+                params![obs.provider_id, obs.window_name, gone_at_ms],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn load_links(conn: &Connection) -> CoreResult<HashSet<LinkKey>> {
     let mut stmt = conn.prepare_cached(
         "SELECT provider_id, device_a, plan_a, device_b, plan_b FROM inferred_account_links",
@@ -2046,6 +2103,96 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, [("a".to_string(), "v1:new".to_string()), ("b".to_string(), "v1:new".to_string())]);
+    }
+
+    /// Codex reports limits only while it is used, so its 5h window used to vanish after a break.
+    #[test]
+    fn a_codex_5h_window_that_ran_out_is_shown_as_reset_but_not_synced() {
+        let (db, t) = (Storage::open_in_memory().expect("db"), now());
+        let week_end = cycle_end(t, 3);
+        let end = t - 20 * MIN;
+        let read = |name: &str, minutes: i64, used: f64, reset: i64, at: i64| ObservedRateLimitWindow {
+            provider_id: "codex".to_string(),
+            window_name: name.to_string(),
+            used_percent: used,
+            window_minutes: Some(minutes),
+            resets_at_ms: Some(reset),
+            observed_at_ms: at,
+            source: Some("local_log".to_string()),
+            plan_hint: Some("plus".to_string()),
+            account_key: Some("v1:a".to_string()),
+        };
+        let used = t - 2 * HOUR_MS;
+        db.upsert_observed_rate_limits(&[
+            read("primary", 300, 90.0, end, used),
+            read("secondary", 10_080, 27.0, week_end, used),
+        ])
+        .expect("store");
+        let shown_at = |db: &Storage, at: i64| -> Vec<(String, f64, Option<i64>, String)> {
+            db.query_subscriptions(at).expect("plans")[0]
+                .windows
+                .iter()
+                .map(|w| (w.window_id.clone(), w.used_percent, w.resets_at_ms, w.alert_level.clone()))
+                .collect()
+        };
+        let shown = |db: &Storage| shown_at(db, t);
+        let normal = || "normal".to_string();
+        let week = ("7d".to_string(), 27.0, Some(week_end), normal());
+        assert_eq!(shown(&db), [("5h".to_string(), 0.0, Some(end), normal()), week.clone()]);
+        assert_eq!(db.query_tray_summary(t, 0).expect("tray").subscriptions[0].windows.len(), 2);
+        let sent = db.build_sync_envelope_v1(0, t).expect("envelope").subscription_snapshots;
+        assert_eq!(sent.iter().map(|s| s.window_id.as_str()).collect::<Vec<_>>(), ["7d"]);
+
+        // A window another device sees running wins over the one that ran out here.
+        push(&db, "pc", vec![
+            keyed(snap("codex", "5h", 12.0, Some(t + HOUR_MS)), "v1:a", t - MIN),
+            keyed(snap("codex", "7d", 28.0, Some(week_end)), "v1:a", t - MIN),
+        ], t);
+        let merged = shown(&db);
+        assert_eq!(merged.len(), 2);
+        assert_eq!((merged[0].1, merged[0].2), (12.0, Some(t + HOUR_MS)));
+        assert_eq!(merged[1].1, 28.0);
+
+        // Another device's reading from before the end says nothing about the 5h window, as that device
+        // stops sending it too. One from after the end would have come with a new 5h window.
+        // That proof must outlast the time the new window would have run.
+        for (read_at, windows) in [(end - MIN, 2), (end + MIN, 2), (end + 10 * MIN, 1)] {
+            push(&db, "pc", vec![keyed(snap("codex", "7d", 28.0, Some(week_end)), "v1:a", read_at)], t);
+            for at in [t, t + 5 * HOUR_MS] {
+                let merged = shown_at(&db, at);
+                assert_eq!(merged.len(), windows, "read at {read_at}, shown at {at}");
+                assert_eq!(merged[windows - 1].1, 28.0);
+            }
+        }
+
+        // Reading the same log again, say after it was archived, does not bring the window back; a new
+        // reading of it does.
+        db.upsert_observed_rate_limits(&[read("primary", 300, 90.0, end, used)]).expect("replay");
+        assert_eq!(shown(&db).len(), 1);
+        db.upsert_observed_rate_limits(&[read("primary", 300, 3.0, t + HOUR_MS, t)]).expect("new");
+        assert_eq!(shown(&db).len(), 2);
+        let after = shown_at(&db, t + HOUR_MS);
+        assert_eq!((after[0].1, after[0].2), (0.0, Some(t + HOUR_MS)));
+
+        // The window that is gone may be the only reading that names this device's account.
+        let db = Storage::open_in_memory().expect("db");
+        db.upsert_observed_rate_limits(&[read("primary", 300, 90.0, end, used)]).expect("store");
+        for used_percent in [28.0, 29.0] {
+            let week = snap("codex", "7d", used_percent, Some(week_end));
+            push(&db, "pc", vec![keyed(week, "v1:a", end + 10 * MIN)], t);
+            let merged = shown(&db);
+            assert_eq!(merged.len(), 1);
+            assert_eq!((merged[0].0.as_str(), merged[0].1), ("7d", used_percent));
+        }
+
+        // A later reading without the 5h window means the account no longer has one.
+        let db = Storage::open_in_memory().expect("db");
+        db.upsert_observed_rate_limits(&[
+            read("primary", 300, 90.0, end, used),
+            read("secondary", 10_080, 27.0, week_end, used + MIN),
+        ])
+        .expect("store");
+        assert_eq!(shown(&db), [week]);
     }
 
     #[test]

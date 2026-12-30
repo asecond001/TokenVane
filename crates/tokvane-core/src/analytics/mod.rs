@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::account_quota::{
     account_group_index, apply_shared_account_readings, is_expired, load_synced_account_groups,
+    load_vanished_windows,
     window_hours,
 };
 use crate::domain::{
@@ -26,7 +27,7 @@ use crate::storage::repository::{
 use crate::storage::Storage;
 use crate::subscription::{
     evaluate_subscription_plan, evaluate_subscription_templates_from_list,
-    append_unmatched_authoritative_windows, is_third_party_pool_window, sort_windows_for_display,
+    append_reset_codex_windows, append_unmatched_authoritative_windows, is_third_party_pool_window, sort_windows_for_display,
     SubscriptionPlanStatus,
 };
 

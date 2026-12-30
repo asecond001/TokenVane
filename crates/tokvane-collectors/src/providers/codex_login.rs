@@ -51,9 +51,30 @@ fn login_cache() -> &'static Mutex<LoginCache> {
 /// Login of the Codex home that wrote `log`; `None` when signed out, when using an API key, or when the
 /// login is kept in the system keychain.
 pub(crate) fn login_for_log(log: &Path) -> Option<CodexLogin> {
-    let file = home_of(log)?.join("auth.json");
-    let modified = std::fs::metadata(&file).ok()?.modified().ok()?;
-    let modified_ms = i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+    login_of_home(home_of(log)?)
+}
+
+/// Since when `home` is certain to be signed in to the account `own_home` uses now; `None` when the
+/// accounts differ or either one is unknown.
+///
+/// This is the date of the login file, not the earliest time the account was seen: nobody may have looked
+/// while `home` was signed in to another account in between, and its readings can still be waiting.
+pub(crate) fn same_account_since(home: &Path, own_home: &Path) -> Option<i64> {
+    let file = home.join("auth.json");
+    let since_ms = modified_ms(&file)?;
+    let is_same = login_of_home(home)?.account_key == login_of_home(own_home)?.account_key;
+    // Replaced while it was being read: the date may belong to another login.
+    (is_same && modified_ms(&file) == Some(since_ms)).then_some(since_ms)
+}
+
+fn modified_ms(file: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(file).ok()?.modified().ok()?;
+    i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+fn login_of_home(home: &Path) -> Option<CodexLogin> {
+    let file = home.join("auth.json");
+    let modified_ms = modified_ms(&file)?;
     let mut cache = login_cache().lock().unwrap_or_else(|e| e.into_inner());
     let known = cache.get(&file).cloned();
     if let Some((date, login)) = &known {
@@ -135,6 +156,21 @@ pub(crate) mod tests {
         for unknown in [api_key.as_str(), "{}", "{\"tokens\":{\"id_token\":\"x\"}}", "{\"tok"] {
             assert_eq!(parse_account_key(unknown.as_bytes()), None, "{unknown}");
         }
+    }
+
+    #[test]
+    fn another_account_used_unseen_in_between_is_not_taken_for_the_same_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (own, cindy) = (dir.path().join("own"), dir.path().join("cindy"));
+        for home in [&own, &cindy] {
+            std::fs::create_dir_all(home).expect("mkdir");
+            write_at(&home.join("auth.json"), &auth_json("ws", "a", "t1"), 1_000_000);
+        }
+        assert_eq!(same_account_since(&cindy, &own), Some(1_000_000));
+        // Account b was signed in at 2_000_000 while collecting was off; only the return to a is seen.
+        write_at(&cindy.join("auth.json"), &auth_json("ws", "b", "t2"), 2_000_000);
+        write_at(&cindy.join("auth.json"), &auth_json("ws", "a", "t3"), 3_000_000);
+        assert_eq!(same_account_since(&cindy, &own), Some(3_000_000));
     }
 
     #[test]

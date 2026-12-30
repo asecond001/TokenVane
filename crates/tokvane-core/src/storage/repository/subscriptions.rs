@@ -1392,7 +1392,11 @@ pub(super) fn upsert_rate_limit_conn(
             observed_at_ms = excluded.observed_at_ms,
             source = COALESCE(excluded.source, observed_rate_limits.source),
             plan_hint = COALESCE(excluded.plan_hint, observed_rate_limits.plan_hint),
-            account_key = excluded.account_key
+            account_key = excluded.account_key,
+            vanished_at_ms = CASE
+                WHEN excluded.observed_at_ms > observed_rate_limits.vanished_at_ms THEN NULL
+                ELSE observed_rate_limits.vanished_at_ms
+            END
         WHERE excluded.observed_at_ms >= observed_rate_limits.observed_at_ms
         "#,
     )?

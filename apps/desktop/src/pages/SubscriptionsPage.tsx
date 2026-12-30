@@ -1129,8 +1129,11 @@ export function SubscriptionsPage() {
                           const isPercentOnlyWindow =
                             w.source === 'official_cli' ||
                             (w.unit === 'tokens' && w.limit_value === 100);
-                          const remainingPct = remainingPercentFromUsed(w.used_percent);
-                          const remainingVal = Math.max(0, w.limit_value - w.used_value);
+                          // Ran out since the last fetch: its old usage no longer applies.
+                          const isReset = w.resets_at_ms !== null && w.resets_at_ms <= nowMs;
+                          const usedPercent = isReset ? 0 : w.used_percent;
+                          const remainingPct = remainingPercentFromUsed(usedPercent);
+                          const remainingVal = Math.max(0, w.limit_value - (isReset ? 0 : w.used_value));
                           const remainingStr =
                             w.unit === 'micro_usd'
                               ? formatCost(remainingVal, currency, usdToCnyRate)
@@ -1168,7 +1171,9 @@ export function SubscriptionsPage() {
                                     className="text-[11.5px] whitespace-nowrap"
                                     style={{ color: 'var(--text-muted)' }}
                                   >
-                                    {hasReset ? (
+                                    {isReset ? (
+                                      '已重置'
+                                    ) : hasReset ? (
                                       <>
                                         <strong style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
                                           {formatCountdown(
@@ -1185,7 +1190,7 @@ export function SubscriptionsPage() {
                               </div>
                               <InlineProgressBar
                                 percent={remainingPct}
-                                accentColor={quotaSeverityColor(w.used_percent, w.alert_level)}
+                                accentColor={quotaSeverityColor(usedPercent, isReset ? 'normal' : w.alert_level)}
                                 heightPx={6}
                               />
                             </div>

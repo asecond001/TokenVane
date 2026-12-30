@@ -12,7 +12,7 @@ use crate::storage::repository::{
     HOUR_MS,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 27;
+pub const CURRENT_SCHEMA_VERSION: i64 = 28;
 
 const SCHEMA_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -290,6 +290,9 @@ pub fn run_migrations(conn: &mut Connection) -> CoreResult<()> {
     if current_version < 27 {
         migrate_v26_to_v27(conn, now_ms)?;
     }
+    if current_version < 28 {
+        migrate_v27_to_v28(conn, now_ms)?;
+    }
 
     if current_version < CURRENT_SCHEMA_VERSION || !defaults_already_seeded(conn)? {
         seed_defaults(conn, now_ms)?;
@@ -517,6 +520,18 @@ fn migrate_v2_to_v3(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
         params![3i64, now_ms],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `vanished_at_ms`: when another device was seen using the account without this window.
+fn migrate_v27_to_v28(conn: &mut Connection, now_ms: i64) -> CoreResult<()> {
+    let tx = conn.transaction()?;
+    add_column_if_missing(&tx, "observed_rate_limits", "vanished_at_ms", "INTEGER")?;
+    tx.execute(
+        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+        rusqlite::params![28_i64, now_ms],
     )?;
     tx.commit()?;
     Ok(())

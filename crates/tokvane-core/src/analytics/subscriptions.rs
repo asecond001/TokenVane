@@ -213,6 +213,7 @@ pub(super) fn evaluate_subscriptions_with_spend(
         out.push(status);
     }
     apply_shared_account_readings(conn, &mut out, now_ms)?;
+    append_reset_codex_windows(&mut out, observed, &load_vanished_windows(conn)?, now_ms);
 
     Ok(out)
 }
