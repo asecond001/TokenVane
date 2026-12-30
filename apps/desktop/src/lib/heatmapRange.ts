@@ -107,16 +107,37 @@ export interface HeatmapGeometry {
   cellSize: number;
 }
 
-/** SVG path of an outline, whether settled or halfway between two spans. */
-export function outlinePath(corners: Point[], { originWeek, left, top, cellSize }: HeatmapGeometry): string {
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
+export interface OutlineLayer {
+  path: string;
+  opacity: number;
+}
+
+/**
+ * SVG paths of an outline, whether settled or halfway between two spans. Two neighbouring weeks that
+ * share no weekday are two separate boxes; the closer an outline gets to that, the more the boxes
+ * replace the single loop, so the bridge between them fades instead of vanishing at the end.
+ */
+export function outlineLayers(
+  corners: Point[],
+  { originWeek, left, top, cellSize }: HeatmapGeometry
+): [joined: OutlineLayer, split: OutlineLayer] {
+  const bridgeWidth = corners[5][0] - corners[1][0];
+  const bridgeLength = corners[1][1] - corners[5][1];
+  const split = (1 - clamp01(bridgeWidth)) * clamp01(bridgeLength * 2);
   const p = corners.map(([week, row]): Point => [left + (week - originWeek) * cellSize, top + row * cellSize]);
   const radius = Math.min(4, cellSize / 4);
-  // Two neighbouring weeks that share no weekday, as in most 7-day ranges, are two separate boxes.
-  if (p[5][0] - p[1][0] < 0.01 && p[5][1] <= p[1][1] + 0.01) {
-    return (
-      roundedLoop([p[0], p[1], [p[1][0], p[6][1]], p[7]], radius) +
-      roundedLoop([[p[5][0], p[2][1]], p[3], p[4], p[5]], radius)
-    );
-  }
-  return roundedLoop(p, radius);
+  // One of the two is always fully opaque, so the shared edges never dim.
+  return [
+    { path: split < 1 ? roundedLoop(p, radius) : '', opacity: clamp01(2 - 2 * split) },
+    {
+      path:
+        split > 0
+          ? roundedLoop([p[0], p[1], [p[1][0], p[6][1]], p[7]], radius) +
+            roundedLoop([[p[5][0], p[2][1]], p[3], p[4], p[5]], radius)
+          : '',
+      opacity: clamp01(2 * split),
+    },
+  ];
 }

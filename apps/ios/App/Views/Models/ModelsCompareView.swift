@@ -186,7 +186,7 @@ extension AppStore {
         case .totalTokens: return TokenVaneFormatters.formatCompactTokens(Int64(value))
         case .costMicroUsd: return money(Int64(value))
         case .costPerMMicroUsd: return price(value, basis: basis)
-        case .meanTps: return TokenVaneFormatters.formatTps(value)
+        case .meanTps, .p95Tps: return TokenVaneFormatters.formatTps(value)
         case .avgTtftMs: return TokenVaneFormatters.formatDurationMs(value)
         case .cacheHitRatio: return TokenVaneFormatters.formatPercent(value * 100)
         }

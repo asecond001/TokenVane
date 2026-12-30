@@ -779,11 +779,13 @@ export function MonthlyPage() {
               style={{ color: 'var(--text-muted)' }}
               title={spanLabel}
             >
-              <span
-                className="inline-block w-2.5 h-2.5 rounded-[3px]"
-                style={{ border: '1.5px solid var(--text-primary)' }}
-              />
-              <span>所选区间</span>
+              {heatmapSpan && (
+                <span
+                  className="inline-block w-2.5 h-2.5 rounded-[3px]"
+                  style={{ border: '1.5px solid var(--text-primary)' }}
+                />
+              )}
+              <span>{heatmapSpan ? '所选区间' : '所选区间不在图中'}</span>
             </div>
           </div>
           <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>

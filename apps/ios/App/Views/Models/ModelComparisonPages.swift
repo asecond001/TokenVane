@@ -223,7 +223,7 @@ struct ProviderComparisonView: View {
                         ForEach(rows) { row in
                             PageLink(ValueRow(
                                 title: TokenVaneFormatters.providerDisplayName(row.providerId),
-                                detail: L10n.trFormat("models.providers.count", default: "%lld 个模型", Int64(row.modelCount)),
+                                detail: detail(row),
                                 value: store.metricText(row, for: sortKey, basis: .actual),
                                 valueDetail: sortKey == .totalTokens
                                     ? TokenVaneFormatters.formatPercent(row.tokenShare * 100)
@@ -241,6 +241,14 @@ struct ProviderComparisonView: View {
                     .accessibilityIdentifier("models.providerSortMenu")
             }
         }
+    }
+}
+
+private extension ProviderComparisonView {
+    func detail(_ row: ProviderComparisonRow) -> String {
+        let count = L10n.trFormat("models.providers.count", default: "%lld 个模型", Int64(row.modelCount))
+        guard sortKey == .costPerMMicroUsd, row.pricePartial else { return count }
+        return "\(count) · \(L10n.tr("models.price.partial_hint", default: "不含没有单价的模型"))"
     }
 }
 
@@ -282,6 +290,7 @@ private struct ProviderComparisonDetail: View {
         PageSection(L10n.tr("models.subtab.speed", default: "速度")) {
             CardList {
                 ValueRow(title: L10n.tr("models.sort.tps", default: "平均速率"), value: TokenVaneFormatters.formatTps(current.meanTps))
+                ValueRow(title: L10n.tr("models.sort.p95", default: "P95 速率"), value: TokenVaneFormatters.formatTps(current.p95Tps))
                 ValueRow(title: L10n.tr("models.sort.ttft", default: "首字延迟"),
                          value: current.avgTtftMs.map { TokenVaneFormatters.formatDurationMs($0) } ?? "—")
             }

@@ -349,15 +349,16 @@ impl Storage {
 
 /// Last day of the 365-day heatmap. A range within the past year keeps the calendar on today, so
 /// switching ranges never moves it; an older range ends the calendar on its own last day instead.
+/// It never runs past today.
 fn heatmap_end_date(
     range_start: NaiveDate,
     range_end: NaiveDate,
     today: NaiveDate,
 ) -> NaiveDate {
-    if range_start <= today && range_start >= today - chrono::Duration::days(364) {
+    if range_start >= today - chrono::Duration::days(364) {
         today
     } else {
-        range_end
+        range_end.min(today)
     }
 }
 
@@ -439,5 +440,14 @@ mod heatmap_window_tests {
             day(2026, 1, 2)
         );
         assert_eq!(heatmap_end_date(day(1970, 1, 1), today, today), today);
+        // Days that have not happened yet are never on the calendar.
+        assert_eq!(
+            heatmap_end_date(day(2027, 1, 1), day(2027, 1, 3), today),
+            today
+        );
+        assert_eq!(
+            heatmap_end_date(day(2020, 1, 1), day(2027, 1, 3), today),
+            today
+        );
     }
 }

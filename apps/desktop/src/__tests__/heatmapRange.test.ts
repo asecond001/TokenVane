@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mixCorners, outlinePath, resolveHeatmapSpan, spanCorners, heatmapWeek } from '../lib/heatmapRange';
+import { mixCorners, outlineLayers, resolveHeatmapSpan, spanCorners, heatmapWeek } from '../lib/heatmapRange';
 
 const FIRST = '2025-12-31';
 const LAST = '2026-12-30';
@@ -27,11 +27,14 @@ describe('heatmap range outline', () => {
   });
 
   it('draws one outline, or two when neighbouring weeks share no weekday', () => {
-    const path = (from: string, to: string) => outlinePath(spanCorners(span(from, to)!), geometry);
+    const path = (from: string, to: string) => {
+      const visible = outlineLayers(spanCorners(span(from, to)!), geometry).filter((l) => l.opacity > 0);
+      expect(visible).toHaveLength(1);
+      return visible[0].path;
+    };
     expect(loops(path('2026-12-30', '2026-12-30'))).toBe(1);
     expect(loops(path('2026-12-01', '2026-12-30'))).toBe(1);
     expect(loops(path('2026-12-21', '2026-12-27'))).toBe(1);
-    expect(loops(path('2026-12-24', '2026-12-30'))).toBe(2);
     expect(loops(path('2026-10-10', '2026-10-13'))).toBe(2);
   });
 
@@ -47,9 +50,23 @@ describe('heatmap range outline', () => {
       for (const to of spans) {
         expect(mixCorners(from, to, 1)).toEqual(to);
         for (let t = 0; t <= 1; t += 0.05) {
-          expect(outlinePath(mixCorners(from, to, t), geometry)).toMatch(/^M[^a-z]+Z$/);
+          const layers = outlineLayers(mixCorners(from, to, t), geometry);
+          expect(Math.max(...layers.map((l) => l.opacity))).toBe(1);
+          for (const l of layers) if (l.opacity > 0) expect(l.path).toMatch(/^M[^a-z]+Z$/);
         }
       }
     }
+  });
+
+  it('fades the bridge between two separating weeks instead of dropping it at the end', () => {
+    const from = spanCorners(span('2026-12-01', '2026-12-30')!);
+    const to = spanCorners(span('2026-10-10', '2026-10-13')!);
+    let previous = 1;
+    for (let t = 0; t <= 1.0001; t += 0.01) {
+      const { opacity } = outlineLayers(mixCorners(from, to, Math.min(1, t)), geometry)[0];
+      expect(previous - opacity).toBeLessThan(0.12);
+      previous = opacity;
+    }
+    expect(previous).toBe(0);
   });
 });

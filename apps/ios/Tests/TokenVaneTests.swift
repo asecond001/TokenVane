@@ -1402,6 +1402,39 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(order(.costPerMMicroUsd, true), ["b", "c", "a"])
     }
 
+    func testProviderPriceLeavesOutModelsWithoutAPrice() throws {
+        func stat(_ provider: String, _ model: String, tokens: Int, cost: Int) -> String {
+            """
+            {"model_id":"\(model)","provider_id":"\(provider)","requests":1,"observable_steps":0,"input_tokens":\(tokens),\
+            "output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"total_tokens":\(tokens),\
+            "cache_saved_micro_usd":0,"estimated_cost_micro_usd":\(cost),"cost_share_ratio":0,"avg_output_tps":0,\
+            "effective_pricing":null,"list_cost_micro_usd":\(cost),"subscription_cost_micro_usd":null}
+            """
+        }
+        let rows = [stat("a", "priced", tokens: 1_000_000, cost: 2_000_000), stat("a", "unknown", tokens: 9_000_000, cost: 0),
+                    stat("b", "priced", tokens: 1_000_000, cost: 1_000_000)]
+        let json = """
+        {"rows":[\(rows.joined(separator: ","))],"total_cost_micro_usd":3000000,"total_cache_saved_micro_usd":0,\
+        "catalog":[],"subscription_allocations":[]}
+        """
+        let models = try JSONDecoder().decode(ModelStatsReportDTO.self, from: Data(json.utf8))
+        let providers = ModelComparisonBuilder.buildProviderComparison(
+            rows: ModelComparisonBuilder.buildModelComparison(models: models, speed: nil), speed: nil, models: models
+        )
+        let sorted = ModelComparisonBuilder.sortComparisonRows(providers, key: .costPerMMicroUsd, descending: false)
+        XCTAssertEqual(sorted.map(\.providerId), ["b", "a"])
+        XCTAssertEqual(sorted.map(\.costPerMMicroUsd), [1_000_000, 2_000_000])
+        XCTAssertEqual(sorted.map(\.pricePartial), [false, true])
+        XCTAssertEqual(sorted.last?.totalTokens, 10_000_000)
+    }
+
+    func testHeatmapOutlineSplitsOnlyForWeeksWithoutACommonWeekday() {
+        func share(_ span: HeatmapSpan) -> Double { HeatmapRangeOutline.splitShare(span.corners) }
+        XCTAssertEqual(share(HeatmapSpan(startWeek: 1, startRow: 5, endWeek: 2, endRow: 1)), 1)
+        XCTAssertEqual(share(HeatmapSpan(startWeek: 1, startRow: 5, endWeek: 3, endRow: 1)), 0)
+        XCTAssertEqual(share(HeatmapSpan(startWeek: 1, startRow: 2, endWeek: 1, endRow: 2)), 0)
+    }
+
     func testHeatmapSpanCoversTheSelectedDaysAndClipsToTheCalendar() throws {
         // 2026-08-14 is a Friday, so the last column holds Monday to Friday.
         let grid = HeatmapGridModel.build(cells: [], endDateKey: "2026-08-14")
@@ -1413,6 +1446,10 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(grid.span(from: "", to: "2026-08-14")?.startWeek, grid.originWeek)
         XCTAssertNil(grid.span(from: "2026-08-15", to: "2026-08-20"))
         XCTAssertNil(grid.span(from: "2020-01-01", to: "2020-01-31"))
+
+        for day in 10...16 {
+            XCTAssertEqual(HeatmapGridModel.build(cells: [], endDateKey: "2026-08-\(day)").populatedKeys.count, 365)
+        }
 
         // Moving the calendar must not move the days.
         let later = HeatmapGridModel.build(cells: [], endDateKey: "2026-11-20")

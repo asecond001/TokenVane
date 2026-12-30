@@ -55,7 +55,7 @@ struct HeatmapCorners: VectorArithmetic {
 }
 
 /// Outline around the selected days that reshapes when the range changes.
-struct HeatmapRangeShape: Shape {
+struct HeatmapRangeOutline: View, @preconcurrency Animatable {
     var corners: HeatmapCorners
     let originWeek: Int
 
@@ -64,7 +64,16 @@ struct HeatmapRangeShape: Shape {
         set { corners = newValue }
     }
 
-    func path(in rect: CGRect) -> Path {
+    /// 1 for two neighbouring weeks that share no weekday, which are two separate boxes. On the way there the
+    /// boxes replace the single loop, so the bridge between them fades instead of vanishing at the end.
+    static func splitShare(_ corners: HeatmapCorners) -> Double {
+        let v = corners.values
+        let bridgeWidth = v[10] - v[2]
+        let bridgeLength = v[3] - v[11]
+        return (1 - min(1, max(0, bridgeWidth))) * min(1, max(0, bridgeLength * 2))
+    }
+
+    var body: some View {
         // Runs through the middle of the 3 pt gaps between days.
         let p = (0..<8).map { index in
             CGPoint(
@@ -72,15 +81,20 @@ struct HeatmapRangeShape: Shape {
                 y: HeatmapGridModel.top + corners.values[index * 2 + 1] * HeatmapGridModel.step - 1.5
             )
         }
-        var path = Path()
-        // Two neighbouring weeks that share no weekday, as in most 7-day ranges, are two separate boxes.
-        if p[5].x - p[1].x < 0.01, p[5].y <= p[1].y + 0.01 {
-            Self.addLoop([p[0], p[1], CGPoint(x: p[1].x, y: p[6].y), p[7]], to: &path)
-            Self.addLoop([CGPoint(x: p[5].x, y: p[2].y), p[3], p[4], p[5]], to: &path)
-        } else {
-            Self.addLoop(p, to: &path)
+        let split = Self.splitShare(corners)
+        let style = StrokeStyle(lineWidth: 1.5, lineJoin: .round)
+        // One of the two is always fully opaque, so the shared edges never dim.
+        ZStack {
+            Path { Self.addLoop(p, to: &$0) }
+                .stroke(.primary, style: style)
+                .opacity(min(1, 2 - 2 * split))
+            Path { path in
+                Self.addLoop([p[0], p[1], CGPoint(x: p[1].x, y: p[6].y), p[7]], to: &path)
+                Self.addLoop([CGPoint(x: p[5].x, y: p[2].y), p[3], p[4], p[5]], to: &path)
+            }
+            .stroke(.primary, style: style)
+            .opacity(min(1, 2 * split))
         }
-        return path
     }
 
     private static func addLoop(_ points: [CGPoint], to path: inout Path) {
@@ -150,6 +164,8 @@ struct HeatmapGridModel {
         // The core counts up to this day; later days would look like days without usage.
         let endDate = endDateKey.flatMap { date($0, cal) }.map { min($0, today) } ?? today
 
+        // The core counts 365 days; the days before them in the first week stay empty.
+        let startDate = cal.date(byAdding: .day, value: -364, to: endDate) ?? endDate
         let endWeekdayRow = (cal.component(.weekday, from: endDate) + 5) % 7
         let lastWeekMonday = cal.date(byAdding: .day, value: -endWeekdayRow, to: endDate) ?? endDate
         let firstWeekMonday = cal.date(byAdding: .day, value: -52 * 7, to: lastWeekMonday) ?? endDate
@@ -189,7 +205,7 @@ struct HeatmapGridModel {
             for row in 0..<Self.rows {
                 let dayOffset = col * Self.rows + row
                 guard let cellDate = cal.date(byAdding: .day, value: dayOffset, to: firstWeekMonday),
-                      cellDate <= endDate else {
+                      cellDate >= startDate, cellDate <= endDate else {
                     continue
                 }
                 let c = cal.dateComponents([.year, .month, .day], from: cellDate)
@@ -258,18 +274,21 @@ struct HeatmapCard: View {
     private var key: HeatmapRenderKey {
         HeatmapRenderKey(
             monthlyRevision: store.monthlyDataRevision,
-            endDate: store.monthly?.heatmapEndDate,
+            endDate: store.monthly.flatMap { report in
+                report.heatmapEndDate ?? report.rangeEndMs.map(Self.dayKey)
+            },
             hasMonthly: store.monthly != nil
         )
     }
 
     /// Follows the range control right away instead of waiting for the new report.
     private var span: HeatmapSpan? {
-        func key(_ ms: Int64) -> String {
-            TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(ms) / 1000))
-        }
         let filter = store.currentFilter
-        return grid.span(from: filter.allTime ? "" : key(filter.startMs), to: key(filter.endMs))
+        return grid.span(from: filter.allTime ? "" : Self.dayKey(filter.startMs), to: Self.dayKey(filter.endMs))
+    }
+
+    private static func dayKey(_ ms: Int64) -> String {
+        TokenVaneFormatters.formatDayKey(Date(timeIntervalSince1970: Double(ms) / 1000))
     }
 
     var body: some View {
@@ -293,8 +312,7 @@ struct HeatmapCard: View {
                     days(selected)
                         .overlay {
                             if let outlined {
-                                HeatmapRangeShape(corners: outlined.corners, originWeek: grid.originWeek)
-                                    .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                                HeatmapRangeOutline(corners: outlined.corners, originWeek: grid.originWeek)
                                     .opacity(span == nil ? 0 : 1)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
@@ -323,7 +341,9 @@ struct HeatmapCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("stats.heatmapSelection")
             } else {
-                Text(L10n.tr("analytics.heatmap.hint", default: "点一天看用量，越深越多，线框为所选区间"))
+                Text(span == nil
+                    ? L10n.tr("analytics.heatmap.hint_outside", default: "点一天看用量，所选区间不在图中")
+                    : L10n.tr("analytics.heatmap.hint", default: "点一天看用量，颜色越浓越多，线框为所选区间"))
                     .font(.footnote)
                     .foregroundStyle(SemanticColors.textSecondary)
             }
@@ -334,8 +354,10 @@ struct HeatmapCard: View {
             if let selectedDate, grid.slot(forDateKey: selectedDate) == nil { self.selectedDate = nil }
         }
         .onChange(of: span, initial: true) { _, next in
-            // The first outline appears in place; later ones grow out of it.
-            let animation: Animation? = outlined == nil || reduceMotion ? nil : .smooth(duration: 0.42)
+            // Later outlines grow out of the last one, unless the calendar has moved away from it.
+            let weeks = grid.originWeek..<(grid.originWeek + HeatmapGridModel.cols)
+            let growsFromLast = outlined.map { weeks.contains($0.startWeek) || weeks.contains($0.endWeek) } ?? false
+            let animation: Animation? = !growsFromLast || reduceMotion ? nil : .smooth(duration: 0.42)
             withAnimation(animation) {
                 if let next {
                     outlined = next

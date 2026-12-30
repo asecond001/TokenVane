@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import {
   heatmapWeek,
   mixCorners,
-  outlinePath,
+  outlineLayers,
   spanCorners,
   type HeatmapGeometry,
   type HeatmapSpan,
@@ -21,16 +21,29 @@ export interface HeatmapRangeOutlineProps {
 
 /** Outlines the selected days on the heatmap and reshapes the outline when the range changes. */
 export function HeatmapRangeOutline({ span, originDay, left, top, cellSize }: HeatmapRangeOutlineProps) {
-  const pathRef = useRef<SVGPathElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const cornersRef = useRef<ReturnType<typeof spanCorners> | null>(null);
   const geometryRef = useRef<HeatmapGeometry | null>(null);
 
+  const draw = (corners: ReturnType<typeof spanCorners>) => {
+    cornersRef.current = corners;
+    if (!geometryRef.current || !svgRef.current) return;
+    outlineLayers(corners, geometryRef.current).forEach(({ path, opacity }, i) => {
+      const el = svgRef.current?.children[i];
+      el?.setAttribute('d', path);
+      el?.setAttribute('opacity', String(opacity));
+    });
+  };
+
   // Declared first: resizing redraws the outline as it is, even halfway through a change.
   useLayoutEffect(() => {
-    geometryRef.current = { originWeek: heatmapWeek(originDay), left, top, cellSize };
-    if (cornersRef.current) {
-      pathRef.current?.setAttribute('d', outlinePath(cornersRef.current, geometryRef.current));
-    }
+    const originWeek = heatmapWeek(originDay);
+    geometryRef.current = { originWeek, left, top, cellSize };
+    const corners = cornersRef.current;
+    if (!corners) return;
+    // Days the calendar moved away from are nothing to grow out of; the next outline appears in place.
+    if (corners[4][0] <= originWeek || corners[0][0] > originWeek + 53) cornersRef.current = null;
+    else draw(corners);
   }, [originDay, left, top, cellSize]);
 
   useLayoutEffect(() => {
@@ -38,10 +51,6 @@ export function HeatmapRangeOutline({ span, originDay, left, top, cellSize }: He
       cornersRef.current = null;
       return;
     }
-    const draw = (corners: ReturnType<typeof spanCorners>) => {
-      cornersRef.current = corners;
-      if (geometryRef.current) pathRef.current?.setAttribute('d', outlinePath(corners, geometryRef.current));
-    };
     const from = cornersRef.current;
     const to = spanCorners(span);
     if (!from || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -62,19 +71,19 @@ export function HeatmapRangeOutline({ span, originDay, left, top, cellSize }: He
 
   return (
     <svg
+      ref={svgRef}
       aria-hidden="true"
       data-testid="heatmap-range-outline"
       data-visible={span !== null}
-      className="absolute inset-0 h-full w-full overflow-visible pointer-events-none"
+      className="absolute inset-0 h-full w-full pointer-events-none"
       style={{ opacity: span ? 1 : 0, transition: 'opacity 180ms ease-out' }}
+      fill="none"
+      stroke="var(--text-primary)"
+      strokeWidth={1.5}
+      strokeLinejoin="round"
     >
-      <path
-        ref={pathRef}
-        fill="none"
-        stroke="var(--text-primary)"
-        strokeWidth={1.5}
-        strokeLinejoin="round"
-      />
+      <path />
+      <path />
     </svg>
   );
 }

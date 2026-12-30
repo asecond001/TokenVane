@@ -78,6 +78,8 @@ public struct ProviderComparisonRow: Equatable, Identifiable, Sendable {
     public let tokenShare: Double
     public let cacheSavedMicroUsd: Int64
     public let costPerMMicroUsd: Double?
+    /// Some of its models have no known price, so `costPerMMicroUsd` leaves their tokens out.
+    public let pricePartial: Bool
     public let cacheHitRatio: Double?
     public let meanTps: Double?
     public let p95Tps: Double?
@@ -130,6 +132,7 @@ public enum ComparisonSortKey: String, CaseIterable, Identifiable, Sendable {
     case costMicroUsd = "cost_micro_usd"
     case costPerMMicroUsd = "cost_per_m_micro_usd"
     case meanTps = "mean_tps"
+    case p95Tps = "p95_tps"
     case avgTtftMs = "avg_ttft_ms"
     case cacheHitRatio = "cache_hit_ratio"
 
@@ -141,6 +144,7 @@ public enum ComparisonSortKey: String, CaseIterable, Identifiable, Sendable {
         case .totalTokens: return L10n.tr("models.sort.tokens", default: "Token 用量")
         case .costPerMMicroUsd: return L10n.tr("models.sort.cost_per_m", default: "每百万 Token 均价")
         case .meanTps: return L10n.tr("models.sort.tps", default: "平均速率")
+        case .p95Tps: return L10n.tr("models.sort.p95", default: "P95 速率")
         case .avgTtftMs: return L10n.tr("models.sort.ttft", default: "首字延迟")
         case .cacheHitRatio: return L10n.tr("models.sort.cache", default: "缓存命中")
         }
@@ -158,6 +162,7 @@ extension ModelComparisonRow: ComparisonSortableRow {
         case .totalTokens: return Double(totalTokens)
         case .costPerMMicroUsd: return costPerMMicroUsd
         case .meanTps: return meanTps
+        case .p95Tps: return p95Tps
         case .avgTtftMs: return avgTtftMs
         case .cacheHitRatio: return cacheHitRatio
         }
@@ -171,6 +176,7 @@ extension ProviderComparisonRow: ComparisonSortableRow {
         case .totalTokens: return Double(totalTokens)
         case .costPerMMicroUsd: return costPerMMicroUsd
         case .meanTps: return meanTps
+        case .p95Tps: return p95Tps
         case .avgTtftMs: return avgTtftMs
         case .cacheHitRatio: return cacheHitRatio
         }
@@ -332,6 +338,7 @@ public enum ModelComparisonBuilder {
         }
 
         let totalTokens = rows.reduce(Int64(0)) { $0 + $1.totalTokens }
+        var unpricedByProvider: [String: Int64] = [:]
         var cacheByProvider: [String: (input: Int64, cacheRead: Int64, cacheWrite: Int64)] = [:]
         for m in models?.rows ?? [] {
             var current = cacheByProvider[m.providerId] ?? (0, 0, 0)
@@ -339,6 +346,10 @@ public enum ModelComparisonBuilder {
             current.cacheRead += m.cacheReadTokens
             current.cacheWrite += m.cacheWriteTokens
             cacheByProvider[m.providerId] = current
+            // A catalog entry of zero means free; no entry and no cost means the price is unknown.
+            if m.effectivePricing == nil && m.estimatedCostMicroUsd <= 0 {
+                unpricedByProvider[m.providerId, default: 0] += m.totalTokens
+            }
         }
 
         struct Accumulator {
@@ -363,6 +374,8 @@ public enum ModelComparisonBuilder {
         return grouped.map { providerId, acc in
             let s = speedByProvider[providerId]
             let c = cacheByProvider[providerId]
+            let unpriced = unpricedByProvider[providerId] ?? 0
+            let price = positiveOrNull(costPerMillion(costMicro: acc.costMicroUsd, tokens: acc.totalTokens - unpriced))
             let cacheRatio = c.flatMap {
                 cacheHitRatio(inputTokens: $0.input, cacheReadTokens: $0.cacheRead, cacheWriteTokens: $0.cacheWrite)
             }
@@ -375,7 +388,8 @@ public enum ModelComparisonBuilder {
                 tokenShare: totalTokens > 0 ? Double(acc.totalTokens) / Double(totalTokens) : 0,
                 cacheSavedMicroUsd: acc.cacheSavedMicroUsd,
                 // No cost means the price is unknown, not that the provider is the cheapest.
-                costPerMMicroUsd: positiveOrNull(costPerMillion(costMicro: acc.costMicroUsd, tokens: acc.totalTokens)),
+                costPerMMicroUsd: price,
+                pricePartial: price != nil && unpriced > 0,
                 cacheHitRatio: cacheRatio,
                 meanTps: positiveOrNull(s?.meanTps),
                 p95Tps: positiveOrNull(s?.p95Tps),
