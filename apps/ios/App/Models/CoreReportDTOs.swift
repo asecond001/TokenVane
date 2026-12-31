@@ -889,15 +889,33 @@ public struct TrendPointDTO: Codable, Equatable, Identifiable, Sendable {
 public struct TrendSeriesDTO: Codable, Equatable, Identifiable, Sendable {
     public let key: String
     public let label: String
+    public let providerId: String?
     public let totalTokens: Int64
     public let totalCostMicroUsd: Int64
     public let points: [TrendPointDTO]
 
     public var id: String { key }
 
+    public init(
+        key: String,
+        label: String,
+        providerId: String? = nil,
+        totalTokens: Int64,
+        totalCostMicroUsd: Int64,
+        points: [TrendPointDTO]
+    ) {
+        self.key = key
+        self.label = label
+        self.providerId = providerId
+        self.totalTokens = totalTokens
+        self.totalCostMicroUsd = totalCostMicroUsd
+        self.points = points
+    }
+
     enum CodingKeys: String, CodingKey {
         case key
         case label
+        case providerId = "provider_id"
         case totalTokens = "total_tokens"
         case totalCostMicroUsd = "total_cost_micro_usd"
         case points

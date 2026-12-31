@@ -2244,20 +2244,55 @@ fn today_hourly_pulse_breaks_down_by_provider_and_model_with_24_aligned_hours() 
 
     assert_eq!(ov.today_hourly_provider_series.len(), 2);
     assert_eq!(ov.today_hourly_provider_series[0].key, "codex");
+    assert_eq!(
+        ov.today_hourly_provider_series[0].provider_id.as_deref(),
+        Some("codex")
+    );
     assert_eq!(ov.today_hourly_provider_series[0].total_tokens, 5_000);
     assert_eq!(ov.today_hourly_provider_series[1].key, "claude_code");
+    assert_eq!(
+        ov.today_hourly_provider_series[1].provider_id.as_deref(),
+        Some("claude_code")
+    );
     assert_eq!(ov.today_hourly_provider_series[1].total_tokens, 1_500);
 
     assert_eq!(ov.today_hourly_model_series.len(), 2);
     assert_eq!(ov.today_hourly_model_series[0].key, "gpt-5.3-codex");
+    assert_eq!(
+        ov.today_hourly_model_series[0].provider_id.as_deref(),
+        Some("codex")
+    );
     assert_eq!(ov.today_hourly_model_series[0].points.len(), 24);
     assert_eq!(ov.today_hourly_model_series[0].points[5].tokens, 5_000);
     assert_eq!(ov.today_hourly_model_series[0].points[5].cost_micro_usd, 3_400);
     assert_eq!(ov.today_hourly_model_series[0].points[5].requests, 1);
 
     assert_eq!(ov.today_hourly_model_series[1].key, "claude-sonnet-4-5");
+    assert_eq!(
+        ov.today_hourly_model_series[1].provider_id.as_deref(),
+        Some("claude_code")
+    );
     assert_eq!(ov.today_hourly_model_series[1].points.len(), 24);
     assert_eq!(ov.today_hourly_model_series[1].points[2].tokens, 1_500);
+
+    let model_trends = storage
+        .query_trends(&TrendsQuery {
+            filter: filter.clone(),
+            granularity: TrendGranularity::Hourly,
+            dimension: StackDimension::Model,
+        })
+        .expect("model trends");
+    assert_eq!(model_trends.series.len(), 2);
+    assert_eq!(model_trends.series[0].key, "gpt-5.3-codex");
+    assert_eq!(
+        model_trends.series[0].provider_id.as_deref(),
+        Some("codex")
+    );
+    assert_eq!(model_trends.series[1].key, "claude-sonnet-4-5");
+    assert_eq!(
+        model_trends.series[1].provider_id.as_deref(),
+        Some("claude_code")
+    );
 
     for s in ov
         .today_hourly_provider_series

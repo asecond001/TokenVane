@@ -8,13 +8,16 @@ import { PageHeader, Stat, StatStrip } from '../components/PageLayout';
 import { TimeRangeControl } from '../components/TimeRangeControl';
 import { useChartTheme } from '../lib/chartTheme';
 import {
+  MODEL_FALLBACK_PALETTE,
   TOKEN_TYPE_COLORS,
+  buildModelSeriesColorMap,
   formatBucketInTz,
   formatCost,
   formatExactInt,
   formatPercent,
   formatTokens,
   providerAccentColor,
+  resolveModelProviderId,
 } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import {
@@ -59,16 +62,23 @@ const METRICS: Array<{ id: TrendMetric; label: string }> = [
   { id: 'requests', label: '请求频次' },
 ];
 
-const PALETTE = ['#4F6BF0', '#249B74', '#D96B43', '#1B9BB5', '#8B5CF6', '#D99126', '#CF4F86'];
-
-function resolveSeriesColor(dimension: StackDimension, key: string, index: number): string {
+function resolveSeriesColor(
+  dimension: StackDimension,
+  key: string,
+  index: number,
+  providerId?: string | null
+): string {
   if (dimension === 'provider') {
     return providerAccentColor(key);
   }
   if (dimension === 'token_type') {
-    return TOKEN_TYPE_COLORS[key] ?? PALETTE[index % PALETTE.length];
+    return TOKEN_TYPE_COLORS[key] ?? MODEL_FALLBACK_PALETTE[index % MODEL_FALLBACK_PALETTE.length];
   }
-  return PALETTE[index % PALETTE.length];
+  const resolvedProvider = resolveModelProviderId(key, providerId);
+  if (resolvedProvider) {
+    return providerAccentColor(resolvedProvider);
+  }
+  return MODEL_FALLBACK_PALETTE[index % MODEL_FALLBACK_PALETTE.length];
 }
 
 /** Percent change, `null` when there is no baseline to compare against. */
@@ -219,9 +229,12 @@ export function TrendsPage() {
   );
 
   const seriesColorMap = useMemo(() => {
+    if (dimension === 'model') {
+      return buildModelSeriesColorMap(nonZeroSeries);
+    }
     const map = new Map<string, string>();
     nonZeroSeries.forEach((s, idx) => {
-      map.set(s.key, resolveSeriesColor(dimension, s.key, idx));
+      map.set(s.key, resolveSeriesColor(dimension, s.key, idx, s.provider_id));
     });
     return map;
   }, [nonZeroSeries, dimension]);

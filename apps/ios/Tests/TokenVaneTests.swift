@@ -1859,6 +1859,36 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(segments.filter { $0.bucketStartMs == 3_600_000 }.reduce(0) { $0 + $1.tokens }, 160)
         XCTAssertTrue(IntradayPulseSegment.grouped([], byModel: true).isEmpty)
 
+        // Model chart colors follow each model's provider primary color (matching desktop),
+        // with distinct tonal variants for additional models under the same provider.
+        let providerAlignedColors = TokenVaneFormatters.modelSeriesHexColors([
+            (key: "gemini-4-neon", providerId: "antigravity"),
+            (key: "claude-opus-5-6", providerId: "claude_code"),
+            (key: "gpt-6.3-astra", providerId: "codex"),
+            (key: "claude-sonnet-4-5", providerId: "claude_code"),
+            (key: "claude-haiku-4-5", providerId: nil)
+        ])
+        XCTAssertEqual(providerAlignedColors["gemini-4-neon"], "#4F6BF0")
+        XCTAssertEqual(providerAlignedColors["claude-opus-5-6"], "#D96B43")
+        XCTAssertEqual(providerAlignedColors["gpt-6.3-astra"], "#249B74")
+        XCTAssertEqual(providerAlignedColors["claude-sonnet-4-5"], "#E59A7F")
+        XCTAssertEqual(providerAlignedColors["claude-haiku-4-5"], "#A4553D")
+        XCTAssertEqual(TokenVaneFormatters.inferModelProviderId("gpt-6.3-astra"), "codex")
+        XCTAssertEqual(TokenVaneFormatters.inferModelProviderId("claude-opus-5-6"), "claude_code")
+        XCTAssertEqual(TokenVaneFormatters.inferModelProviderId("gemini-4-neon"), "antigravity")
+
+        // TrendSeriesDTO decodes optional provider_id when present and defaults to nil when omitted.
+        let seriesWithProvider = try JSONDecoder().decode(
+            TrendSeriesDTO.self,
+            from: Data(#"{"key":"claude-opus-5-6","label":"claude-opus-5-6","provider_id":"claude_code","total_tokens":100,"total_cost_micro_usd":10,"points":[]}"#.utf8)
+        )
+        XCTAssertEqual(seriesWithProvider.providerId, "claude_code")
+        let seriesWithoutProvider = try JSONDecoder().decode(
+            TrendSeriesDTO.self,
+            from: Data(#"{"key":"claude-opus-5-6","label":"claude-opus-5-6","total_tokens":100,"total_cost_micro_usd":10,"points":[]}"#.utf8)
+        )
+        XCTAssertNil(seriesWithoutProvider.providerId)
+
         // 3. Carries speed_basis through DTO decoding.
         let speedJSON = """
         {

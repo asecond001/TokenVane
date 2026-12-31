@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { buildModelSeriesColorMap, providerAccentColor } from '../lib/format';
 import { ipc } from '../lib/ipc';
 import {
   OVERVIEW_PULSE_GROUP_BY_KEY,
@@ -107,6 +108,74 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
       'data-series-names',
       'model-1,model-2,model-3,model-4,model-5,model-6,其他模型'
     );
+  });
+
+  it('colors model bars using their provider primary colors and tonal variants within the same provider', async () => {
+    const bucketTs = 1_770_000_000_000;
+    const models = [
+      {
+        key: 'gemini-4-neon',
+        label: 'gemini-4-neon',
+        provider_id: 'antigravity',
+        total_tokens: 180_000,
+        total_cost_micro_usd: 180_000,
+        points: [{ bucket_start_ms: bucketTs, tokens: 180_000, cost_micro_usd: 180_000, requests: 3 }],
+      },
+      {
+        key: 'claude-opus-5-6',
+        label: 'claude-opus-5-6',
+        provider_id: 'claude_code',
+        total_tokens: 90_000,
+        total_cost_micro_usd: 90_000,
+        points: [{ bucket_start_ms: bucketTs, tokens: 90_000, cost_micro_usd: 90_000, requests: 2 }],
+      },
+      {
+        key: 'gpt-6.3-astra',
+        label: 'gpt-6.3-astra',
+        provider_id: 'codex',
+        total_tokens: 80_000,
+        total_cost_micro_usd: 80_000,
+        points: [{ bucket_start_ms: bucketTs, tokens: 80_000, cost_micro_usd: 80_000, requests: 2 }],
+      },
+      {
+        key: 'claude-sonnet-4-5',
+        label: 'claude-sonnet-4-5',
+        provider_id: 'claude_code',
+        total_tokens: 40_000,
+        total_cost_micro_usd: 40_000,
+        points: [{ bucket_start_ms: bucketTs, tokens: 40_000, cost_micro_usd: 40_000, requests: 1 }],
+      },
+    ];
+    vi.spyOn(ipc, 'getOverview').mockResolvedValue(
+      makeOverviewReport({ today_hourly_model_series: models })
+    );
+
+    renderWithQuery(<OverviewPage />);
+    const chart = await screen.findByTestId('echart-stub');
+    const option = JSON.parse(chart.getAttribute('data-option-json') ?? '{}') as {
+      series?: Array<{ name?: string; itemStyle?: { color?: string } }>;
+    };
+    const byName = new Map(
+      (option.series ?? []).map((s) => [s.name ?? '', s.itemStyle?.color ?? ''])
+    );
+    expect(byName.get('gemini-4-neon')).toBe(providerAccentColor('antigravity'));
+    expect(byName.get('claude-opus-5-6')).toBe(providerAccentColor('claude_code'));
+    expect(byName.get('gpt-6.3-astra')).toBe(providerAccentColor('codex'));
+    expect(byName.get('claude-sonnet-4-5')).toBe('#E59A7F');
+
+    // Also infers provider when provider_id is omitted and stays stable regardless of rank order
+    const inferred = buildModelSeriesColorMap([
+      { key: 'gemini-4-neon' },
+      { key: 'claude-opus-5-6' },
+      { key: 'gpt-6.3-astra' },
+      { key: 'claude-sonnet-4-5' },
+      { key: 'claude-haiku-4-5' },
+    ]);
+    expect(inferred.get('gemini-4-neon')).toBe('#4F6BF0');
+    expect(inferred.get('claude-opus-5-6')).toBe('#D96B43');
+    expect(inferred.get('gpt-6.3-astra')).toBe('#249B74');
+    expect(inferred.get('claude-sonnet-4-5')).toBe('#E59A7F');
+    expect(inferred.get('claude-haiku-4-5')).toBe('#A4553D');
   });
 
   it('lists constituent models inside 其他模型 tooltip breakdown and summarizes 7th+ overflow', () => {

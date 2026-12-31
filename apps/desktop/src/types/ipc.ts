@@ -224,6 +224,7 @@ export interface TrendPoint {
 export interface TrendSeries {
   key: string;
   label: string;
+  provider_id?: string | null;
   total_tokens: number;
   total_cost_micro_usd: number;
   points: TrendPoint[];

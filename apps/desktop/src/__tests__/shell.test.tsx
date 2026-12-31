@@ -647,7 +647,12 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     const pulseOption = JSON.parse(
       pulseChart.getAttribute('data-option-json') || '{}'
     ) as EChartMockOption;
-    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe('#4F6BF0');
+    expect(pulseOption.series?.[0]?.itemStyle?.color).toBe(
+      providerAccentColor('claude_code')
+    );
+    expect(pulseOption.series?.[1]?.itemStyle?.color).toBe(
+      providerAccentColor('codex')
+    );
     fireEvent.click(screen.getByRole('button', { name: '按提供商' }));
     const providerPulseOption = JSON.parse(
       screen.getByTestId('echart-stub').getAttribute('data-option-json') || '{}'

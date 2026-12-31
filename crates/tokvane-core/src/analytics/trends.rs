@@ -80,10 +80,12 @@ impl Storage {
             let mut all_buckets = BTreeSet::new();
             let mut series_map: BTreeMap<String, BTreeMap<i64, TrendBucketAccum>> =
                 BTreeMap::new();
+            let mut model_provider_tokens: HashMap<String, HashMap<String, i64>> = HashMap::new();
 
             let accumulate = |rows: &[RawTrendRow],
                               buckets: &mut BTreeSet<i64>,
                               map: &mut BTreeMap<String, BTreeMap<i64, TrendBucketAccum>>,
+                              mut provider_tokens: Option<&mut HashMap<String, HashMap<String, i64>>>,
                               record_buckets: bool| {
                 for row in rows {
                     if record_buckets {
@@ -106,6 +108,13 @@ impl Storage {
                         }
                         StackDimension::Model => {
                             let tokens = row.total_tokens();
+                            if let Some(ref mut pt_map) = provider_tokens {
+                                *pt_map
+                                    .entry(row.model_id.clone())
+                                    .or_default()
+                                    .entry(row.provider_id.clone())
+                                    .or_default() += tokens;
+                            }
                             let entry = map
                                 .entry(row.model_id.clone())
                                 .or_default()
@@ -146,7 +155,13 @@ impl Storage {
                 }
             };
 
-            accumulate(&current_rows, &mut all_buckets, &mut series_map, true);
+            accumulate(
+                &current_rows,
+                &mut all_buckets,
+                &mut series_map,
+                Some(&mut model_provider_tokens),
+                true,
+            );
 
             // Generate continuous aligned buckets across the active window when data exists (capped at 2000).
             if !all_buckets.is_empty() {
@@ -182,7 +197,7 @@ impl Storage {
             if !previous_rows.is_empty() {
                 let mut prev_map: BTreeMap<String, BTreeMap<i64, TrendBucketAccum>> = BTreeMap::new();
                 let mut dummy_buckets = BTreeSet::new();
-                accumulate(&previous_rows, &mut dummy_buckets, &mut prev_map, false);
+                accumulate(&previous_rows, &mut dummy_buckets, &mut prev_map, None, false);
                 for (key, bucket_map) in prev_map {
                     let mut tok_sum = 0i64;
                     let mut cost_sum = 0i64;
@@ -266,9 +281,24 @@ impl Storage {
                 }
 
                 if total_tokens > 0 {
+                    let provider_id = match query.dimension {
+                        StackDimension::Provider => Some(key.clone()),
+                        StackDimension::Model => model_provider_tokens
+                            .get(&key)
+                            .and_then(|counts| {
+                                counts
+                                    .iter()
+                                    .max_by(|(p_a, t_a), (p_b, t_b)| {
+                                        t_a.cmp(t_b).then_with(|| p_b.cmp(p_a))
+                                    })
+                                    .map(|(provider_id, _)| provider_id.clone())
+                            }),
+                        StackDimension::TokenType => None,
+                    };
                     series.push(TrendSeries {
                         key,
                         label,
+                        provider_id,
                         total_tokens,
                         total_cost_micro_usd: total_cost,
                         points,

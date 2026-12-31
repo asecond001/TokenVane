@@ -10,6 +10,8 @@ import { InlineProgressBar } from '../components/InlineProgressBar';
 import { LiveSpeedBadge } from '../components/LiveSpeedBadge';
 import { useChartTheme } from '../lib/chartTheme';
 import {
+  OTHER_SERIES_COLOR,
+  buildModelSeriesColorMap,
   formatBucketInTz,
   formatCost,
   formatExactInt,
@@ -36,16 +38,7 @@ import { CLOCK_REFRESH_MS } from '../lib/liveRefresh';
 export type PulseGroupBy = 'model' | 'provider';
 export const OVERVIEW_PULSE_GROUP_BY_KEY = 'tokenvane.overview.pulse_group_by';
 
-const PULSE_MODEL_PALETTE = [
-  '#4F6BF0',
-  '#249B74',
-  '#D96B43',
-  '#1B9BB5',
-  '#8B5CF6',
-  '#D99126',
-  '#CF4F86',
-];
-const PULSE_OTHER_COLOR = '#64748B';
+const PULSE_OTHER_COLOR = OTHER_SERIES_COLOR;
 const MAX_MODEL_SERIES = 6;
 const MAX_OTHER_TOOLTIP_ITEMS = 6;
 
@@ -298,10 +291,12 @@ export function OverviewPage() {
     }
 
     const source = (data?.today_hourly_model_series ?? []).filter((s) => s.total_tokens > 0);
-    const primary = source.slice(0, MAX_MODEL_SERIES).map((item, idx) => ({
+    const primarySource = source.slice(0, MAX_MODEL_SERIES);
+    const modelColorMap = buildModelSeriesColorMap(primarySource);
+    const primary = primarySource.map((item) => ({
       id: `pulse-model-${item.key}`,
       name: item.label || item.key,
-      color: PULSE_MODEL_PALETTE[idx % PULSE_MODEL_PALETTE.length],
+      color: modelColorMap.get(item.key) ?? PULSE_OTHER_COLOR,
       values: alignSeriesValues(item, pulseBuckets),
     }));
 

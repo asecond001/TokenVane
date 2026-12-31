@@ -170,6 +170,7 @@ impl Storage {
                         .collect();
                     TrendSeries {
                         label: format_dimension_label(StackDimension::Provider, &pid),
+                        provider_id: Some(pid.clone()),
                         key: pid,
                         total_tokens,
                         total_cost_micro_usd: total_cost,
@@ -213,6 +214,8 @@ impl Storage {
                 .collect();
             let mut today_prov_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
             let mut today_model_hourly: BTreeMap<String, [(i64, i64, i64); 24]> = BTreeMap::new();
+            let mut today_model_provider_tokens: HashMap<String, HashMap<String, i64>> =
+                HashMap::new();
             let mut today_totals = PeriodTotals::default();
             let mut today_by_provider: HashMap<String, PeriodTotals> = HashMap::new();
             let mut today_share_by_provider: HashMap<String, (i64, i64)> = HashMap::new();
@@ -273,6 +276,12 @@ impl Storage {
                         prov_slot.1 += r.cost_micro_usd;
                         prov_slot.2 += r.requests;
 
+                        *today_model_provider_tokens
+                            .entry(r.model_id.clone())
+                            .or_default()
+                            .entry(r.provider_id.clone())
+                            .or_default() += tokens;
+
                         let model_slot =
                             &mut today_model_hourly.entry(r.model_id).or_default()[idx];
                         model_slot.0 += tokens;
@@ -293,11 +302,13 @@ impl Storage {
                 StackDimension::Provider,
                 today_start_ms,
                 today_prov_hourly,
+                None,
             );
             let today_hourly_model_series = build_today_hourly_series(
                 StackDimension::Model,
                 today_start_ms,
                 today_model_hourly,
+                Some(&today_model_provider_tokens),
             );
 
             let plans = load_subscription_plans(conn)?;
@@ -1301,6 +1312,7 @@ fn build_today_hourly_series(
     dimension: StackDimension,
     today_start_ms: i64,
     buckets: BTreeMap<String, [(i64, i64, i64); 24]>,
+    model_provider_tokens: Option<&HashMap<String, HashMap<String, i64>>>,
 ) -> Vec<TrendSeries> {
     let mut series: Vec<TrendSeries> = buckets
         .into_iter()
@@ -1322,8 +1334,21 @@ fn build_today_hourly_series(
             if total_tokens <= 0 {
                 return None;
             }
+            let provider_id = match dimension {
+                StackDimension::Provider => Some(key.clone()),
+                StackDimension::Model => model_provider_tokens
+                    .and_then(|map| map.get(&key))
+                    .and_then(|counts| {
+                        counts
+                            .iter()
+                            .max_by(|(p_a, t_a), (p_b, t_b)| t_a.cmp(t_b).then_with(|| p_b.cmp(p_a)))
+                            .map(|(provider_id, _)| provider_id.clone())
+                    }),
+                StackDimension::TokenType => None,
+            };
             Some(TrendSeries {
                 label: format_dimension_label(dimension, &key),
+                provider_id,
                 key,
                 total_tokens,
                 total_cost_micro_usd: total_cost,

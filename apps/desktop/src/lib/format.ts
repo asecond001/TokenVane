@@ -155,33 +155,146 @@ export function providerDisplayName(providerId: string): string {
   }
 }
 
+const PROVIDER_ACCENT_COLORS: Record<string, string> = {
+  claude_code: '#D96B43',
+  codex: '#249B74',
+  antigravity: '#4F6BF0',
+  kimi_code: '#1B9BB5',
+  workbuddy: '#8B5CF6',
+  deepseek_harness: '#3B7BE8',
+  qcode: '#D99126',
+  minimax_code: '#CF4F86',
+  cursor: '#0EA5E9',
+  github_copilot: '#6366F1',
+  windsurf: '#14B8A6',
+};
+
+export const OTHER_SERIES_COLOR = '#64748B';
+
+export const MODEL_FALLBACK_PALETTE = [
+  '#4F6BF0',
+  '#249B74',
+  '#D96B43',
+  '#1B9BB5',
+  '#8B5CF6',
+  '#D99126',
+  '#CF4F86',
+] as const;
+
 export function providerAccentColor(providerId: string): string {
-  switch (providerId) {
-    case 'claude_code':
-      return '#D96B43';
-    case 'codex':
-      return '#249B74';
-    case 'antigravity':
-      return '#4F6BF0';
-    case 'kimi_code':
-      return '#1B9BB5';
-    case 'workbuddy':
-      return '#8B5CF6';
-    case 'deepseek_harness':
-      return '#3B7BE8';
-    case 'qcode':
-      return '#D99126';
-    case 'minimax_code':
-      return '#CF4F86';
-    case 'cursor':
-      return '#0EA5E9';
-    case 'github_copilot':
-      return '#6366F1';
-    case 'windsurf':
-      return '#14B8A6';
-    default:
-      return '#64748B';
+  return PROVIDER_ACCENT_COLORS[providerId.trim().toLowerCase()] ?? OTHER_SERIES_COLOR;
+}
+
+export function inferModelProviderId(modelKey: string): string | null {
+  const lower = modelKey.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes('claude') || lower.startsWith('anthropic/')) {
+    return 'claude_code';
   }
+  if (lower.includes('gemini') || lower.startsWith('google/')) {
+    return 'antigravity';
+  }
+  if (lower.includes('codex') || lower.includes('chatgpt') || lower.startsWith('openai/')) {
+    return 'codex';
+  }
+  const tokens = lower.split(/[/:_.\-\s]+/).filter(Boolean);
+  if (
+    tokens.some(
+      (token) =>
+        token === 'gpt' ||
+        token === 'o1' ||
+        token === 'o3' ||
+        token === 'o4' ||
+        /^gpt\d/.test(token)
+    )
+  ) {
+    return 'codex';
+  }
+  if (lower.includes('kimi') || lower.includes('moonshot')) {
+    return 'kimi_code';
+  }
+  if (lower.includes('deepseek')) {
+    return 'deepseek_harness';
+  }
+  if (lower.includes('qwen') || lower.includes('qcode') || lower.includes('dashscope')) {
+    return 'qcode';
+  }
+  if (lower.includes('minimax')) {
+    return 'minimax_code';
+  }
+  return null;
+}
+
+export function resolveModelProviderId(
+  modelKey: string,
+  providerId?: string | null
+): string | null {
+  const normalized = providerId?.trim().toLowerCase();
+  if (normalized && normalized in PROVIDER_ACCENT_COLORS) {
+    return normalized;
+  }
+  return inferModelProviderId(modelKey);
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace(/^#/, '');
+  const value = Number.parseInt(clean, 16);
+  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+
+function mixHexRgb(baseHex: string, targetHex: string, weight: number): string {
+  const [br, bg, bb] = parseHexRgb(baseHex);
+  const [tr, tg, tb] = parseHexRgb(targetHex);
+  const w = Math.max(0, Math.min(1, weight));
+  const r = Math.round(br * (1 - w) + tr * w);
+  const g = Math.round(bg * (1 - w) + tg * w);
+  const b = Math.round(bb * (1 - w) + tb * w);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
+export function providerModelVariantColor(providerId: string, variantIndex: number): string {
+  const base = providerAccentColor(providerId);
+  if (variantIndex <= 0) return base;
+  switch (variantIndex % 6) {
+    case 1:
+      return mixHexRgb(base, '#FFFFFF', 0.32);
+    case 2:
+      return mixHexRgb(base, '#0F172A', 0.26);
+    case 3:
+      return mixHexRgb(base, '#FFFFFF', 0.52);
+    case 4:
+      return mixHexRgb(base, '#0F172A', 0.42);
+    case 5:
+      return mixHexRgb(base, '#FFFFFF', 0.18);
+    default:
+      return mixHexRgb(base, '#0F172A', 0.14);
+  }
+}
+
+export function buildModelSeriesColorMap(
+  series: ReadonlyArray<{ key: string; provider_id?: string | null }>
+): Map<string, string> {
+  const colors = new Map<string, string>();
+  const providerSlots = new Map<string, number>();
+  let unknownIdx = 0;
+
+  for (const item of series) {
+    if (colors.has(item.key)) continue;
+    const providerId = resolveModelProviderId(item.key, item.provider_id);
+    if (providerId) {
+      const slot = providerSlots.get(providerId) ?? 0;
+      providerSlots.set(providerId, slot + 1);
+      colors.set(item.key, providerModelVariantColor(providerId, slot));
+    } else {
+      colors.set(
+        item.key,
+        MODEL_FALLBACK_PALETTE[unknownIdx % MODEL_FALLBACK_PALETTE.length]
+      );
+      unknownIdx += 1;
+    }
+  }
+
+  return colors;
 }
 
 export const TOKEN_TYPE_COLORS: Record<string, string> = {

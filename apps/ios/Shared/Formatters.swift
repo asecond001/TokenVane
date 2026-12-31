@@ -93,14 +93,51 @@ private final class FormatterCache: @unchecked Sendable {
 public enum TokenVaneFormatters {
     private static let cache = FormatterCache()
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
-    private static let modelPalette: [Color] = [
-        Color(red: 0.310, green: 0.420, blue: 0.941), // Crisp Cobalt #4F6BF0
-        Color(red: 0.141, green: 0.608, blue: 0.455), // Emerald #249B74
-        Color(red: 0.851, green: 0.420, blue: 0.263), // Coral Terracotta #D96B43
-        Color(red: 0.106, green: 0.608, blue: 0.710), // Ocean Cyan #1B9BB5
-        Color(red: 0.545, green: 0.361, blue: 0.965), // Soft Violet #8B5CF6
-        Color(red: 0.851, green: 0.569, blue: 0.149)  // Warm Amber #D99126
+    private static let modelPaletteHex: [String] = [
+        "#4F6BF0", // Crisp Cobalt
+        "#249B74", // Emerald
+        "#D96B43", // Coral Terracotta
+        "#1B9BB5", // Ocean Cyan
+        "#8B5CF6", // Soft Violet
+        "#D99126", // Warm Amber
+        "#CF4F86"  // Rose Pink
     ]
+    private static let providerAccentHexMap: [String: String] = [
+        "claude_code": "#D96B43",
+        "codex": "#249B74",
+        "antigravity": "#4F6BF0",
+        "kimi_code": "#1B9BB5",
+        "workbuddy": "#8B5CF6",
+        "deepseek_harness": "#3B7BE8",
+        "qcode": "#D99126",
+        "minimax_code": "#CF4F86",
+        "cursor": "#0EA5E9",
+        "github_copilot": "#6366F1",
+        "windsurf": "#14B8A6"
+    ]
+    public static let otherSeriesHex = "#64748B"
+    public static let otherSeriesColor = color(fromHex: otherSeriesHex)
+
+    private static func parseHexRgb(_ hex: String) -> (Int, Int, Int) {
+        let clean = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        let value = UInt32(clean, radix: 16) ?? 0x64748B
+        return (Int((value >> 16) & 0xFF), Int((value >> 8) & 0xFF), Int(value & 0xFF))
+    }
+
+    private static func color(fromHex hex: String) -> Color {
+        let (r, g, b) = parseHexRgb(hex)
+        return Color(red: Double(r) / 255.0, green: Double(g) / 255.0, blue: Double(b) / 255.0)
+    }
+
+    private static func mixHexRgb(_ baseHex: String, with targetHex: String, weight: Double) -> String {
+        let (br, bg, bb) = parseHexRgb(baseHex)
+        let (tr, tg, tb) = parseHexRgb(targetHex)
+        let w = min(1.0, max(0.0, weight))
+        let r = Int((Double(br) * (1.0 - w) + Double(tr) * w).rounded(.toNearestOrAwayFromZero))
+        let g = Int((Double(bg) * (1.0 - w) + Double(tg) * w).rounded(.toNearestOrAwayFromZero))
+        let b = Int((Double(bb) * (1.0 - w) + Double(tb) * w).rounded(.toNearestOrAwayFromZero))
+        return String(format: "#%02X%02X%02X", locale: posixLocale, r, g, b)
+    }
 
     public static func validateExchangeRate(_ raw: String) -> Double? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -331,18 +368,101 @@ public enum TokenVaneFormatters {
         }
     }
 
+    public static func providerAccentHex(_ providerId: String) -> String {
+        let normalized = providerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return providerAccentHexMap[normalized] ?? otherSeriesHex
+    }
+
     public static func providerColor(_ providerId: String) -> Color {
-        switch providerId {
-        case "claude_code": return Color(red: 0.851, green: 0.420, blue: 0.263)      // #D96B43
-        case "codex": return Color(red: 0.141, green: 0.608, blue: 0.455)            // #249B74
-        case "antigravity": return Color(red: 0.310, green: 0.420, blue: 0.941)      // #4F6BF0
-        case "kimi_code": return Color(red: 0.106, green: 0.608, blue: 0.710)        // #1B9BB5
-        case "deepseek_harness": return Color(red: 0.231, green: 0.482, blue: 0.910) // #3B7BE8
-        case "qcode": return Color(red: 0.851, green: 0.569, blue: 0.149)            // #D99126
-        case "minimax_code": return Color(red: 0.812, green: 0.310, blue: 0.525)     // #CF4F86
-        case "workbuddy": return Color(red: 0.545, green: 0.361, blue: 0.965)        // #8B5CF6
-        default: return Color(red: 0.392, green: 0.455, blue: 0.545)                 // #64748B
+        color(fromHex: providerAccentHex(providerId))
+    }
+
+    public static func inferModelProviderId(_ modelKey: String) -> String? {
+        let lower = modelKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        if lower.contains("claude") || lower.hasPrefix("anthropic/") {
+            return "claude_code"
         }
+        if lower.contains("gemini") || lower.hasPrefix("google/") {
+            return "antigravity"
+        }
+        if lower.contains("codex") || lower.contains("chatgpt") || lower.hasPrefix("openai/") {
+            return "codex"
+        }
+        let tokens = lower.split { ch in
+            ch == "/" || ch == ":" || ch == "_" || ch == "." || ch == "-" || ch.isWhitespace
+        }
+        if tokens.contains(where: { token in
+            if token == "gpt" || token == "o1" || token == "o3" || token == "o4" {
+                return true
+            }
+            if token.hasPrefix("gpt"), let next = token.dropFirst(3).first, next.isNumber {
+                return true
+            }
+            return false
+        }) {
+            return "codex"
+        }
+        if lower.contains("kimi") || lower.contains("moonshot") {
+            return "kimi_code"
+        }
+        if lower.contains("deepseek") {
+            return "deepseek_harness"
+        }
+        if lower.contains("qwen") || lower.contains("qcode") || lower.contains("dashscope") {
+            return "qcode"
+        }
+        if lower.contains("minimax") {
+            return "minimax_code"
+        }
+        return nil
+    }
+
+    public static func resolveModelProviderId(_ modelKey: String, providerId: String? = nil) -> String? {
+        if let raw = providerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           providerAccentHexMap[raw] != nil {
+            return raw
+        }
+        return inferModelProviderId(modelKey)
+    }
+
+    public static func providerModelVariantHex(_ providerId: String, variantIndex: Int) -> String {
+        let base = providerAccentHex(providerId)
+        if variantIndex <= 0 { return base }
+        switch variantIndex % 6 {
+        case 1: return mixHexRgb(base, with: "#FFFFFF", weight: 0.32)
+        case 2: return mixHexRgb(base, with: "#0F172A", weight: 0.26)
+        case 3: return mixHexRgb(base, with: "#FFFFFF", weight: 0.52)
+        case 4: return mixHexRgb(base, with: "#0F172A", weight: 0.42)
+        case 5: return mixHexRgb(base, with: "#FFFFFF", weight: 0.18)
+        default: return mixHexRgb(base, with: "#0F172A", weight: 0.14)
+        }
+    }
+
+    public static func providerModelVariantColor(_ providerId: String, variantIndex: Int) -> Color {
+        color(fromHex: providerModelVariantHex(providerId, variantIndex: variantIndex))
+    }
+
+    public static func modelSeriesHexColors(_ items: [(key: String, providerId: String?)]) -> [String: String] {
+        var colors: [String: String] = [:]
+        var providerSlots: [String: Int] = [:]
+        var unknownIdx = 0
+        for item in items {
+            if colors[item.key] != nil { continue }
+            if let providerId = resolveModelProviderId(item.key, providerId: item.providerId) {
+                let slot = providerSlots[providerId, default: 0]
+                providerSlots[providerId] = slot + 1
+                colors[item.key] = providerModelVariantHex(providerId, variantIndex: slot)
+            } else {
+                colors[item.key] = modelPaletteHex[unknownIdx % modelPaletteHex.count]
+                unknownIdx += 1
+            }
+        }
+        return colors
+    }
+
+    public static func modelSeriesColors(_ items: [(key: String, providerId: String?)]) -> [String: Color] {
+        modelSeriesHexColors(items).mapValues { color(fromHex: $0) }
     }
 
     public static func tokenTypeColor(_ key: String) -> Color {
@@ -352,18 +472,27 @@ public enum TokenVaneFormatters {
         case "cache_read": return Color(red: 0.106, green: 0.608, blue: 0.710)       // #1B9BB5
         case "cache_write": return Color(red: 0.851, green: 0.569, blue: 0.149)      // #D99126
         case "reasoning": return Color(red: 0.851, green: 0.420, blue: 0.263)        // #D96B43
-        default: return Color(red: 0.392, green: 0.455, blue: 0.545)                 // #64748B
+        default: return otherSeriesColor                                             // #64748B
         }
     }
 
-    public static func seriesColor(dimensionKey: String, seriesKey: String, index: Int) -> Color {
+    public static func seriesColor(
+        dimensionKey: String,
+        seriesKey: String,
+        index: Int,
+        providerId: String? = nil,
+        variantIndex: Int = 0
+    ) -> Color {
         switch dimensionKey {
         case "provider":
             return providerColor(seriesKey)
         case "token_type":
             return tokenTypeColor(seriesKey)
         default:
-            return modelPalette[abs(index) % modelPalette.count]
+            if let resolvedProvider = resolveModelProviderId(seriesKey, providerId: providerId) {
+                return providerModelVariantColor(resolvedProvider, variantIndex: variantIndex)
+            }
+            return color(fromHex: modelPaletteHex[abs(index) % modelPaletteHex.count])
         }
     }
 

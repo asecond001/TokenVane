@@ -5,7 +5,22 @@ struct IntradayPulseSegment: Identifiable {
     let bucketStartMs: Int64
     let typeKey: String
     let typeLabel: String
+    let providerId: String?
     let tokens: Double
+
+    init(
+        bucketStartMs: Int64,
+        typeKey: String,
+        typeLabel: String,
+        providerId: String? = nil,
+        tokens: Double
+    ) {
+        self.bucketStartMs = bucketStartMs
+        self.typeKey = typeKey
+        self.typeLabel = typeLabel
+        self.providerId = providerId
+        self.tokens = tokens
+    }
 
     var date: Date { Date(timeIntervalSince1970: Double(bucketStartMs) / 1000) }
     var id: String { "\(bucketStartMs)::\(typeKey)" }
@@ -27,7 +42,8 @@ struct IntradayPulseSegment: Identifiable {
                     other[point.bucketStartMs, default: 0] += Double(point.tokens)
                 } else {
                     result.append(IntradayPulseSegment(bucketStartMs: point.bucketStartMs, typeKey: item.key,
-                                                       typeLabel: label, tokens: Double(point.tokens)))
+                                                       typeLabel: label, providerId: item.providerId,
+                                                       tokens: Double(point.tokens)))
                 }
             }
         }
@@ -42,9 +58,25 @@ struct IntradayPulseSegment: Identifiable {
     /// Each series once, in drawing order, with its color.
     static func legend(_ segments: [IntradayPulseSegment], dimension: StackDimensionDTO) -> [(label: String, color: Color)] {
         var seen = Set<String>()
-        return segments.filter { seen.insert($0.typeLabel).inserted }.enumerated().map { index, segment in
-            (segment.typeLabel, segment.typeKey == "__rest" ? Color.gray : TokenVaneFormatters.seriesColor(
-                dimensionKey: dimension.rawValue, seriesKey: segment.typeKey, index: index))
+        let unique = segments.filter { seen.insert($0.typeLabel).inserted }
+        let modelColors: [String: Color] = dimension == .model
+            ? TokenVaneFormatters.modelSeriesColors(
+                unique.filter { $0.typeKey != "__rest" }.map { (key: $0.typeKey, providerId: $0.providerId) }
+            )
+            : [:]
+        return unique.enumerated().map { index, segment in
+            if segment.typeKey == "__rest" {
+                return (segment.typeLabel, TokenVaneFormatters.otherSeriesColor)
+            }
+            if dimension == .model, let color = modelColors[segment.typeKey] {
+                return (segment.typeLabel, color)
+            }
+            return (segment.typeLabel, TokenVaneFormatters.seriesColor(
+                dimensionKey: dimension.rawValue,
+                seriesKey: segment.typeKey,
+                index: index,
+                providerId: segment.providerId
+            ))
         }
     }
 }

@@ -194,6 +194,8 @@ pub struct TrendPoint {
 pub struct TrendSeries {
     pub key: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
     pub total_tokens: i64,
     pub total_cost_micro_usd: i64,
     pub points: Vec<TrendPoint>,

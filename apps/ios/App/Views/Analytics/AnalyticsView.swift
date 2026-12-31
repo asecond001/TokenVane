@@ -455,10 +455,21 @@ public struct AnalyticsView: View {
         var scaleEntries: [SeriesScaleEntry] = []
         var colorByKey: [String: Color] = [:]
         if let report {
+            let modelColors: [String: Color] = key.dimension == .model
+                ? TokenVaneFormatters.modelSeriesColors(
+                    report.series.map { (key: $0.key, providerId: $0.providerId) }
+                )
+                : [:]
             // The comparison list can focus a series beyond the six that are drawn by default.
             for (idx, s) in report.series.enumerated() where idx < 6 || s.key == key.focusedSeriesKey {
                 if seenLabels.insert(s.label).inserted {
-                    let c = TokenVaneFormatters.seriesColor(dimensionKey: dimRaw, seriesKey: s.key, index: idx)
+                    let c = (key.dimension == .model ? modelColors[s.key] : nil)
+                        ?? TokenVaneFormatters.seriesColor(
+                            dimensionKey: dimRaw,
+                            seriesKey: s.key,
+                            index: idx,
+                            providerId: s.providerId
+                        )
                     scaleEntries.append(SeriesScaleEntry(key: s.key, label: s.label, color: c))
                     colorByKey[s.key] = c
                 }
