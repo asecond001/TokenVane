@@ -17,7 +17,7 @@ import { buildReceiptModel } from '../lib/receipt';
 import { FloatingMonitorPage } from '../pages/FloatingMonitorPage';
 import { ModelsComparePage } from '../pages/ModelsComparePage';
 import { MonthlyPage } from '../pages/MonthlyPage';
-import { previousPeriodRange, percentChange } from '../pages/TrendsPage';
+import { formatComparisonLabels, previousPeriodRange, percentChange } from '../pages/TrendsPage';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { ActiveSessionSummary, ModelStatRow, ModelStatsReport } from '../types/ipc';
 import {
@@ -310,17 +310,60 @@ describe('v0.4.6 desktop fixes & features', () => {
     expect(query.month).toBe(10);
   });
 
-  it('computes the previous comparison window and prints the range on the share receipt', () => {
-    const start = 1_000_000;
-    expect(previousPeriodRange(start, start + 999, start + 10_000)).toEqual({
-      start_ms: start - 1_000,
-      end_ms: start - 1,
+  it('computes calendar-aligned comparison windows and prints the range on the share receipt', () => {
+    // Jan 1 05:02 — today compares against Dec 31 00:00–05:02
+    const jan1Start = new Date(2027, 0, 1, 0, 0, 0, 0).getTime();
+    const jan1Now = new Date(2027, 0, 1, 5, 2, 0, 0).getTime();
+    const todayPrev = previousPeriodRange('today', jan1Start, jan1Now, jan1Now);
+    expect(todayPrev).toEqual({
+      start_ms: new Date(2026, 11, 31, 0, 0, 0, 0).getTime(),
+      end_ms: new Date(2026, 11, 31, 5, 2, 0, 0).getTime(),
     });
-    // A window running into the future is clamped to now before mirroring.
-    expect(previousPeriodRange(start, start + 99_999, start + 499)).toEqual({
-      start_ms: start - 500,
-      end_ms: start - 1,
+    expect(formatComparisonLabels('today', todayPrev)).toEqual({
+      vsLabel: '较昨日同期',
+      shortLabel: '昨日同期',
+      dateSpan: '12/31',
+      legendLabel: '昨日同期 · 12/31',
+      toggleLabel: '对比昨日同期',
     });
+
+    // Jan 1 05:03 — month compares against Dec 1 00:00–05:03
+    const jan1End = new Date(2027, 0, 1, 23, 59, 59, 999).getTime();
+    const jan1MonthNow = new Date(2027, 0, 1, 5, 3, 0, 0).getTime();
+    const monthPrev = previousPeriodRange('month', jan1Start, jan1End, jan1MonthNow);
+    expect(monthPrev).toEqual({
+      start_ms: new Date(2026, 11, 1, 0, 0, 0, 0).getTime(),
+      end_ms: new Date(2026, 11, 1, 5, 3, 0, 0).getTime(),
+    });
+    expect(formatComparisonLabels('month', monthPrev)?.legendLabel).toBe('上月同期 · 12/1');
+
+    // Mar 31 14:30 — month clamps to full Feb
+    const marStart = new Date(2027, 2, 1, 0, 0, 0, 0).getTime();
+    const mar31End = new Date(2027, 2, 31, 23, 59, 59, 999).getTime();
+    const mar31Now = new Date(2027, 2, 31, 14, 30, 0, 0).getTime();
+    const febPrev = previousPeriodRange('month', marStart, mar31End, mar31Now);
+    expect(febPrev).toEqual({
+      start_ms: new Date(2027, 1, 1, 0, 0, 0, 0).getTime(),
+      end_ms: new Date(2027, 1, 28, 23, 59, 59, 999).getTime(),
+    });
+    expect(formatComparisonLabels('month', febPrev)?.legendLabel).toBe('上月同期 · 2/1–2/28');
+
+    // 7d shifts by 7 full calendar days
+    const jan9Start = new Date(2027, 0, 9, 0, 0, 0, 0).getTime();
+    const jan15End = new Date(2027, 0, 15, 23, 59, 59, 999).getTime();
+    const jan15Now = new Date(2027, 0, 15, 5, 2, 0, 0).getTime();
+    const prev7d = previousPeriodRange('7d', jan9Start, jan15End, jan15Now);
+    expect(prev7d).toEqual({
+      start_ms: new Date(2027, 0, 2, 0, 0, 0, 0).getTime(),
+      end_ms: new Date(2027, 0, 8, 5, 2, 0, 0).getTime(),
+    });
+    expect(formatComparisonLabels('7d', prev7d)?.legendLabel).toBe('前 7 日 · 1/2–1/8');
+
+    // Custom and all disable previous comparison
+    expect(previousPeriodRange('custom', jan9Start, jan15End, jan15Now)).toBeNull();
+    expect(previousPeriodRange('all', 0, jan15Now, jan15Now)).toBeNull();
+    expect(formatComparisonLabels('custom', prev7d)).toBeNull();
+
     expect(percentChange(150, 100)).toBe(50);
     expect(percentChange(10, 0)).toBeNull();
 

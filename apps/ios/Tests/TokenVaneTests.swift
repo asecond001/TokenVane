@@ -4595,6 +4595,87 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertTrue(map([], [1], long).isEmpty && map([1], [], long).isEmpty)
     }
 
+    func testCalendarAlignedPreviousPeriodFiltersAndLabels() throws {
+        var cal = Calendar(identifier: .gregorian)
+        let tz = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        cal.timeZone = tz
+
+        func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0, _ s: Int = 0) throws -> Date {
+            try XCTUnwrap(cal.date(from: DateComponents(timeZone: tz, year: y, month: m, day: d, hour: h, minute: min, second: s)))
+        }
+        func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
+        func endOfDayMs(_ d: Date) throws -> Int64 {
+            let next = try XCTUnwrap(cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: d)))
+            return ms(next) - 1
+        }
+        func makeFilter(_ start: Date, _ endMs: Int64, allTime: Bool = false) -> AnalyticsFilterDTO {
+            AnalyticsFilterDTO(startMs: ms(start), endMs: endMs, providerId: nil, deviceId: nil, tzOffsetMinutes: 480, allTime: allTime)
+        }
+
+        // Jan 1 05:02 — today compares against Dec 31 00:00–05:02 (not Dec 31 18:58–23:59).
+        let jan1Morning = try date(2027, 1, 1, 5, 2, 0)
+        let todayFilter = makeFilter(try date(2027, 1, 1), ms(jan1Morning))
+        let todayPrev = try XCTUnwrap(TrendComparison.previousPeriodFilter(for: .today, from: todayFilter, now: jan1Morning, calendar: cal))
+        XCTAssertEqual(todayPrev.startMs, ms(try date(2026, 12, 31, 0, 0, 0)))
+        XCTAssertEqual(todayPrev.endMs, ms(try date(2026, 12, 31, 5, 2, 0)))
+        let todayLegend = TrendComparison.legendLabel(
+            for: TrendWindows(currentStartMs: todayFilter.startMs, previousStartMs: todayPrev.startMs, previousEndMs: todayPrev.endMs, preset: .today),
+            calendar: cal
+        )
+        XCTAssertTrue(todayLegend.hasSuffix("· 12/31"), todayLegend)
+
+        // Jan 1 05:03 — month compares against Dec 1 00:00–05:03 (same month-to-date progress).
+        let jan1MonthNow = try date(2027, 1, 1, 5, 3, 0)
+        let monthFilter = makeFilter(try date(2027, 1, 1), try endOfDayMs(jan1MonthNow))
+        let monthPrev = try XCTUnwrap(TrendComparison.previousPeriodFilter(for: .month, from: monthFilter, now: jan1MonthNow, calendar: cal))
+        XCTAssertEqual(monthPrev.startMs, ms(try date(2026, 12, 1, 0, 0, 0)))
+        XCTAssertEqual(monthPrev.endMs, ms(try date(2026, 12, 1, 5, 3, 0)))
+        let monthLegend = TrendComparison.legendLabel(
+            for: TrendWindows(currentStartMs: monthFilter.startMs, previousStartMs: monthPrev.startMs, previousEndMs: monthPrev.endMs, preset: .month),
+            calendar: cal
+        )
+        XCTAssertTrue(monthLegend.hasSuffix("· 12/1"), monthLegend)
+
+        // Mar 31 14:30 — month clamps to full Feb (Feb 1–Feb 28 23:59:59.999).
+        let mar31 = try date(2027, 3, 31, 14, 30, 0)
+        let marFilter = makeFilter(try date(2027, 3, 1), try endOfDayMs(mar31))
+        let febPrev = try XCTUnwrap(TrendComparison.previousPeriodFilter(for: .month, from: marFilter, now: mar31, calendar: cal))
+        XCTAssertEqual(febPrev.startMs, ms(try date(2027, 2, 1, 0, 0, 0)))
+        XCTAssertEqual(febPrev.endMs, try endOfDayMs(try date(2027, 2, 28)))
+        let febLegend = TrendComparison.legendLabel(
+            for: TrendWindows(currentStartMs: marFilter.startMs, previousStartMs: febPrev.startMs, previousEndMs: febPrev.endMs, preset: .month),
+            calendar: cal
+        )
+        XCTAssertTrue(febLegend.hasSuffix("· 2/1–2/28"), febLegend)
+
+        // Jan 15 05:02 — 7d shifts by 7 full calendar days, preserving day-of-week and time-of-day.
+        let jan15 = try date(2027, 1, 15, 5, 2, 0)
+        let sevenDayFilter = makeFilter(try date(2027, 1, 9), try endOfDayMs(jan15))
+        let sevenDayPrev = try XCTUnwrap(TrendComparison.previousPeriodFilter(for: .sevenDays, from: sevenDayFilter, now: jan15, calendar: cal))
+        XCTAssertEqual(sevenDayPrev.startMs, ms(try date(2027, 1, 2, 0, 0, 0)))
+        XCTAssertEqual(sevenDayPrev.endMs, ms(try date(2027, 1, 8, 5, 2, 0)))
+        let sevenDayLegend = TrendComparison.legendLabel(
+            for: TrendWindows(currentStartMs: sevenDayFilter.startMs, previousStartMs: sevenDayPrev.startMs, previousEndMs: sevenDayPrev.endMs, preset: .sevenDays),
+            calendar: cal
+        )
+        XCTAssertTrue(sevenDayLegend.hasSuffix("· 1/2–1/8"), sevenDayLegend)
+
+        // Jan 15 05:02 — 30d shifts by 30 full calendar days.
+        let thirtyDayFilter = makeFilter(try date(2026, 12, 17), try endOfDayMs(jan15))
+        let thirtyDayPrev = try XCTUnwrap(TrendComparison.previousPeriodFilter(for: .thirtyDays, from: thirtyDayFilter, now: jan15, calendar: cal))
+        XCTAssertEqual(thirtyDayPrev.startMs, ms(try date(2026, 11, 17, 0, 0, 0)))
+        XCTAssertEqual(thirtyDayPrev.endMs, ms(try date(2026, 12, 16, 5, 2, 0)))
+        let thirtyDayLegend = TrendComparison.legendLabel(
+            for: TrendWindows(currentStartMs: thirtyDayFilter.startMs, previousStartMs: thirtyDayPrev.startMs, previousEndMs: thirtyDayPrev.endMs, preset: .thirtyDays),
+            calendar: cal
+        )
+        XCTAssertTrue(thirtyDayLegend.hasSuffix("· 11/17–12/16"), thirtyDayLegend)
+
+        // Custom and all-time presets intentionally disable automatic period comparison.
+        XCTAssertNil(TrendComparison.previousPeriodFilter(for: .custom, from: sevenDayFilter, now: jan15, calendar: cal))
+        XCTAssertNil(TrendComparison.previousPeriodFilter(for: .all, from: makeFilter(try date(2026, 1, 1), ms(jan15), allTime: true), now: jan15, calendar: cal))
+    }
+
     func testAmountInputRejectsWhatItCannotRead() throws {
         XCTAssertNil(try AmountInput.micro("  ", decimalSeparator: "."))
         XCTAssertEqual(try AmountInput.micro("1.25", decimalSeparator: "."), 1_250_000)

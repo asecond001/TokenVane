@@ -236,9 +236,8 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     expect(screen.getByLabelText('时间粒度')).toHaveValue('auto');
     expect(screen.getByLabelText('分组维度')).toHaveValue('provider');
     await waitFor(() =>
-      expect(screen.getByTestId('echart-stub')).toHaveAttribute(
-        'data-series-names',
-        'Claude Code,Antigravity,上一周期'
+      expect(screen.getByTestId('echart-stub').getAttribute('data-series-names')).toMatch(
+        /^Claude Code,Antigravity,前 7 日 · \d+\/\d+–\d+\/\d+$/
       )
     );
     expect(trendsSpy).toHaveBeenCalledWith(
@@ -260,7 +259,7 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
       );
     });
     expect(screen.getByText('区间增量变化对比')).toBeInTheDocument();
-    expect(screen.getByText('上一周期 Token')).toBeInTheDocument();
+    expect(screen.getByText('前 7 日 Token')).toBeInTheDocument();
     expect(screen.getByText('Token 环比')).toBeInTheDocument();
     expect(screen.getByText('费用环比')).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '缓存命中率' })).toBeInTheDocument();
@@ -287,7 +286,7 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     });
     expect(await screen.findByText('自动: 周')).toBeInTheDocument();
     expect(screen.getByText('全周期累计分布汇总')).toBeInTheDocument();
-    expect(screen.queryByText('上一周期 Token')).not.toBeInTheDocument();
+    expect(screen.queryByText('前 7 日 Token')).not.toBeInTheDocument();
     expect(screen.queryByText('Token 环比')).not.toBeInTheDocument();
     expect(screen.queryByText('费用环比')).not.toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '缓存命中率' })).toBeInTheDocument();

@@ -1688,6 +1688,30 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "上期" } }
       }
     },
+    "trends.prev.yesterday": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Yesterday" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "昨日同期" } }
+      }
+    },
+    "trends.prev.7d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Prior 7d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "前 7 日" } }
+      }
+    },
+    "trends.prev.30d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Prior 30d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "前 30 日" } }
+      }
+    },
+    "trends.prev.last_month": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last month" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上月同期" } }
+      }
+    },
     "trends.series.all": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Show All" } },
@@ -3168,6 +3192,30 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "vs previous period" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "较上期" } }
+      }
+    },
+    "delta.vs_yesterday_same_time": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs yesterday so far" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较昨日同期" } }
+      }
+    },
+    "delta.vs_prev_7d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs prior 7d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较前 7 日" } }
+      }
+    },
+    "delta.vs_prev_30d": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs prior 30d" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较前 30 日" } }
+      }
+    },
+    "delta.vs_last_month_same_time": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs last month so far" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "较上月同期" } }
       }
     },
     "device.total": {

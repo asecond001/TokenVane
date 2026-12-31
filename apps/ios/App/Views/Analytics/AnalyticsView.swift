@@ -47,6 +47,7 @@ private struct TrendBucketBreakdown {
     let costMicroUsd: Int64
     let requests: Int64
     let previousValue: Double?
+    let previousBucketMs: Int64?
     /// Largest series first; everything that does not fit the callout is summed into `othersValue`.
     let items: [TrendBucketSeriesItem]
     let othersCount: Int
@@ -129,7 +130,7 @@ public struct AnalyticsView: View {
     }
 
     private var comparesPrevious: Bool {
-        store.comparePreviousPeriod && store.timeRange != .all
+        store.comparePreviousPeriod && store.timeRange.supportsPreviousComparison
     }
 
     private var trendsRenderKey: TrendsChartRenderKey {
@@ -243,7 +244,10 @@ public struct AnalyticsView: View {
                 if store.trendMetric == .cacheHit && scope.count > 1 {
                     Text(L10n.tr("trends.hit_range", default: "各项最低–最高"))
                 } else {
-                    ChangeText(percent: change(focused?.key), reference: L10n.tr("delta.vs_previous", default: "较上期"))
+                    ChangeText(
+                        percent: change(focused?.key),
+                        reference: TrendComparison.referenceLabel(for: store.timeRange)
+                    )
                 }
             }
             .font(.subheadline)
@@ -373,7 +377,7 @@ public struct AnalyticsView: View {
                 }
                 .pickerStyle(.menu)
             }
-            if store.timeRange != .all {
+            if store.timeRange.supportsPreviousComparison {
                 Toggle(L10n.tr("trends.compare_prev", default: "对比上期"), isOn: Binding(
                     get: { store.comparePreviousPeriod },
                     set: { next in Task { await store.setComparePreviousPeriod(next) } }
@@ -393,9 +397,11 @@ public struct AnalyticsView: View {
     }
 
     private var previousLegend: some View {
-        HStack(spacing: 8) {
+        let label = store.trendWindows.map { TrendComparison.legendLabel(for: $0) }
+            ?? L10n.tr("trends.prev_period", default: "上期")
+        return HStack(spacing: 8) {
             DashedRule(width: 18)
-            Text(L10n.tr("trends.prev_period", default: "上期"))
+            Text(label)
                 .font(.footnote)
         }
         .foregroundStyle(SemanticColors.textSecondary)
@@ -590,8 +596,9 @@ public struct AnalyticsView: View {
 
         var overlayPoints: [PreviousOverlayPoint] = []
         var prevByBucket: [Int64: Double] = [:]
+        var prevBucketMsByBucket: [Int64: Int64] = [:]
         if key.comparePrevious,
-           key.timeRange != .all,
+           key.timeRange.supportsPreviousComparison,
            let current = report,
            let previous = store.previousPeriodTrends,
            let windows = store.trendWindows {
@@ -621,6 +628,7 @@ public struct AnalyticsView: View {
                     }
                     overlayPoints.append(PreviousOverlayPoint(date: date, bucketMs: curMs, value: total))
                     prevByBucket[curMs] = total
+                    prevBucketMsByBucket[curMs] = prevMs
                 }
             }
         }
@@ -638,6 +646,7 @@ public struct AnalyticsView: View {
                 costMicroUsd: costByBucket[b] ?? 0,
                 requests: requestsByBucket[b] ?? 0,
                 previousValue: prevByBucket[b],
+                previousBucketMs: prevBucketMsByBucket[b],
                 items: Array(sortedItems.prefix(visibleCount)),
                 othersCount: folded.count,
                 // Hit rates cannot be added up.
@@ -900,10 +909,13 @@ private struct TrendsInteractiveChart: View {
             }
 
             if let prevVal = breakdown.previousValue, metric != .cacheHit {
+                let prevLabel = breakdown.previousBucketMs.map {
+                    TokenVaneFormatters.formatBucketTimestamp($0, isDateOnly: !isSubDay)
+                } ?? L10n.tr("trends.prev_period", default: "上期")
                 HStack(spacing: 5) {
                     DashedRule(width: 9)
                         .foregroundStyle(SemanticColors.textSecondary)
-                    Text(L10n.tr("trends.prev_period", default: "上期"))
+                    Text(prevLabel)
                         .font(.footnote)
                         .foregroundStyle(SemanticColors.textSecondary)
                     Spacer(minLength: 8)

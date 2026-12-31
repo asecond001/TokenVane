@@ -45,6 +45,13 @@ public enum TimeRangePreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    public var supportsPreviousComparison: Bool {
+        switch self {
+        case .today, .sevenDays, .thirtyDays, .month: return true
+        case .all, .custom: return false
+        }
+    }
+
     public func makeFilter(
         providerId: String?,
         deviceId: String?,
@@ -693,10 +700,14 @@ public final class AppStore {
                 templatesResult = results.6
                 paygResult = results.7
 
-                if comparePreviousPeriod && !filter.allTime {
-                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                    let prevFilter = makePreviousPeriodFilter(from: filter, nowMs: nowMs)
-                    windowsResult = TrendWindows(currentStartMs: filter.startMs, previousStartMs: prevFilter.startMs)
+                if comparePreviousPeriod,
+                   let prevFilter = makePreviousPeriodFilter(from: filter, now: Date()) {
+                    windowsResult = TrendWindows(
+                        currentStartMs: filter.startMs,
+                        previousStartMs: prevFilter.startMs,
+                        previousEndMs: prevFilter.endMs,
+                        preset: timeRange
+                    )
                     let prevQuery = TrendsQueryDTO(
                         filter: prevFilter,
                         granularity: results.1.effectiveGranularity,
@@ -710,12 +721,16 @@ public final class AppStore {
                     ovResult = try await queryOverview(core, ovFilter)
                 case .analytics:
                     if activeAnalyticsSubMode == .trends {
-                        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                        let prevFilter = (comparePreviousPeriod && !filter.allTime)
-                            ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+                        let prevFilter = comparePreviousPeriod
+                            ? makePreviousPeriodFilter(from: filter, now: Date())
                             : nil
                         windowsResult = prevFilter.map {
-                            TrendWindows(currentStartMs: filter.startMs, previousStartMs: $0.startMs)
+                            TrendWindows(
+                                currentStartMs: filter.startMs,
+                                previousStartMs: $0.startMs,
+                                previousEndMs: $0.endMs,
+                                preset: timeRange
+                            )
                         }
                         let outcome = try await core.queryTrendsWithPrevious(query: trendsQuery, previousFilter: prevFilter)
                         trResult = outcome.current
@@ -911,10 +926,17 @@ public final class AppStore {
             granularity: trendGranularity,
             dimension: trendDimension
         )
-        let prevFilter = (comparePreviousPeriod && !filter.allTime)
-            ? makePreviousPeriodFilter(from: filter, nowMs: nowMs)
+        let prevFilter = comparePreviousPeriod
+            ? makePreviousPeriodFilter(from: filter, now: Date(timeIntervalSince1970: Double(nowMs) / 1000.0))
             : nil
-        let windows = prevFilter.map { TrendWindows(currentStartMs: filter.startMs, previousStartMs: $0.startMs) }
+        let windows = prevFilter.map {
+            TrendWindows(
+                currentStartMs: filter.startMs,
+                previousStartMs: $0.startMs,
+                previousEndMs: $0.endMs,
+                preset: timeRange
+            )
+        }
         let targetEpoch = dataEpoch
 
         do {
@@ -1168,17 +1190,8 @@ public final class AppStore {
         }
     }
 
-    private func makePreviousPeriodFilter(from filter: AnalyticsFilterDTO, nowMs: Int64) -> AnalyticsFilterDTO {
-        let effectiveEnd = max(filter.startMs, min(filter.endMs, nowMs))
-        let span = effectiveEnd - filter.startMs + 1
-        return AnalyticsFilterDTO(
-            startMs: filter.startMs - span,
-            endMs: filter.startMs - 1,
-            providerId: filter.providerId,
-            deviceId: filter.deviceId,
-            tzOffsetMinutes: filter.tzOffsetMinutes,
-            allTime: false
-        )
+    private func makePreviousPeriodFilter(from filter: AnalyticsFilterDTO, now: Date) -> AnalyticsFilterDTO? {
+        TrendComparison.previousPeriodFilter(for: timeRange, from: filter, now: now)
     }
 
     private func makeMonthlyQuery(from filter: AnalyticsFilterDTO, now: Date = Date()) -> MonthlyQueryDTO {

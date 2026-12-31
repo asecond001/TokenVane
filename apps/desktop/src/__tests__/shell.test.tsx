@@ -685,14 +685,13 @@ describe('v0.1.2 Interaction consolidation, chart fixes & catalog auto sync', ()
     const chart = await screen.findByTestId('echart-stub');
     // Line is the default; the dashed previous-period overlay follows the real series.
     await waitFor(() =>
-      expect(screen.getByTestId('echart-stub')).toHaveAttribute(
-        'data-series-names',
-        'Claude Code,Antigravity,上一周期'
+      expect(screen.getByTestId('echart-stub').getAttribute('data-series-names')).toMatch(
+        /^Claude Code,Antigravity,前 7 日 · \d+\/\d+–\d+\/\d+$/
       )
     );
     expect(chart).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '对比上一周期' }));
+    fireEvent.click(screen.getByRole('button', { name: '对比前 7 日' }));
     expect(screen.getByTestId('echart-stub')).toHaveAttribute(
       'data-series-names',
       'Claude Code,Antigravity'

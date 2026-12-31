@@ -25,6 +25,7 @@ import {
   computeTimeRange,
   formatResolvedDateSpan,
   selectCustomRange,
+  type TimePreset,
   useWorkspaceStore,
 } from '../stores/workspaceStore';
 import type { AnalyticsFilter, StackDimension, TrendGranularity } from '../types/ipc';
@@ -87,15 +88,121 @@ export function percentChange(current: number, previous: number): number | null 
   return ((current - previous) / previous) * 100;
 }
 
-/** The window of equal length immediately preceding `[startMs, endMs]` (end clamped to now). */
+/** Calendar-aligned previous comparison window for presets with an intuitive baseline. */
 export function previousPeriodRange(
+  preset: TimePreset,
   startMs: number,
   endMs: number,
   nowMs: number
-): { start_ms: number; end_ms: number } {
+): { start_ms: number; end_ms: number } | null {
+  if (preset === 'all' || preset === 'custom') return null;
+
   const effectiveEnd = Math.max(startMs, Math.min(endMs, nowMs));
-  const span = effectiveEnd - startMs + 1;
-  return { start_ms: startMs - span, end_ms: startMs - 1 };
+  const startDate = new Date(startMs);
+  const endDate = new Date(effectiveEnd);
+
+  if (preset === 'today' || preset === '7d' || preset === '30d') {
+    const shiftDays = preset === 'today' ? 1 : preset === '7d' ? 7 : 30;
+    const prevStart = new Date(
+      startDate.getFullYear(),
+      startDate.getMonth(),
+      startDate.getDate() - shiftDays,
+      startDate.getHours(),
+      startDate.getMinutes(),
+      startDate.getSeconds(),
+      startDate.getMilliseconds()
+    ).getTime();
+    const rawEnd = new Date(
+      endDate.getFullYear(),
+      endDate.getMonth(),
+      endDate.getDate() - shiftDays,
+      endDate.getHours(),
+      endDate.getMinutes(),
+      endDate.getSeconds(),
+      endDate.getMilliseconds()
+    ).getTime();
+    return {
+      start_ms: prevStart,
+      end_ms: Math.min(startMs - 1, Math.max(prevStart, rawEnd)),
+    };
+  }
+
+  // preset === 'month': compare against the same month-to-date span in the previous calendar month.
+  const prevYear = startDate.getMonth() === 0 ? startDate.getFullYear() - 1 : startDate.getFullYear();
+  const prevMonth = startDate.getMonth() === 0 ? 11 : startDate.getMonth() - 1;
+  const prevStart = new Date(prevYear, prevMonth, 1, 0, 0, 0, 0).getTime();
+  const daysInPrevMonth = new Date(prevYear, prevMonth + 1, 0).getDate();
+  if (endDate.getDate() > daysInPrevMonth) {
+    return { start_ms: prevStart, end_ms: Math.max(prevStart, startMs - 1) };
+  }
+  const rawEnd = new Date(
+    prevYear,
+    prevMonth,
+    endDate.getDate(),
+    endDate.getHours(),
+    endDate.getMinutes(),
+    endDate.getSeconds(),
+    endDate.getMilliseconds()
+  ).getTime();
+  return {
+    start_ms: prevStart,
+    end_ms: Math.min(startMs - 1, Math.max(prevStart, rawEnd)),
+  };
+}
+
+export interface TrendComparisonLabels {
+  vsLabel: string;
+  shortLabel: string;
+  dateSpan: string;
+  legendLabel: string;
+  toggleLabel: string;
+}
+
+export function formatComparisonLabels(
+  preset: TimePreset,
+  prevRange: { start_ms: number; end_ms: number } | null
+): TrendComparisonLabels | null {
+  if (!prevRange || preset === 'all' || preset === 'custom') return null;
+  const s = new Date(prevRange.start_ms);
+  const e = new Date(prevRange.end_ms);
+  const sLabel = `${s.getMonth() + 1}/${s.getDate()}`;
+  const eLabel = `${e.getMonth() + 1}/${e.getDate()}`;
+  const dateSpan = sLabel === eLabel ? sLabel : `${sLabel}–${eLabel}`;
+
+  switch (preset) {
+    case 'today':
+      return {
+        vsLabel: '较昨日同期',
+        shortLabel: '昨日同期',
+        dateSpan,
+        legendLabel: `昨日同期 · ${dateSpan}`,
+        toggleLabel: '对比昨日同期',
+      };
+    case '7d':
+      return {
+        vsLabel: '较前 7 日',
+        shortLabel: '前 7 日',
+        dateSpan,
+        legendLabel: `前 7 日 · ${dateSpan}`,
+        toggleLabel: '对比前 7 日',
+      };
+    case '30d':
+      return {
+        vsLabel: '较前 30 日',
+        shortLabel: '前 30 日',
+        dateSpan,
+        legendLabel: `前 30 日 · ${dateSpan}`,
+        toggleLabel: '对比前 30 日',
+      };
+    case 'month':
+      return {
+        vsLabel: '较上月同期',
+        shortLabel: '上月同期',
+        dateSpan,
+        legendLabel: `上月同期 · ${dateSpan}`,
+        toggleLabel: '对比上月同期',
+      };
+  }
 }
 
 function DeltaCell({ pct }: { pct: number | null | undefined }) {
@@ -157,7 +264,7 @@ export function TrendsPage() {
 
   const resolvedSpanLabel = formatResolvedDateSpan(timePreset, customRange);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isPlaceholderData } = useQuery({
     queryKey: [
       'trends',
       timePreset,
@@ -185,10 +292,25 @@ export function TrendsPage() {
   });
 
   const isAllTime = timePreset === 'all';
-  const previousEnabled = comparePrevious && !isAllTime && metric !== 'cache_hit';
+  const supportsComparison = timePreset !== 'all' && timePreset !== 'custom';
+  const previousOverlayEnabled = comparePrevious && supportsComparison && metric !== 'cache_hit';
+  const effectiveGranularity: TrendGranularity = data?.effective_granularity ?? granularity;
+  const previousGranularity: TrendGranularity =
+    granularity === 'auto' ? effectiveGranularity : granularity;
 
-  // Same span immediately before the current window (mirrors the backend's
-  // comparison rows), used for the dashed "上一周期" overlay.
+  const prevRange = useMemo(() => {
+    if (!supportsComparison) return null;
+    const range = computeTimeRange(timePreset, customRange);
+    return previousPeriodRange(timePreset, range.start_ms, range.end_ms, Date.now());
+  }, [supportsComparison, timePreset, customRangeKey, data]);
+
+  const comparisonLabels = useMemo(
+    () => formatComparisonLabels(timePreset, prevRange),
+    [timePreset, prevRange]
+  );
+
+  // Calendar-aligned previous window queried at the current report's resolved granularity,
+  // driving both the dashed overlay and the comparison deltas.
   const { data: previousData } = useQuery({
     queryKey: [
       'trends-previous',
@@ -197,12 +319,13 @@ export function TrendsPage() {
       providerFilter,
       deviceFilter,
       tzOffsetMinutes,
-      granularity,
+      previousGranularity,
       dimension,
     ],
     queryFn: () => {
       const range = computeTimeRange(timePreset, customRange);
-      const prev = previousPeriodRange(range.start_ms, range.end_ms, Date.now());
+      const prev = previousPeriodRange(timePreset, range.start_ms, range.end_ms, Date.now());
+      if (!prev) return null;
       const filter: AnalyticsFilter = {
         start_ms: prev.start_ms,
         end_ms: prev.end_ms,
@@ -211,14 +334,12 @@ export function TrendsPage() {
         tz_offset_minutes: tzOffsetMinutes,
         all_time: false,
       };
-      return ipc.getTrends({ filter, granularity, dimension });
+      return ipc.getTrends({ filter, granularity: previousGranularity, dimension });
     },
-    enabled: previousEnabled,
+    enabled: supportsComparison && (granularity !== 'auto' || (!isPlaceholderData && Boolean(data))),
     placeholderData: keepPreviousData,
     refetchInterval: windowVisible ? CLOCK_REFRESH_MS : false,
   });
-
-  const effectiveGranularity: TrendGranularity = data?.effective_granularity ?? granularity;
 
   const nonZeroSeries = useMemo(
     () =>
@@ -279,15 +400,21 @@ export function TrendsPage() {
       }
     });
 
-    const comparisons = data?.comparisons ?? [];
-    const prevTokens = comparisons.reduce((acc, r) => acc + r.previous_tokens, 0);
-    const prevCost = comparisons.reduce((acc, r) => acc + r.previous_cost_micro_usd, 0);
+    const prevRows = previousData?.comparisons ?? [];
+    const prevTokens = previousData
+      ? prevRows.reduce((acc, r) => acc + r.current_tokens, 0)
+      : 0;
+    const prevCost = previousData
+      ? prevRows.reduce((acc, r) => acc + r.current_cost_micro_usd, 0)
+      : 0;
 
     return {
       totalTokens,
       totalCostMicro,
-      tokensDeltaPct: isAllTime ? null : percentChange(totalTokens, prevTokens),
-      costDeltaPct: isAllTime ? null : percentChange(totalCostMicro, prevCost),
+      tokensDeltaPct:
+        supportsComparison && previousData ? percentChange(totalTokens, prevTokens) : null,
+      costDeltaPct:
+        supportsComparison && previousData ? percentChange(totalCostMicro, prevCost) : null,
       avgDailyTokens: Math.round(totalTokens / dayCount),
       avgDailyCostMicro: Math.round(totalCostMicro / dayCount),
       peakBucketLabel,
@@ -295,33 +422,66 @@ export function TrendsPage() {
     };
   }, [
     data,
+    previousData,
     isAllTime,
+    supportsComparison,
     timePreset,
     customRangeKey,
     effectiveGranularity,
     tzOffsetMinutes,
   ]);
 
+  const tableRows = useMemo(() => {
+    const prevByKey = new Map<string, { tokens: number; cost: number }>();
+    for (const row of previousData?.comparisons ?? []) {
+      prevByKey.set(row.key, {
+        tokens: row.current_tokens,
+        cost: row.current_cost_micro_usd,
+      });
+    }
+    return (data?.comparisons ?? []).map((row) => {
+      if (!supportsComparison || !previousData) {
+        return {
+          ...row,
+          previous_tokens: 0,
+          delta_pct: null,
+          previous_cost_micro_usd: 0,
+          cost_delta_pct: null,
+        };
+      }
+      const prev = prevByKey.get(row.key) ?? { tokens: 0, cost: 0 };
+      return {
+        ...row,
+        previous_tokens: prev.tokens,
+        delta_pct: percentChange(row.current_tokens, prev.tokens),
+        previous_cost_micro_usd: prev.cost,
+        cost_delta_pct: percentChange(row.current_cost_micro_usd, prev.cost),
+      };
+    });
+  }, [data, previousData, supportsComparison]);
+
   const previousOverlay = useMemo(() => {
-    if (!previousEnabled || !previousData) return null;
+    if (!previousOverlayEnabled || !previousData) return null;
     const bucketCount = data?.buckets.length ?? 0;
-    if (bucketCount === 0) return null;
+    const prevBucketCount = previousData.buckets.length;
+    if (bucketCount === 0 || prevBucketCount === 0) return null;
     const source = activeFocusedKey
       ? previousData.series.filter((s) => s.key === activeFocusedKey)
       : previousData.series;
-    const values = Array.from({ length: bucketCount }, (_, idx) =>
-      source.reduce((acc, s) => {
+    const values = Array.from({ length: bucketCount }, (_, idx) => {
+      if (idx >= prevBucketCount) return null;
+      return source.reduce((acc, s) => {
         const p = s.points[idx];
         if (!p) return acc;
         if (metric === 'cost') return acc + p.cost_micro_usd;
         if (metric === 'requests') return acc + p.requests;
         return acc + p.tokens;
-      }, 0)
-    );
-    if (values.every((v) => v === 0)) return null;
+      }, 0);
+    });
+    if (values.every((v) => v === null || v === 0)) return null;
     return {
       id: `previous-${metric}`,
-      name: '上一周期',
+      name: comparisonLabels?.legendLabel ?? '上期',
       type: 'line' as const,
       smooth: 0.25,
       showSymbol: false,
@@ -336,7 +496,7 @@ export function TrendsPage() {
       itemStyle: { color: chartTheme.dashedTrendColor },
       data: values,
     };
-  }, [previousEnabled, previousData, metric, data, activeFocusedKey, chartTheme]);
+  }, [previousOverlayEnabled, previousData, metric, data, activeFocusedKey, chartTheme, comparisonLabels]);
 
   const chartOption = useMemo<EChartsOption>(() => {
     const buckets = data?.buckets ?? [];
@@ -506,9 +666,9 @@ export function TrendsPage() {
           label="区间总 Token"
           value={formatTokens(periodSummary.totalTokens)}
           hint={
-            periodSummary.tokensDeltaPct !== null && (
+            periodSummary.tokensDeltaPct !== null && comparisonLabels && (
               <span data-testid="trends-tokens-delta">
-                较上一周期 <DeltaCell pct={periodSummary.tokensDeltaPct} />
+                {comparisonLabels.vsLabel} <DeltaCell pct={periodSummary.tokensDeltaPct} />
               </span>
             )
           }
@@ -517,9 +677,9 @@ export function TrendsPage() {
           label={`区间等效费用 (${currency})`}
           value={formatCost(periodSummary.totalCostMicro, currency, usdToCnyRate)}
           hint={
-            periodSummary.costDeltaPct !== null && (
+            periodSummary.costDeltaPct !== null && comparisonLabels && (
               <span data-testid="trends-cost-delta">
-                较上一周期 <DeltaCell pct={periodSummary.costDeltaPct} />
+                {comparisonLabels.vsLabel} <DeltaCell pct={periodSummary.costDeltaPct} />
               </span>
             )
           }
@@ -634,7 +794,7 @@ export function TrendsPage() {
               })}
             </div>
 
-            {!isAllTime && (
+            {supportsComparison && comparisonLabels && (
               <button
                 type="button"
                 aria-pressed={comparePrevious}
@@ -651,7 +811,7 @@ export function TrendsPage() {
                   className="inline-block w-3.5 border-t border-dashed"
                   style={{ borderColor: comparePrevious ? 'var(--accent-primary-fg)' : 'var(--text-muted)' }}
                 />
-                对比上一周期
+                {comparisonLabels.toggleLabel}
               </button>
             )}
           </div>
@@ -727,8 +887,17 @@ export function TrendsPage() {
       <section className="surface-card p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="section-title">
-            {isAllTime ? '全周期累计分布汇总' : '区间增量变化对比'}
+            {isAllTime
+              ? '全周期累计分布汇总'
+              : supportsComparison
+                ? '区间增量变化对比'
+                : '区间累计分布汇总'}
           </h2>
+          {supportsComparison && comparisonLabels && (
+            <span className="text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              对比基准：{comparisonLabels.legendLabel}
+            </span>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="workspace-table w-full border-collapse text-left">
@@ -742,20 +911,24 @@ export function TrendsPage() {
               >
                 <th className="py-2 pr-4">维度项</th>
                 <th className="py-2 px-3 text-right">
-                  {isAllTime ? '累计 Token' : '当前周期 Token'}
+                  {supportsComparison ? '当前周期 Token' : '累计 Token'}
                 </th>
-                {!isAllTime && <th className="py-2 px-3 text-right">上一周期 Token</th>}
-                {!isAllTime && <th className="py-2 px-3 text-right">Token 环比</th>}
+                {supportsComparison && (
+                  <th className="py-2 px-3 text-right">
+                    {comparisonLabels?.shortLabel ?? '上期'} Token
+                  </th>
+                )}
+                {supportsComparison && <th className="py-2 px-3 text-right">Token 环比</th>}
                 <th className="py-2 px-3 text-right">
-                  {isAllTime ? `累计折算费用 (${currency})` : `当前折算费用 (${currency})`}
+                  {supportsComparison ? `当前折算费用 (${currency})` : `累计折算费用 (${currency})`}
                 </th>
-                {!isAllTime && <th className="py-2 px-3 text-right">费用环比</th>}
+                {supportsComparison && <th className="py-2 px-3 text-right">费用环比</th>}
                 <th className="py-2 px-3 text-right">缓存命中率</th>
                 <th className="py-2 pl-3 pr-5 text-right">请求 / 步数</th>
               </tr>
             </thead>
             <tbody>
-              {(data?.comparisons ?? []).map((row, idx) => {
+              {tableRows.map((row, idx) => {
                 const isSelected = activeFocusedKey === row.key;
                 const dotColor =
                   seriesColorMap.get(row.key) ?? resolveSeriesColor(dimension, row.key, idx);
@@ -781,7 +954,7 @@ export function TrendsPage() {
                     <td className="py-2.5 px-3 text-right tabular-nums">
                       {formatTokens(row.current_tokens)}
                     </td>
-                    {!isAllTime && (
+                    {supportsComparison && (
                       <td
                         className="py-2.5 px-3 text-right tabular-nums"
                         style={{ color: 'var(--text-secondary)' }}
@@ -789,7 +962,7 @@ export function TrendsPage() {
                         {formatTokens(row.previous_tokens)}
                       </td>
                     )}
-                    {!isAllTime && (
+                    {supportsComparison && (
                       <td className="py-2.5 px-3 text-right tabular-nums">
                         <DeltaCell pct={row.delta_pct} />
                       </td>
@@ -797,7 +970,7 @@ export function TrendsPage() {
                     <td className="py-2.5 px-3 text-right tabular-nums">
                       {formatCost(row.current_cost_micro_usd, currency, usdToCnyRate)}
                     </td>
-                    {!isAllTime && (
+                    {supportsComparison && (
                       <td className="py-2.5 px-3 text-right tabular-nums">
                         <DeltaCell pct={row.cost_delta_pct} />
                       </td>
