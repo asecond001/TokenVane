@@ -4,7 +4,6 @@ import SwiftUI
 /// Today at a glance: one number, its shape over the day, active quotas and who is working right now.
 struct OverviewView: View {
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: AppStore
     var openSettings: (SettingsDestination) -> Void = { _ in }
     @State private var quotaDetail: RemoteSubscriptionSnapshotDTO?
@@ -166,7 +165,7 @@ struct OverviewView: View {
 
     // MARK: - Quotas
 
-    private static let defaultVisibleQuotaCount = 6
+    private static let defaultVisibleQuotaCount = 4
 
     private var quotas: some View {
         let subscriptions = store.selectedDeviceId.map { device in
@@ -177,7 +176,7 @@ struct OverviewView: View {
         }
         return TimelineView(.everyMinute) { timeline in
             let nowMs = Int64(timeline.date.timeIntervalSince1970 * 1000)
-            let ranked = OverviewQuotaRanking.rank(filtered, nowMs: nowMs)
+            let ranked = OverviewQuotaRanking.groups(filtered, nowMs: nowMs)
             let visible = showAllOverviewQuotas
                 ? ranked
                 : Array(ranked.prefix(Self.defaultVisibleQuotaCount))
@@ -196,37 +195,10 @@ struct OverviewView: View {
                     CardList {
                         ValueRow(title: L10n.tr("overview.quotas.waiting", default: "还没有订阅余量"))
                     }
-                } else if sizeClass == .regular && textSize < .xxLarge && visible.count > 1 {
-                    VStack(spacing: 0) {
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 18, alignment: .top),
-                                GridItem(.flexible(), spacing: 18, alignment: .top)
-                            ],
-                            spacing: 6
-                        ) {
-                            ForEach(visible) { item in
-                                Button { quotaDetail = item } label: {
-                                    OverviewQuotaRow(item: item, now: timeline.date)
-                                }
-                                .buttonStyle(RowButtonStyle())
-                            }
-                        }
-                        if hiddenCount > 0 {
-                            HairlineDivider()
-                                .padding(.top, 4)
-                            overviewQuotaExpandButton(hiddenCount: hiddenCount)
-                        }
-                    }
-                    .modifier(SurfaceCardModifier(padding: EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18)))
-                    .accessibilityIdentifier("overview.quotasCard")
                 } else {
                     CardList {
-                        ForEach(visible) { item in
-                            Button { quotaDetail = item } label: {
-                                OverviewQuotaRow(item: item, now: timeline.date)
-                            }
-                            .buttonStyle(RowButtonStyle())
+                        ForEach(visible) { group in
+                            OverviewQuotaGroupRow(group: group, now: timeline.date) { quotaDetail = $0 }
                         }
                         if hiddenCount > 0 {
                             overviewQuotaExpandButton(hiddenCount: hiddenCount)
@@ -338,6 +310,27 @@ private struct WrappingRow: Layout {
     }
 }
 
+/// All quota windows of one subscription, shown together on the overview.
+struct OverviewQuotaGroup: Identifiable {
+    let id: String
+    let providerId: String
+    let planName: String
+    let pools: [Pool]
+
+    /// Windows that draw on the same allowance, shortest first.
+    struct Pool: Identifiable {
+        /// Empty unless the plan has separate allowances per model family.
+        let name: String
+        let windows: [RemoteSubscriptionSnapshotDTO]
+
+        var id: String { name }
+    }
+
+    var lastChangedAtMs: Int64? {
+        pools.flatMap(\.windows).compactMap(\.changedAtMs).filter { $0 > 0 }.max()
+    }
+}
+
 /// Orders overview subscription windows by recent actual movement instead of raw depletion,
 /// preventing an exhausted idle subscription from remaining pinned at the top indefinitely.
 enum OverviewQuotaRanking {
@@ -371,6 +364,44 @@ enum OverviewQuotaRanking {
         .map(\.item)
     }
 
+    /// Puts the windows of each subscription together. A subscription ranks where its best-ranked window does.
+    static func groups(_ items: [RemoteSubscriptionSnapshotDTO], nowMs: Int64) -> [OverviewQuotaGroup] {
+        var order: [String] = []
+        var members: [String: [RemoteSubscriptionSnapshotDTO]] = [:]
+        for item in rank(items, nowMs: nowMs) {
+            let key = "\(item.deviceId)::\(item.planId)"
+            if members[key] == nil { order.append(key) }
+            members[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let windows = members[key], let first = windows.first else { return nil }
+            return OverviewQuotaGroup(
+                id: key,
+                providerId: first.providerId,
+                planName: first.planName,
+                pools: pools(windows)
+            )
+        }
+    }
+
+    /// The order must not depend on usage, so that windows keep their place while the numbers move.
+    private static func pools(_ windows: [RemoteSubscriptionSnapshotDTO]) -> [OverviewQuotaGroup.Pool] {
+        Dictionary(grouping: windows) { splitLabel($0.windowLabel).pool }
+            .map { name, members in
+                OverviewQuotaGroup.Pool(name: name, windows: members.sorted { lhs, rhs in
+                    let (left, right) = (windowHours(lhs.windowId), windowHours(rhs.windowId))
+                    return left != right ? left < right : lhs.windowId < rhs.windowId
+                })
+            }
+            .sorted { $0.name < $1.name }
+    }
+
+    /// Splits "Gemini 模型池 · 5h 限额" into the pool and the window; other labels have no pool.
+    static func splitLabel(_ label: String) -> (pool: String, window: String) {
+        guard let separator = label.range(of: " · ") else { return ("", label) }
+        return (String(label[..<separator.lowerBound]), String(label[separator.upperBound...]))
+    }
+
     private static func windowHours(_ windowId: String) -> Int64 {
         let id = windowId.lowercased()
         let tokens = id.split { !$0.isLetter && !$0.isNumber }
@@ -383,7 +414,7 @@ enum OverviewQuotaRanking {
             }
         }
         if id.contains("month") { return 720 }
-        if id.contains("week") { return 168 }
+        if id.contains("week") || id.contains("secondary") { return 168 }
         if id.contains("daily") { return 24 }
         return 5
     }
@@ -413,49 +444,91 @@ enum OverviewQuotaRanking {
     }
 }
 
-private struct OverviewQuotaRow: View {
-    @Environment(\.vaneAccentText) private var accentText
+private struct OverviewQuotaGroupRow: View {
     @Environment(\.dynamicTypeSize) private var textSize
-    let item: RemoteSubscriptionSnapshotDTO
+    let group: OverviewQuotaGroup
     let now: Date
-
-    private var windowTitle: String {
-        TokenVaneFormatters.windowTitle(item.windowLabel)
-    }
+    let onSelect: (RemoteSubscriptionSnapshotDTO) -> Void
 
     var body: some View {
-        let headerLayout = textSize >= .xxLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        let titleLayout = textSize >= .xLarge
+        let stacked = textSize >= .xLarge
+        let headerLayout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-        VStack(alignment: .leading, spacing: 8) {
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        let lineLayout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(TokenVaneFormatters.providerColor(item.providerId))
+                    .fill(TokenVaneFormatters.providerColor(group.providerId))
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 headerLayout {
-                    titleLayout {
-                        Text(item.planName)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(windowTitle)
-                            .font(.caption)
-                            .foregroundStyle(SemanticColors.textSecondary)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: item.usedPercent, decimals: 1))
-                        .font(.subheadline.weight(.semibold))
-                        .rollingMetrics(item.usedPercent)
-                        .foregroundStyle(TokenVaneFormatters.quotaTextColor(usedPercent: item.usedPercent, normal: accentText))
+                    Text(group.planName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let changedAt = group.lastChangedAtMs {
+                        Text(L10n.trFormat(
+                            "overview.quotas.changed_relative",
+                            default: "%@变动",
+                            TokenVaneFormatters.formatRelativeSync(atMs: changedAt, now: now)
+                        ))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(SemanticColors.textSecondary)
+                        .lineLimit(1)
                         .layoutPriority(1)
+                    }
                 }
-                RowChevron()
+            }
+            .accessibilityElement(children: .combine)
+            ForEach(group.pools) { pool in
+                if !pool.name.isEmpty {
+                    Text(pool.name)
+                        .font(.caption)
+                        .foregroundStyle(SemanticColors.textSecondary)
+                        .lineLimit(1)
+                        .padding(.top, 6)
+                }
+                ForEach(Array(stride(from: 0, to: pool.windows.count, by: 2)), id: \.self) { start in
+                    lineLayout {
+                        ForEach(pool.windows[start..<min(start + 2, pool.windows.count)]) { item in
+                            Button { onSelect(item) } label: {
+                                OverviewQuotaWindow(item: item, now: now)
+                            }
+                            .buttonStyle(RowButtonStyle())
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+}
+
+private struct OverviewQuotaWindow: View {
+    @Environment(\.vaneAccentText) private var accentText
+    let item: RemoteSubscriptionSnapshotDTO
+    let now: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(TokenVaneFormatters.windowTitle(OverviewQuotaRanking.splitLabel(item.windowLabel).window))
+                    .font(.caption)
+                    .foregroundStyle(SemanticColors.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(TokenVaneFormatters.formatRemainingPercent(fromUsed: item.usedPercent, decimals: 1))
+                    .font(.subheadline.weight(.semibold))
+                    .rollingMetrics(item.usedPercent)
+                    .foregroundStyle(TokenVaneFormatters.quotaTextColor(usedPercent: item.usedPercent, normal: accentText))
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
             LinearProgressStrip(
                 progressPercent: TokenVaneFormatters.remainingPercent(fromUsed: item.usedPercent),
@@ -464,14 +537,6 @@ private struct OverviewQuotaRow: View {
             .accessibilityHidden(true)
             HStack(spacing: 5) {
                 ResetText(resetsAtMs: item.resetsAtMs, now: now)
-                if let changedAt = item.changedAtMs, changedAt > 0 {
-                    Text(verbatim: "·")
-                    Text(L10n.trFormat(
-                        "overview.quotas.changed_relative",
-                        default: "%@变动",
-                        TokenVaneFormatters.formatRelativeSync(atMs: changedAt, now: now)
-                    ))
-                }
                 if item.isEstimated {
                     Text(verbatim: "·")
                     Text(L10n.tr("quota.estimated", default: "估算"))
@@ -482,8 +547,8 @@ private struct OverviewQuotaRow: View {
             .foregroundStyle(SemanticColors.textSecondary)
             .lineLimit(1)
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
 }

@@ -277,4 +277,39 @@ final class WorkspaceTests: XCTestCase {
             "stale-resetless"
         ])
     }
+
+    func testOverviewKeepsTheWindowsOfOneSubscriptionTogether() {
+        let nowMs: Int64 = 1_770_000_000_000
+        func row(_ plan: String, _ window: String, label: String? = nil, device: String = "mac", used: Double,
+                 changedAgoMs: Int64?) -> RemoteSubscriptionSnapshotDTO {
+            RemoteSubscriptionSnapshotDTO(
+                deviceId: device, deviceDisplayName: device, planId: plan, windowId: window, providerId: plan,
+                planName: plan, windowLabel: label ?? window, usedPercent: used, resetsAtMs: nowMs + 3_600_000,
+                source: "official_cli", updatedAtMs: nowMs, observedAtMs: nowMs,
+                changedAtMs: changedAgoMs.map { nowMs - $0 }
+            )
+        }
+
+        let groups = OverviewQuotaRanking.groups([
+            row("claude", "7d", used: 60, changedAgoMs: 1_000),
+            row("codex", "primary", used: 20, changedAgoMs: 2_000),
+            row("claude", "5h", used: 10, changedAgoMs: 9_000),
+            row("codex", "secondary", used: 30, changedAgoMs: 8_000),
+            row("antigravity", "gemini-weekly", label: "Gemini 模型池 · 7d 周限额", used: 5, changedAgoMs: 20_000),
+            row("antigravity", "3p-5h", label: "Claude / GPT 模型池 · 5h 限额", used: 5, changedAgoMs: 21_000),
+            row("antigravity", "gemini-5h", label: "Gemini 模型池 · 5h 限额", used: 5, changedAgoMs: 22_000),
+            row("antigravity", "3p-weekly", label: "Claude / GPT 模型池 · 7d 周限额", used: 5, changedAgoMs: 23_000),
+            row("claude", "7d", device: "pc", used: 5, changedAgoMs: nil)
+        ], nowMs: nowMs)
+
+        XCTAssertEqual(groups.map(\.id), ["mac::claude", "mac::codex", "mac::antigravity", "pc::claude"])
+        XCTAssertEqual(groups.map { $0.pools.map { $0.windows.map(\.windowId) } }, [
+            [["5h", "7d"]],
+            [["primary", "secondary"]],
+            [["3p-5h", "3p-weekly"], ["gemini-5h", "gemini-weekly"]],
+            [["7d"]]
+        ])
+        XCTAssertEqual(groups[2].pools.map(\.name), ["Claude / GPT 模型池", "Gemini 模型池"])
+        XCTAssertEqual(groups.map(\.lastChangedAtMs), [nowMs - 1_000, nowMs - 2_000, nowMs - 20_000, nil])
+    }
 }

@@ -2128,6 +2128,17 @@ public final class AppStore {
                                 "monthly_fee_micro_usd": 200_000_000
                             ],
                             [
+                                "plan_id": "claude_max_5x",
+                                "provider_id": "claude_code",
+                                "plan_name": "Claude Max 5x",
+                                "window_id": "7d",
+                                "window_label": "7d",
+                                "used_percent": 41.0,
+                                "resets_at_ms": resetsSevenDays,
+                                "source": "local_estimation",
+                                "monthly_fee_micro_usd": 200_000_000
+                            ],
+                            [
                                 "plan_id": "chatgpt_pro",
                                 "provider_id": "codex",
                                 "plan_name": "ChatGPT Pro",
@@ -2135,6 +2146,17 @@ public final class AppStore {
                                 "window_label": "7d",
                                 "used_percent": 34.2,
                                 "resets_at_ms": resetsSevenDays,
+                                "source": "official_header",
+                                "monthly_fee_micro_usd": 200_000_000
+                            ],
+                            [
+                                "plan_id": "chatgpt_pro",
+                                "provider_id": "codex",
+                                "plan_name": "ChatGPT Pro",
+                                "window_id": "5h",
+                                "window_label": "5h",
+                                "used_percent": 12.5,
+                                "resets_at_ms": resetsFiveHours,
                                 "source": "official_header",
                                 "monthly_fee_micro_usd": 200_000_000
                             ]
