@@ -420,8 +420,16 @@ export function FloatingMonitorPage() {
           >
             {(breakdown) => (
               <div className="min-w-0">
-                <div className="text-[10.5px] leading-[15px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  {breakdown.isMultiModel ? `实时生成速率 (${breakdown.items.length} 模型均值)` : '实时生成速率'}
+                <div
+                  className="text-[10.5px] leading-[15px] truncate"
+                  style={{ color: 'var(--text-muted)' }}
+                  title={
+                    breakdown.isMultiModel
+                      ? `实时生成速率 (${breakdown.items.length} 模型均值)`
+                      : '实时生成速率'
+                  }
+                >
+                  {breakdown.isMultiModel ? `实时速率 · ${breakdown.items.length} 模型` : '实时生成速率'}
                 </div>
                 <div
                   className="text-[15px] leading-[22px] font-semibold whitespace-nowrap truncate"

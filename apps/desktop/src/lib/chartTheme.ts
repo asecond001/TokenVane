@@ -6,6 +6,17 @@ import {
 } from './themeAccent';
 import { useWorkspaceStore, type ResolvedTheme } from '../stores/workspaceStore';
 
+/**
+ * Concrete font stack for ECharts Canvas text.
+ *
+ * Avoids starting with generic `sans-serif`: ZRender's `measureText` uses a detached `<canvas>`
+ * that does not inherit `<html lang="zh-CN">`, whereas the mounted chart canvas does. On macOS
+ * WKWebView that resolves `sans-serif` to Helvetica when measuring and PingFang SC when painting,
+ * causing Latin model names to render wider than measured and collide or clip in legends.
+ */
+export const CHART_FONT_FAMILY =
+  '"Helvetica Neue", "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif';
+
 export interface ChartTheme {
   isLight: boolean;
   accentColor: string;
@@ -29,15 +40,15 @@ const DARK_BASE_THEME: Omit<ChartTheme, 'accentColor' | 'heatmapRamp'> = {
   isLight: false,
   canvasBg: '#151921',
   textPrimary: '#EDF0F5',
-  textSecondary: '#9CA3AF',
-  textMuted: '#6B7280',
+  textSecondary: '#A8B1BF',
+  textMuted: '#8A94A6',
   borderSubtle: '#262D3B',
   tooltipBg: '#1A1F29',
   tooltipBorder: '#2D3546',
   tooltipText: '#EDF0F5',
   splitLineColor: '#222834',
   axisLineColor: '#2C3444',
-  dashedTrendColor: '#475569',
+  dashedTrendColor: '#64748B',
   heatmapEmptyColor: '#1E242E',
   heatmapBorderColor: '#151921',
 };
@@ -54,7 +65,7 @@ const LIGHT_BASE_THEME: Omit<ChartTheme, 'accentColor' | 'heatmapRamp'> = {
   tooltipText: '#111827',
   splitLineColor: '#F1F3F5',
   axisLineColor: '#E5E7EB',
-  dashedTrendColor: '#CBD5E1',
+  dashedTrendColor: '#94A3B8',
   heatmapEmptyColor: '#EFF2F6',
   heatmapBorderColor: '#ffffff',
 };

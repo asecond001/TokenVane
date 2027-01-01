@@ -140,7 +140,7 @@ describe('v0.2.2 Floating Monitor, Session Titles & Subscription Tier Labels', (
     // Mean of 80.0 and 100.0 is 90.0 tok/s
     const avgSpeedEl = await screen.findByText('90.0 tok/s');
     expect(avgSpeedEl).toBeInTheDocument();
-    expect(screen.getByText('实时生成速率 (2 模型均值)')).toBeInTheDocument();
+    expect(screen.getByText('实时速率 · 2 模型')).toBeInTheDocument();
 
     fireEvent.mouseEnter(avgSpeedEl);
     const tooltip = await screen.findByTestId('live-speed-tooltip');

@@ -194,6 +194,22 @@ function lineHeight(line: ReceiptLine): number {
   }
 }
 
+function fitCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (maxWidth <= 0 || ctx.measureText(text).width <= maxWidth) {
+    return text;
+  }
+  const ellipsis = '…';
+  let end = text.length;
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}${ellipsis}`).width > maxWidth) {
+    end -= 1;
+  }
+  return `${text.slice(0, end)}${ellipsis}`;
+}
+
 /** Renders the receipt to a canvas at `scale` device pixels per CSS pixel. */
 export function drawReceipt(
   canvas: HTMLCanvasElement,
@@ -261,15 +277,18 @@ export function drawReceipt(
         ctx.setLineDash([]);
         break;
       case 'header':
-      case 'item':
+      case 'item': {
         ctx.fillStyle = line.kind === 'header' ? palette.muted : palette.ink;
         ctx.font = `${line.kind === 'header' ? 11 : 12}px ${FONT_STACK}`;
+        const midWidth = ctx.measureText(line.mid).width;
+        const maxLeftWidth = Math.max(40, midX - midWidth - 10 - PAD_X);
         ctx.textAlign = 'left';
-        ctx.fillText(line.left, PAD_X, cy);
+        ctx.fillText(fitCanvasText(ctx, line.left, maxLeftWidth), PAD_X, cy);
         ctx.textAlign = 'right';
         ctx.fillText(line.mid, midX, cy);
         ctx.fillText(line.right, right, cy);
         break;
+      }
       case 'row':
         ctx.fillStyle = line.strong ? palette.ink : palette.muted;
         ctx.font = `${line.strong ? 700 : 400} ${line.strong ? 13 : 12}px ${FONT_STACK}`;

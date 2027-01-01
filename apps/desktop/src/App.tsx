@@ -708,7 +708,7 @@ function MainWorkspaceApp() {
   return (
     <div
       data-backdrop={hasBackdrop ? 'image' : undefined}
-      className="relative h-screen w-screen flex flex-col overflow-hidden"
+      className="relative h-full w-full flex flex-col overflow-hidden"
       style={{
         backgroundColor: 'var(--canvas-tint)',
         color: 'var(--text-primary)',

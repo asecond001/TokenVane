@@ -530,7 +530,7 @@ export function TrendsPage() {
           return formatTokens(num);
         },
       },
-      grid: { top: 20, right: 16, bottom: 26, left: 60 },
+      grid: { top: 20, right: 16, bottom: 26, left: 12, containLabel: true },
       xAxis: {
         type: 'category',
         data: xLabels,
@@ -854,11 +854,13 @@ export function TrendsPage() {
                   }}
                 >
                   <span
-                    className="inline-block w-2 h-2 rounded-full"
+                    className="inline-block w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: color }}
                   />
-                  <span>{s.label}</span>
-                  <span style={{ color: 'var(--text-muted)' }}>
+                  <span className="truncate max-w-[200px]" title={s.label}>
+                    {s.label}
+                  </span>
+                  <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
                     {metric === 'cost'
                       ? formatCost(s.total_cost_micro_usd, currency, usdToCnyRate)
                       : formatTokens(s.total_tokens)}

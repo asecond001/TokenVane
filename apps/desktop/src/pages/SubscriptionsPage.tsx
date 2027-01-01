@@ -1040,7 +1040,7 @@ export function SubscriptionsPage() {
                           </div>
                         )}
                         <div
-                          className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums pt-0.5"
+                          className="flex flex-col items-start gap-1.5 text-[11.5px] tabular-nums pt-0.5"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <span>

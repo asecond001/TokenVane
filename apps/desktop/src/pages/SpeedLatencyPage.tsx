@@ -244,16 +244,19 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           },
         },
         legend: {
+          type: 'scroll',
           top: 0,
-          right: 0,
+          right: 8,
+          itemGap: 14,
           textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
           itemWidth: 10,
           itemHeight: 6,
         },
-        grid: { top: 34, right: 24, bottom: 26, left: 16, containLabel: true },
+        grid: { top: 34, right: 44, bottom: 26, left: 12, containLabel: true },
         xAxis: {
           type: 'value',
           name: 'ms',
+          nameGap: 10,
           nameTextStyle: { color: chartTheme.textMuted, fontSize: 11 },
           splitLine: { lineStyle: { color: chartTheme.splitLineColor, type: 'dashed' } },
           axisLabel: {
@@ -271,7 +274,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
           axisLabel: {
             color: chartTheme.textSecondary,
             fontSize: 11,
-            width: 220,
+            width: 180,
             overflow: 'truncate',
           },
         },
@@ -337,16 +340,19 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
         },
       },
       legend: {
+        type: 'scroll',
         top: 0,
-        right: 0,
+        right: 8,
+        itemGap: 14,
         textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
         itemWidth: 10,
         itemHeight: 6,
       },
-      grid: { top: 34, right: 24, bottom: 26, left: 16, containLabel: true },
+      grid: { top: 34, right: 48, bottom: 26, left: 12, containLabel: true },
       xAxis: {
         type: 'value',
         name: 'tok/s',
+        nameGap: 10,
         nameTextStyle: { color: chartTheme.textMuted, fontSize: 11 },
         splitLine: { lineStyle: { color: chartTheme.splitLineColor, type: 'dashed' } },
         axisLabel: { color: chartTheme.textMuted, fontSize: 11 },
@@ -360,7 +366,7 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
         axisLabel: {
           color: chartTheme.textSecondary,
           fontSize: 11,
-          width: 220,
+          width: 180,
           overflow: 'truncate',
         },
       },
@@ -579,16 +585,15 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-flow-col md:auto-cols-fr gap-y-4">
-              {providers.map((p, idx) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {providers.map((p) => (
                 <div
                   key={p.provider_id}
-                  className={idx === 0 ? 'md:pr-5' : 'md:px-5'}
-                  style={
-                    idx > 0
-                      ? { borderLeft: '1px solid var(--border-hairline)' }
-                      : undefined
-                  }
+                  className="min-w-0 px-3.5 py-2.5 rounded-xl"
+                  style={{
+                    backgroundColor: 'var(--surface-tonal-2)',
+                    border: '1px solid var(--border-hairline)',
+                  }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -618,15 +623,19 @@ export function SpeedLatencyPage({ embedded = false }: SpeedLatencyPageProps = {
                   </div>
 
                   <div
-                    className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums"
+                    className="mt-1.5 space-y-0.5 text-[11px] tabular-nums"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    <span>P50 {formatTps(p.p50_tps)}</span>
-                    <span>P95 {formatTps(p.p95_tps)}</span>
-                    <span>耗时 {formatDurationMs(p.avg_duration_ms)}</span>
-                    {p.avg_ttft_ms !== null && (
-                      <span>首字 {formatDurationMs(p.avg_ttft_ms)}</span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>P50 {formatTps(p.p50_tps)}</span>
+                      <span>P95 {formatTps(p.p95_tps)}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>耗时 {formatDurationMs(p.avg_duration_ms)}</span>
+                      {p.avg_ttft_ms !== null && (
+                        <span>首字 {formatDurationMs(p.avg_ttft_ms)}</span>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

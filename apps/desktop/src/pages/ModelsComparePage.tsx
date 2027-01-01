@@ -366,6 +366,12 @@ function ComparisonView() {
         <h2 className="section-title mb-3">提供商对比</h2>
         <div className="overflow-x-auto">
           <table className={TABLE_CLASS} data-testid="provider-compare-table">
+            <colgroup>
+              <col style={{ width: '156px' }} />
+              {PROVIDER_COLUMNS.map((col) => (
+                <col key={col.id} />
+              ))}
+            </colgroup>
             <thead>
               <tr
                 className="text-[11px] font-medium uppercase tracking-wider"
@@ -451,6 +457,13 @@ function ComparisonView() {
         <h2 className="section-title mb-3">模型对比</h2>
         <div className="overflow-x-auto">
           <table className={TABLE_CLASS} data-testid="model-compare-table">
+            <colgroup>
+              <col style={{ width: '196px' }} />
+              {MODEL_COLUMNS.map((col) => (
+                <col key={col.id} />
+              ))}
+              <col />
+            </colgroup>
             <thead>
               <tr
                 className="text-[11px] font-medium uppercase tracking-wider"

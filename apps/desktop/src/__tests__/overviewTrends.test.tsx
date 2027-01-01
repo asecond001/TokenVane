@@ -46,6 +46,18 @@ describe('Overview & Trends defaults, Today Live Pulse, and all-time preset', ()
     expect(modelBtn).toHaveAttribute('aria-pressed', 'true');
     expect(providerBtn).toHaveAttribute('aria-pressed', 'false');
     expect(chart).toHaveAttribute('data-series-names', 'claude-sonnet-4-5,gpt-5.3-codex');
+    expect(screen.getByTestId('overview-pulse-legend')).toBeInTheDocument();
+    const firstLegendBtn = screen.getByRole('button', { name: 'claude-sonnet-4-5' });
+    expect(firstLegendBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(firstLegendBtn);
+    expect(firstLegendBtn).toHaveAttribute('aria-pressed', 'false');
+    const toggledOption = JSON.parse(chart.getAttribute('data-option-json') ?? '{}') as {
+      legend?: { show?: boolean; selected?: Record<string, boolean> };
+    };
+    expect(toggledOption.legend?.show).toBe(false);
+    expect(toggledOption.legend?.selected?.['claude-sonnet-4-5']).toBe(false);
+    fireEvent.click(firstLegendBtn);
+    expect(firstLegendBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('较昨日同期 +9.8%')).toBeInTheDocument();
     expect(screen.getByText('较昨日同期 +14.5%')).toBeInTheDocument();
 

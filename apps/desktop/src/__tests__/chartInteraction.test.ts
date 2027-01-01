@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { coalesceMouseMoves, withHoverDefaults } from '../lib/chartInteraction';
+import { CHART_FONT_FAMILY } from '../lib/chartTheme';
 
 describe('withHoverDefaults', () => {
-  it('disables hover animations while keeping the chart tooltip settings', () => {
+  it('disables hover animations, injects concrete font stack, and keeps chart tooltip settings', () => {
     const formatter = () => 'x';
     const option = withHoverDefaults({ tooltip: { trigger: 'axis', formatter }, series: [] });
     expect(option.stateAnimation).toEqual({ duration: 0 });
+    expect(option.textStyle).toMatchObject({ fontFamily: CHART_FONT_FAMILY });
     expect(option.tooltip).toMatchObject({ trigger: 'axis', formatter, transitionDuration: 0 });
   });
 
@@ -13,6 +15,9 @@ describe('withHoverDefaults', () => {
     expect(withHoverDefaults({ tooltip: { transitionDuration: 1 } }).tooltip).toMatchObject({
       transitionDuration: 1,
     });
+    expect(
+      withHoverDefaults({ textStyle: { fontFamily: 'CustomFont' } }).textStyle
+    ).toMatchObject({ fontFamily: 'CustomFont' });
     expect(withHoverDefaults({ series: [] })).not.toHaveProperty('tooltip');
   });
 });

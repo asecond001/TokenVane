@@ -126,7 +126,7 @@ export function WorkspaceUiOverlay({
     >
       {/* Mini sidebar */}
       <div
-        className={`flex flex-col justify-between shrink-0 rounded-lg ${compact ? 'w-[54px] px-1.5 py-2' : 'w-[86px] px-2 py-2.5'}`}
+        className={`flex flex-col justify-between shrink-0 rounded-lg ${compact ? 'w-[68px] px-1.5 py-2' : 'w-[92px] px-2 py-2.5'}`}
         style={{
           backgroundColor: chromeBg,
           border: `1px solid ${border}`,

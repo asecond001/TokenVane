@@ -219,10 +219,16 @@ export function OverviewPage() {
   const chartTheme = useChartTheme();
   const [showIdleProviders, setShowIdleProviders] = useState(false);
   const [pulseGroupBy, setPulseGroupBy] = useState<PulseGroupBy>(() => loadStoredPulseGroupBy());
+  const [hiddenPulseSeries, setHiddenPulseSeries] = useState<Record<string, boolean>>({});
 
   const handlePulseGroupByChange = useCallback((next: PulseGroupBy) => {
     saveStoredPulseGroupBy(next);
     setPulseGroupBy(next);
+    setHiddenPulseSeries({});
+  }, []);
+
+  const togglePulseSeries = useCallback((name: string) => {
+    setHiddenPulseSeries((prev) => ({ ...prev, [name]: !prev[name] }));
   }, []);
 
   const todayDateStr = useMemo(() => getPresetDateInputs('today').start, []);
@@ -338,6 +344,11 @@ export function OverviewPage() {
       formatBucketInTz(ts, 'hour_only', tzOffsetMinutes)
     );
 
+    const legendSelected: Record<string, boolean> = {};
+    for (const entry of pulseSeriesDefs) {
+      legendSelected[entry.name] = !hiddenPulseSeries[entry.name];
+    }
+
     return {
       backgroundColor: 'transparent',
       animationDuration: 260,
@@ -351,14 +362,10 @@ export function OverviewPage() {
           formatPulseTooltipHtml(rawParams, chartTheme.tooltipBorder, otherModelBreakdown),
       },
       legend: {
-        type: 'scroll',
-        top: 0,
-        right: 0,
-        textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
-        itemWidth: 10,
-        itemHeight: 6,
+        show: false,
+        selected: legendSelected,
       },
-      grid: { top: 32, right: 16, bottom: 24, left: 52, containLabel: false },
+      grid: { top: 12, right: 16, bottom: 22, left: 10, containLabel: true },
       xAxis: {
         type: 'category',
         data: xLabels,
@@ -391,7 +398,7 @@ export function OverviewPage() {
         data: entry.values,
       })),
     };
-  }, [pulseBuckets, pulseSeriesDefs, otherModelBreakdown, tzOffsetMinutes, chartTheme]);
+  }, [pulseBuckets, pulseSeriesDefs, hiddenPulseSeries, otherModelBreakdown, tzOffsetMinutes, chartTheme]);
 
   const liveSessions = data?.active_sessions ?? [];
   const activeCount = liveSessions.filter((s) => s.activity_state === 'active').length;
@@ -554,7 +561,45 @@ export function OverviewPage() {
           </div>
 
           {hasPulseData ? (
-            <EChartBox option={pulseChartOption} height={252} />
+            <div className="flex flex-col min-w-0">
+              {pulseSeriesDefs.length > 0 && (
+                <div
+                  data-testid="overview-pulse-legend"
+                  className="flex flex-wrap items-center justify-end gap-x-3.5 gap-y-1 mb-1.5"
+                >
+                  {pulseSeriesDefs.map((entry) => {
+                    const hidden = Boolean(hiddenPulseSeries[entry.name]);
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        aria-pressed={!hidden}
+                        onClick={() => togglePulseSeries(entry.name)}
+                        title={entry.name}
+                        className="inline-flex items-center gap-1.5 max-w-full rounded px-1 py-0.5 text-[11.5px] leading-tight transition-opacity cursor-pointer hover:bg-[var(--surface-tonal-hover)]"
+                        style={{
+                          color: hidden ? 'var(--text-muted)' : 'var(--text-secondary)',
+                          opacity: hidden ? 0.5 : 1,
+                        }}
+                      >
+                        <span
+                          className="inline-block w-2.5 h-1.5 rounded-[2px] shrink-0"
+                          style={{
+                            backgroundColor: hidden ? 'var(--text-muted)' : entry.color,
+                          }}
+                        />
+                        <span
+                          className={`truncate max-w-[180px] ${hidden ? 'line-through' : ''}`}
+                        >
+                          {entry.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <EChartBox option={pulseChartOption} height={230} />
+            </div>
           ) : (
             <div
               className="flex-1 min-h-[180px] flex flex-col items-center justify-center text-[12px] gap-2"
@@ -693,8 +738,8 @@ export function OverviewPage() {
 
         {/* Right: Active & Recent Sessions (15m Window) */}
         <div className="lg:col-span-7 surface-card p-5 flex flex-col min-w-0">
-          <div className="flex items-center justify-between gap-3 pb-2.5">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               {activeCount > 0 && (
                 <span
                   className="inline-block w-2 h-2 rounded-full shrink-0 collector-dot-live"
@@ -702,9 +747,9 @@ export function OverviewPage() {
                   aria-hidden="true"
                 />
               )}
-              <span className="section-title">活跃与近期会话（15m）</span>
+              <span className="section-title whitespace-nowrap shrink-0">活跃与近期会话（15m）</span>
               <span
-                className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums"
+                className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums whitespace-nowrap shrink-0"
                 style={{
                   backgroundColor: 'var(--bg-hover)',
                   color: 'var(--text-secondary)',
@@ -714,7 +759,7 @@ export function OverviewPage() {
               </span>
               {recentCount > 0 && (
                 <span
-                  className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums"
+                  className="px-1.5 py-0.5 rounded-md text-[10.5px] tabular-nums whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: 'var(--bg-hover)',
                     color: 'var(--text-muted)',
@@ -730,7 +775,7 @@ export function OverviewPage() {
               liveModelSpeeds={data?.live_model_speeds}
               align="right"
               placement="bottom"
-              className="tabular-nums cursor-default"
+              className="tabular-nums cursor-default whitespace-nowrap shrink-0"
             >
               {(breakdown) => (
                 <span
@@ -926,7 +971,7 @@ export function OverviewPage() {
                   </td>
                   <td className="py-3 px-3">
                     {row.quota_windows.length > 0 ? (
-                      <div className="grid grid-cols-[84px_minmax(48px,1fr)_66px] items-center gap-x-2.5 gap-y-1 whitespace-nowrap text-[11px] tabular-nums">
+                      <div className="grid grid-cols-[minmax(76px,92px)_minmax(48px,1fr)_minmax(72px,auto)] items-center gap-x-2.5 gap-y-1 whitespace-nowrap text-[11px] tabular-nums">
                         {row.quota_windows.map((win) => {
                           const remaining = remainingPercentFromUsed(win.used_percent);
                           return (

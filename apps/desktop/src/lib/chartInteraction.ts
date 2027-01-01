@@ -1,17 +1,23 @@
 import type { EChartsOption } from 'echarts';
+import { CHART_FONT_FAMILY } from './chartTheme';
 
 /**
- * Hover defaults shared by every chart:
+ * Hover & typography defaults shared by every chart:
+ * - `textStyle.fontFamily`: concrete font stack so macOS WKWebView measures and paints identically.
  * - `stateAnimation` off: ECharts otherwise cross-fades highlighted / blurred elements for 300 ms
  *   on every step of the pointer, repainting the whole Retina canvas on each of those frames.
  * - tooltip `transitionDuration` 0: a non-zero value also limits position updates to 20 per second
  *   and eases each one over 0.4 s, so the tooltip trails the cursor. Only the fade is kept.
  */
 export function withHoverDefaults(option: EChartsOption): EChartsOption {
-  const { tooltip } = option;
+  const { tooltip, textStyle } = option;
   return {
     stateAnimation: { duration: 0 },
     ...option,
+    textStyle: {
+      fontFamily: CHART_FONT_FAMILY,
+      ...(textStyle && !Array.isArray(textStyle) ? textStyle : {}),
+    },
     ...(tooltip && !Array.isArray(tooltip)
       ? {
           tooltip: {

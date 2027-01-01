@@ -363,11 +363,13 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
       colHelper.accessor('model_id', {
         header: '模型名',
         cell: (info) => (
-          <div className="flex items-center gap-1.5">
-            <span className="font-medium select-text">{info.getValue()}</span>
+          <div className="flex items-center gap-1.5 max-w-[200px]">
+            <span className="font-medium select-text truncate" title={info.getValue()}>
+              {info.getValue()}
+            </span>
             {info.row.original.effective_pricing?.is_user_override && (
               <span
-                className="px-1.5 py-0.5 text-[10px] rounded-md"
+                className="px-1.5 py-0.5 text-[10px] rounded-md shrink-0 whitespace-nowrap"
                 style={{
                   backgroundColor: 'var(--bg-hover)',
                   border: '1px solid var(--border-hairline)',
@@ -383,7 +385,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
       colHelper.accessor('provider_id', {
         header: '模型提供商',
         cell: (info) => (
-          <span style={{ color: 'var(--text-secondary)' }}>
+          <span className="whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
             {providerDisplayName(info.getValue())}
           </span>
         ),
@@ -446,7 +448,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
       colHelper.accessor('cost_share_ratio', {
         header: '成本占比',
         cell: (info) => (
-          <div className="flex items-center gap-2 min-w-[110px]">
+          <div className="flex items-center gap-1.5 min-w-[92px]">
             <InlineProgressBar percent={info.getValue() * 100} heightPx={4} />
             <span className="text-[11px] tabular-nums w-10 text-right">
               {(info.getValue() * 100).toFixed(1)}%
@@ -513,13 +515,15 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             formatCost(typeof value === 'number' ? value : Number(value ?? 0), currency, usdToCnyRate),
         },
         legend: {
+          type: 'scroll',
           top: 0,
-          right: 0,
+          right: 8,
+          itemGap: 14,
           textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
           itemWidth: 10,
           itemHeight: 6,
         },
-        grid: { top: 28, right: 18, bottom: 24, left: 165 },
+        grid: { top: 32, right: 18, bottom: 24, left: 12, containLabel: true },
         xAxis: {
           type: 'value',
           splitLine: { lineStyle: { color: chartTheme.splitLineColor, type: 'dashed' } },
@@ -533,7 +537,12 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
           type: 'category',
           data: modelLabels,
           axisLine: { lineStyle: { color: chartTheme.axisLineColor } },
-          axisLabel: { color: chartTheme.textSecondary, fontSize: 11 },
+          axisLabel: {
+            color: chartTheme.textSecondary,
+            fontSize: 11,
+            width: 156,
+            overflow: 'truncate',
+          },
           axisTick: { show: false },
         },
         series: [
@@ -574,13 +583,15 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         valueFormatter: (value) => `${Number(value ?? 0).toFixed(1)}%`,
       },
       legend: {
+        type: 'scroll',
         top: 0,
-        right: 0,
+        right: 8,
+        itemGap: 14,
         textStyle: { color: chartTheme.textSecondary, fontSize: 11 },
         itemWidth: 10,
         itemHeight: 6,
       },
-      grid: { top: 28, right: 18, bottom: 24, left: 165 },
+      grid: { top: 32, right: 18, bottom: 24, left: 12, containLabel: true },
       xAxis: {
         type: 'value',
         min: 0,
@@ -596,7 +607,12 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
         type: 'category',
         data: modelLabels,
         axisLine: { lineStyle: { color: chartTheme.axisLineColor } },
-        axisLabel: { color: chartTheme.textSecondary, fontSize: 11 },
+        axisLabel: {
+          color: chartTheme.textSecondary,
+          fontSize: 11,
+          width: 156,
+          overflow: 'truncate',
+        },
         axisTick: { show: false },
       },
       series: [
@@ -868,7 +884,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="workspace-table w-full border-collapse text-left">
+                <table className="workspace-table w-full min-w-[900px] border-collapse text-left text-[12px]">
                   <thead>
                     {table.getHeaderGroups().map((hg) => (
                       <tr
@@ -883,7 +899,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
                           <th
                             key={header.id}
                             onClick={header.column.getToggleSortingHandler()}
-                            className={`py-2 px-2 cursor-pointer select-none transition-colors hover:text-[var(--text-primary)] ${
+                            className={`py-2 px-1.5 cursor-pointer select-none transition-colors hover:text-[var(--text-primary)] ${
                               header.id === 'model_id' || header.id === 'provider_id'
                                 ? 'text-left'
                                 : 'text-right'
@@ -910,7 +926,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
                         {row.getVisibleCells().map((cell) => (
                           <td
                             key={cell.id}
-                            className={`py-2.5 px-2 ${
+                            className={`py-2.5 px-1.5 ${
                               cell.column.id === 'model_id' || cell.column.id === 'provider_id'
                                 ? 'text-left'
                                 : 'text-right'
@@ -982,7 +998,7 @@ export function ModelsPricingPage({ embedded = false, view }: ModelsPricingPageP
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="workspace-table w-full border-collapse text-left">
+              <table className="workspace-table w-full min-w-[820px] border-collapse text-left">
                 <thead>
                   <tr
                     className="text-[11px] font-medium uppercase tracking-wider"
