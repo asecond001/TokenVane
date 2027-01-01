@@ -15,7 +15,7 @@ use tokvane_core::domain::{
 use crate::error::{CollectorError, CollectorResult};
 use crate::providers::{
     cindy, collapse_duplicate_events_keep_last, compute_tps, get_i64, now_ms, parse_timestamp_ms,
-    user_home_dir, FileParseContext, ParsedLineResult, ProviderLogParser,
+    t3_code, user_home_dir, FileParseContext, ParsedLineResult, ProviderLogParser,
 };
 use crate::watcher::open_shared_readonly;
 
@@ -253,6 +253,14 @@ fn resolve_lody_managed_agy_binary(home: &Path) -> Option<PathBuf> {
     crate::providers::resolve_lody_managed_binary(home, "antigravity", bin_names)
 }
 
+fn resolve_t3_code_managed_agy_binary(home: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let bin_names: &[&str] = &["agy.exe", "agy.cmd"];
+    #[cfg(not(windows))]
+    let bin_names: &[&str] = &["agy"];
+    t3_code::resolve_managed_agy_binary(home, bin_names)
+}
+
 /// Locate the official Antigravity CLI executable (`agy` / `agy.exe`) without triggering GUI wrappers.
 pub fn resolve_agy_cli_binary() -> Option<PathBuf> {
     if let Some(override_bin) = std::env::var_os("TOKENVANE_AGY_BIN")
@@ -310,7 +318,10 @@ pub fn resolve_agy_cli_binary() -> Option<PathBuf> {
         return Some(found);
     }
 
-    user_home_dir().and_then(|home| resolve_lody_managed_agy_binary(&home))
+    user_home_dir().and_then(|home| {
+        resolve_lody_managed_agy_binary(&home)
+            .or_else(|| resolve_t3_code_managed_agy_binary(&home))
+    })
 }
 
 fn json_float(val: Option<&Value>) -> Option<f64> {
@@ -1247,11 +1258,14 @@ impl ProviderLogParser for AntigravityParser {
         let Some(home) = user_home_dir() else {
             return Vec::new();
         };
-        // Additional Gemini accounts in Cindy run `agy` with a home of their own.
+        // Additional Gemini accounts in Cindy run `agy` with a home of their own, while T3 Code
+        // runs `agy acp` with an isolated `--gemini-dir` under `~/.t3/userdata/providers/antigravity/`.
         let cindy_homes = cindy::data_dirs(Some(&home));
+        let t3_roots = t3_code::antigravity_roots(&home);
         std::iter::once(home)
             .chain(cindy_homes.iter().flat_map(|dir| cindy::engine_account_homes(dir)))
             .flat_map(|home| antigravity_roots(&home))
+            .chain(t3_roots)
             .collect()
     }
 
@@ -2223,5 +2237,52 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].model_id, "gemini-4-hydrogen-tiered-high");
         assert_eq!(events[1].model_id, "gemini-4-hydrogen-tiered-high");
+    }
+
+    #[test]
+    fn parses_t3_code_antigravity_acp_transcript_and_extracts_user_request() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir
+            .path()
+            .join(".t3")
+            .join("userdata")
+            .join("providers")
+            .join("antigravity")
+            .join("account-hash")
+            .join("antigravity-acp")
+            .join("brain")
+            .join("c2a12830-ee0f-44f0-b613-bf31c2178e77")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().expect("parent")).expect("mkdir");
+        let lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2027-01-01T13:55:42Z","content":"<USER_REQUEST>\n<t3_code_instructions>\n## T3 Code interaction mode: Default\n</t3_code_instructions>\n\n<user_request>\n似乎tokenvane识别不出来t3 code里面的antigravity的活动\n</user_request><runtime_info>In case you're asked: you are running in T3 Code.</runtime_info>\nUse `t3_feedback` only when the user asks you to send T3 feedback.\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini Neon (High).\n</USER_SETTINGS_CHANGE>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2027-01-01T13:55:42Z","model":"gemini-4-neon-high","input_tokens":17454,"cache_read_tokens":0,"output_tokens":406,"tool_calls":[{"name":"run_command"}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2027-01-01T13:55:49Z","content":"Created At: 2027-01-01T21:55:49+08:00"}"#,
+        ];
+        std::fs::write(&transcript, lines.join("\n")).expect("write");
+
+        let parser = AntigravityParser::new();
+        assert!(parser.matches_file(&transcript));
+        let mut ctx = parser.init_context(&transcript, "dev-1");
+        assert_eq!(ctx.session_id, "c2a12830-ee0f-44f0-b613-bf31c2178e77");
+        assert_eq!(
+            ctx.session_title.as_ref().map(|t| t.0.as_str()),
+            Some("似乎tokenvane识别不出来t3 code里面的antigravity的活动")
+        );
+
+        let mut events = Vec::new();
+        for line in &lines {
+            if let Some(res) = parser.parse_line(line, &mut ctx) {
+                events.extend(res.event);
+            }
+        }
+        let finalized = parser.finalize_batch(events);
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].model_id, "gemini-4-neon-high");
+        assert_eq!(finalized[0].input_tokens, 17454);
+        assert_eq!(finalized[0].output_tokens, 406);
+        assert_eq!(finalized[0].duration_ms, Some(7_000));
     }
 }

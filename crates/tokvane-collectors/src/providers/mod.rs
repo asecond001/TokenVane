@@ -13,6 +13,7 @@ pub mod kimi_code;
 pub mod minimax_code;
 pub mod official_api;
 pub mod qcode;
+pub(crate) mod t3_code;
 pub mod workbuddy;
 
 use std::collections::HashMap;

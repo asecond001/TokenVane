@@ -52,7 +52,7 @@ const DEFAULT_PATH_HINTS: Record<string, string> = {
   codex: isMacOS()
     ? '~/.codex/ 与 ~/Library/Application Support/Cindy*/codex-home/（含归档会话及其他账号）'
     : '~/.codex/ 与 %APPDATA%/Cindy*/codex-home/（含归档会话及其他账号）',
-  antigravity: '~/.gemini/antigravity/brain/、~/.gemini/antigravity-cli/brain/ 与 Cindy 中的其他账号',
+  antigravity: '~/.gemini/antigravity/brain/、~/.gemini/antigravity-cli/brain/、T3 Code 与 Cindy 中的其他账号',
   kimi_code: '~/.kimi/',
   workbuddy: isMacOS()
     ? '~/.workbuddy/ 或 ~/Library/Application Support/Workbuddy/'

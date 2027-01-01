@@ -1050,6 +1050,9 @@ const BOILERPLATE_BLOCK_TAGS: &[&str] = &[
     "cindy-host-image-references",
     "bot_persona",
     "ghost-roster",
+    // Notes the T3 Code desktop app puts around the user's message.
+    "t3_code_instructions",
+    "runtime_info",
 ];
 
 /// How the lines Cindy adds to the user's message begin, lower-cased. Each covers enough of the
@@ -1067,6 +1070,7 @@ const HOST_NOTE_LINE_PREFIXES: &[&str] = &[
     "[ui_action_trigger]",
     "the project is pinned to git commit ",
     "[auto-bridged: ",
+    "[attached image ",
 ];
 
 /// The user's own text starts after the last of these closing lines of a Cindy handoff note.
@@ -1452,5 +1456,17 @@ mod domain_tps_and_title_tests {
             title("<USER_REQUEST>\n# Maker Memory\n\nYou have a persistent, file-based memory system.\n</USER_REQUEST>".to_string()),
             None
         );
+    }
+
+    #[test]
+    fn sanitize_session_title_skips_t3_code_instructions_and_runtime_info() {
+        let normal = "<t3_code_instructions>\n## T3 Code interaction mode: Default\n</t3_code_instructions>\n\n<user_request>\n修复 T3 Code Antigravity 活动识别\n\n[Attached image \"screen.png\" is saved at: C:\\Users\\test\\.t3\\userdata\\attachments\\a.png]\n</user_request><runtime_info>In case you're asked: you are running in T3 Code.</runtime_info>\nUse `t3_feedback` only when the user asks.";
+        assert_eq!(
+            sanitize_session_title(normal).as_deref(),
+            Some("修复 T3 Code Antigravity 活动识别")
+        );
+
+        let truncated = "<t3_code_instructions>\n## T3 Code interaction mode: Default\nPrefer making reasonable assumptions";
+        assert_eq!(sanitize_session_title(truncated), None);
     }
 }

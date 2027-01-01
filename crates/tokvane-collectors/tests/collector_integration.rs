@@ -3761,6 +3761,15 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         .join(".gemini")
         .join("antigravity-cli")
         .join("brain");
+    let t3_brain = tmp
+        .path()
+        .join(".t3")
+        .join("userdata")
+        .join("providers")
+        .join("antigravity")
+        .join("ac0a3dfd6dddb209")
+        .join("antigravity-acp")
+        .join("brain");
 
     let ide_transcript = ide_brain
         .join("ide-conv-1")
@@ -3777,13 +3786,18 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl");
+    let t3_transcript = t3_brain
+        .join("t3-acp-conv-3")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
     let cli_task_log = cli_brain
         .join("lody-cli-conv-1")
         .join(".system_generated")
         .join("tasks")
         .join("task-1.log");
 
-    for p in [&ide_transcript, &cli_transcript, &cli_bg_transcript, &cli_task_log] {
+    for p in [&ide_transcript, &cli_transcript, &cli_bg_transcript, &t3_transcript, &cli_task_log] {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
     }
 
@@ -3826,20 +3840,31 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         ),
     )
     .expect("write bg transcript");
+    std::fs::write(
+        &t3_transcript,
+        format!(
+            concat!(
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"content\":\"<USER_REQUEST>\\n<t3_code_instructions>\\n## T3 Code interaction mode: Default\\n</t3_code_instructions>\\n\\n<user_request>\\nT3 Code ACP task\\n</user_request><runtime_info>T3 Code</runtime_info>\\n</USER_REQUEST>\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":5000,\"cache_read_tokens\":2000,\"output_tokens\":250}}\n"
+            ),
+            ts = now_rfc3339
+        ),
+    )
+    .expect("write t3 transcript");
     std::fs::write(&cli_task_log, "irrelevant task output\n").expect("write task log");
 
     let storage = Storage::open_in_memory().expect("storage");
     let coordinator = CollectorCoordinator::with_parsers(
         storage.clone(),
         vec![Arc::new(ScopedAntigravityParser {
-            roots: vec![ide_brain, cli_brain],
+            roots: vec![ide_brain, cli_brain, t3_brain],
             inner: AntigravityParser::new(),
         })],
     );
 
     let report = coordinator.scan_now().expect("initial scan");
-    assert_eq!(report.files_scanned, 3);
-    assert_eq!(report.events_inserted, 4);
+    assert_eq!(report.files_scanned, 4);
+    assert_eq!(report.events_inserted, 5);
     assert_eq!(report.active_providers, vec![provider_ids::ANTIGRAVITY.to_string()]);
 
     let filter = AnalyticsFilter {
@@ -3852,10 +3877,10 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
     };
 
     let overview = storage.query_overview(&filter, now_ms).expect("overview");
-    // All 3 sessions contribute tokens: (5000+1000+200) + (12000+3000+450) + (8000+100) = 29750
-    assert_eq!(overview.total_tokens, 29_750);
-    // Background title-generator session is hidden from active_sessions, while IDE + Lody CLI remain
-    assert_eq!(overview.active_sessions.len(), 2);
+    // All 4 sessions contribute tokens: (5000+1000+200) + (12000+3000+450) + (8000+100) + (5000+2000+250) = 37000
+    assert_eq!(overview.total_tokens, 37_000);
+    // Background title-generator session is hidden from active_sessions, while IDE + Lody CLI + T3 Code ACP remain
+    assert_eq!(overview.active_sessions.len(), 3);
     let active_titles: Vec<Option<&str>> = overview
         .active_sessions
         .iter()
@@ -3863,6 +3888,7 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
         .collect();
     assert!(active_titles.contains(&Some("IDE session")));
     assert!(active_titles.contains(&Some("Lody CLI task")));
+    assert!(active_titles.contains(&Some("T3 Code ACP task")));
     assert!(!active_titles.contains(&Some("Session title generator")));
 
     // Storage canonicalizes IDE effort variants, Lody title-gen effort variants, and Orchestrator wrappers into pure underlying Gemini 4 slugs.
@@ -3879,7 +3905,7 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
     assert!(!model_ids.contains(&"orchestrator-neon"));
     assert!(!model_ids.contains(&"gemini-pro-orchestrator-neon"));
 
-    // Append another turn to the agy CLI transcript and verify incremental dirty-path scan picks it up
+    // Append another turn to the agy CLI and T3 Code ACP transcripts and verify incremental dirty-path scan picks them up
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
         .append(true)
@@ -3893,15 +3919,27 @@ fn coordinator_ingests_both_antigravity_desktop_and_agy_cli_brains_and_dirty_pat
     .expect("append cli step");
     drop(f);
 
+    let mut t3_f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&t3_transcript)
+        .expect("open t3 append");
+    writeln!(
+        t3_f,
+        "{{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{ts}\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":1000,\"cache_read_tokens\":500,\"output_tokens\":200}}",
+        ts = now_rfc3339
+    )
+    .expect("append t3 step");
+    drop(t3_f);
+
     let dirty_report = coordinator
-        .scan_dirty_paths(&[cli_transcript])
+        .scan_dirty_paths(&[cli_transcript, t3_transcript])
         .expect("dirty scan");
-    assert_eq!(dirty_report.events_inserted, 1);
+    assert_eq!(dirty_report.events_inserted, 2);
 
     let overview_after = storage
         .query_overview(&filter, now_ms)
         .expect("overview after dirty scan");
-    assert_eq!(overview_after.total_tokens, 29_750 + 7_300);
+    assert_eq!(overview_after.total_tokens, 37_000 + 7_300 + 1_700);
 }
 
 #[tokio::test]

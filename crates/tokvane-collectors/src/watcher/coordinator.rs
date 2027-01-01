@@ -86,7 +86,7 @@ impl CollectorCoordinator {
             Arc::new(MiniMaxCodeParser::new()),
         ];
         Self {
-            app_titles: Arc::new(Mutex::new(AppTitles::with_cindy())),
+            app_titles: Arc::new(Mutex::new(AppTitles::with_host_apps())),
             ..Self::with_parsers(storage, parsers)
         }
     }

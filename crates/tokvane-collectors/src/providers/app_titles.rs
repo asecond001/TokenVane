@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, OpenFlags};
 use tokvane_core::domain::{provider_ids, SessionTitleRecord};
 
-use crate::providers::{cindy, now_ms, user_home_dir};
+use crate::providers::{cindy, now_ms, t3_code, user_home_dir};
 use crate::watcher::open_shared_readonly;
 
 /// Apps write to their database all the time; between log changes this is often enough.
@@ -23,6 +23,7 @@ type FileStamp = Option<(u64, SystemTime)>;
 #[derive(Default)]
 pub(crate) struct AppTitles {
     cindy_dirs: Vec<PathBuf>,
+    t3_dbs: Vec<PathBuf>,
     stamps: HashMap<PathBuf, [FileStamp; 2]>,
     saved: HashMap<String, String>,
     disabled: Vec<String>,
@@ -30,10 +31,12 @@ pub(crate) struct AppTitles {
 }
 
 impl AppTitles {
-    /// Also reads the names of sessions the Cindy desktop app runs.
-    pub(crate) fn with_cindy() -> Self {
+    /// Also reads the names of sessions the Cindy and T3 Code desktop apps run.
+    pub(crate) fn with_host_apps() -> Self {
+        let home = user_home_dir();
         Self {
-            cindy_dirs: cindy::data_dirs(user_home_dir().as_deref()),
+            cindy_dirs: cindy::data_dirs(home.as_deref()),
+            t3_dbs: t3_code::state_databases(home.as_deref()),
             ..Default::default()
         }
     }
@@ -42,6 +45,14 @@ impl AppTitles {
     fn with_cindy_dir(dir: &Path) -> Self {
         Self {
             cindy_dirs: vec![dir.to_path_buf()],
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn with_t3_db(path: &Path) -> Self {
+        Self {
+            t3_dbs: vec![path.to_path_buf()],
             ..Default::default()
         }
     }
@@ -100,9 +111,12 @@ impl AppTitles {
         for path in antigravity_databases(antigravity_roots) {
             read(path, "explicit", antigravity_names);
         }
-        // Last, so that the name shown in Cindy is the one kept for a session known to both.
+        // Last, so that the name shown in Cindy or T3 Code is kept for a session known to both.
         for path in self.cindy_dirs.iter().flat_map(|dir| cindy_databases(dir)) {
             read(path, "host", cindy_names);
+        }
+        for path in self.t3_dbs.clone() {
+            read(path, "host", t3_code_names);
         }
         found.retain(|key, record| {
             !self.disabled.contains(&record.provider_id)
@@ -216,6 +230,14 @@ fn file_uri(path: &Path) -> String {
     format!("file://{root}{escaped}")
 }
 
+fn has_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
 fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
@@ -260,6 +282,64 @@ fn cindy_names(conn: &Connection) -> rusqlite::Result<SessionNames> {
             Some(provider_id) => Some((provider_id, row.get(2)?, row.get(3)?)),
             None => None,
         })
+    })?;
+    rows.filter_map(Result::transpose).collect()
+}
+
+/// T3 Code stores thread titles in `orchestration_v2_projection_threads` and links them to each
+/// provider's native session/conversation id in `orchestration_v2_projection_provider_threads`.
+/// Imported historical threads (`import:*`) are skipped so they never overwrite titles managed by
+/// the user's standalone CLI.
+fn t3_code_names(conn: &Connection) -> rusqlite::Result<SessionNames> {
+    if !has_table(conn, "orchestration_v2_projection_threads")?
+        || !has_table(conn, "orchestration_v2_projection_provider_threads")?
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT pt.provider, pt.provider_thread_id, COALESCE(pt.payload_json, ''), t.title
+         FROM orchestration_v2_projection_threads t
+         JOIN orchestration_v2_projection_provider_threads pt
+           ON pt.thread_id = t.thread_id
+         WHERE t.deleted_at IS NULL
+           AND t.thread_id NOT LIKE 'import:%'
+           AND TRIM(COALESCE(t.title, '')) != ''
+         ORDER BY t.updated_at ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let provider: String = row.get(0)?;
+        let provider_thread_id: String = row.get(1)?;
+        let payload_json: String = row.get(2)?;
+        let title: String = row.get(3)?;
+        let provider_id = match provider.as_str() {
+            "antigravity" => Some(provider_ids::ANTIGRAVITY),
+            "codex" => Some(provider_ids::CODEX),
+            "claudeAgent" | "claude_code" | "claude-code" => Some(provider_ids::CLAUDE_CODE),
+            _ => None,
+        };
+        let Some(provider_id) = provider_id else {
+            return Ok(None);
+        };
+        if title.trim().eq_ignore_ascii_case("new thread") {
+            return Ok(None);
+        }
+        let native_id = serde_json::from_str::<serde_json::Value>(&payload_json)
+            .ok()
+            .and_then(|val| {
+                val.pointer("/nativeThreadRef/nativeId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                provider_thread_id
+                    .rsplit_once(":native-thread:")
+                    .map(|(_, id)| id.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+        Ok(native_id.map(|sid| (provider_id, sid, title)))
     })?;
     rows.filter_map(Result::transpose).collect()
 }
@@ -394,5 +474,81 @@ mod tests {
         assert_eq!(save("host", "Renamed in Cindy", 75), 1);
         assert_eq!(save("background", "Guardian review", 1), 1);
         assert_eq!(save("host", "Name in Cindy", 300), 0);
+    }
+
+    #[test]
+    fn reads_t3_code_thread_titles_and_prefers_them_over_conversation_summaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("antigravity-acp");
+        std::fs::create_dir_all(app.join("brain")).expect("mkdir");
+        let summaries = Connection::open(app.join("conversation_summaries.db")).expect("open");
+        summaries
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT);
+                 INSERT INTO conversation_summaries VALUES
+                   ('conv-agy-1', 'Configure T3 Code interaction mode'),
+                   ('conv-agy-2', 'Standalone summary');",
+            )
+            .expect("seed summaries");
+
+        let t3_db_path = dir.path().join("statev2.sqlite");
+        let t3_db = Connection::open(&t3_db_path).expect("open t3");
+        t3_db
+            .execute_batch(
+                r#"PRAGMA journal_mode = WAL;
+                   CREATE TABLE orchestration_v2_projection_threads (
+                     thread_id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     updated_at TEXT NOT NULL,
+                     deleted_at TEXT
+                   );
+                   CREATE TABLE orchestration_v2_projection_provider_threads (
+                     provider_thread_id TEXT PRIMARY KEY,
+                     thread_id TEXT NOT NULL,
+                     provider TEXT NOT NULL,
+                     payload_json TEXT
+                   );
+                   INSERT INTO orchestration_v2_projection_threads VALUES
+                     ('t-1', 'T3 Code Antigravity 活动识别', '2027-01-01T13:55:42Z', NULL),
+                     ('t-2', 'GPT Astra visual UI audit', '2027-01-01T13:52:13Z', NULL),
+                     ('t-3', 'Claude helper thread', '2027-01-01T13:50:00Z', NULL),
+                     ('t-4', 'New thread', '2027-01-01T13:56:00Z', NULL),
+                     ('t-5', 'Deleted thread', '2027-01-01T13:56:00Z', '2027-01-01T13:57:00Z'),
+                     ('import:codex:old-1', 'Imported title', '2026-11-16T00:00:00Z', NULL);
+                   INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                     ('provider-thread:abc', 't-1', 'antigravity', '{"nativeThreadRef":{"driver":"antigravity","nativeId":"conv-agy-1"}}'),
+                     ('provider-thread:codex-1', 't-2', 'codex', '{"nativeThreadRef":{"driver":"codex","nativeId":"codex-sess-1"}}'),
+                     ('provider-thread:provider:claudeAgent:native-thread:claude-sess-1', 't-3', 'claudeAgent', '{}'),
+                     ('provider-thread:new', 't-4', 'antigravity', '{"nativeThreadRef":{"nativeId":"conv-new"}}'),
+                     ('provider-thread:del', 't-5', 'antigravity', '{"nativeThreadRef":{"nativeId":"conv-del"}}'),
+                     ('provider-thread:imp', 'import:codex:old-1', 'codex', '{"nativeThreadRef":{"nativeId":"old-1"}}');"#,
+            )
+            .expect("seed t3");
+
+        let mut titles = AppTitles::with_t3_db(&t3_db_path);
+        let first = titles.changed(&[app.join("brain")], Vec::new(), Vec::new());
+        assert_eq!(
+            titles_of(&first),
+            [
+                ("antigravity:conv-agy-1", "host", "T3 Code Antigravity 活动识别"),
+                ("antigravity:conv-agy-2", "explicit", "Standalone summary"),
+                ("claude_code:claude-sess-1", "host", "Claude helper thread"),
+                ("codex:codex-sess-1", "host", "GPT Astra visual UI audit"),
+            ]
+        );
+        titles.mark_saved(first);
+        assert!(titles.changed(&[app.join("brain")], Vec::new(), Vec::new()).is_empty());
+
+        t3_db
+            .execute(
+                "UPDATE orchestration_v2_projection_threads SET title = '已重命名的 T3 会话' WHERE thread_id = 't-1'",
+                [],
+            )
+            .expect("rename");
+        assert_eq!(
+            titles_of(&titles.changed(&[app.join("brain")], Vec::new(), Vec::new())),
+            [("antigravity:conv-agy-1", "host", "已重命名的 T3 会话")]
+        );
     }
 }
