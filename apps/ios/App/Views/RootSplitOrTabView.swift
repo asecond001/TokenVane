@@ -38,11 +38,12 @@ public struct RootSplitOrTabView: View {
         .task(id: store.selectedTab) {
             await store.reloadVisibleRangeData()
         }
-        .task(id: scenePhase == .active ? store.latestResetBanner : nil) {
+        .task(id: scenePhase == .active ? store.latestResetBannerItem : nil) {
             // The countdown only runs while the banner can be seen.
-            guard scenePhase == .active, let activeBanner = store.latestResetBanner else { return }
-            try? await Task.sleep(for: .seconds(3.5))
-            if !Task.isCancelled, store.latestResetBanner == activeBanner {
+            guard scenePhase == .active, let activeBanner = store.latestResetBannerItem else { return }
+            let duration: Duration = activeBanner.kind == .early ? .seconds(4.5) : .seconds(3.5)
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled, store.latestResetBannerItem == activeBanner {
                 withAnimation(.easeOut(duration: 0.25)) {
                     store.dismissResetBanner()
                 }
@@ -138,17 +139,23 @@ public struct RootSplitOrTabView: View {
 
     @ViewBuilder
     private var resetToastOverlay: some View {
-        if let banner = store.latestResetBanner {
+        if let banner = store.latestResetBannerItem {
             Button {
                 withAnimation(.easeOut(duration: 0.2)) {
                     store.dismissResetBanner()
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(SemanticColors.statusLive)
-                        .frame(width: 7, height: 7)
-                    Text(banner)
+                    if banner.kind == .early {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SemanticColors.statusWarning)
+                    } else {
+                        Circle()
+                            .fill(SemanticColors.statusLive)
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(banner.text)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(2)

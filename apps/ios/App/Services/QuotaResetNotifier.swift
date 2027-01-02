@@ -122,6 +122,41 @@ public struct PlannedResetNotification: Equatable, Identifiable, Sendable {
     }
 }
 
+public enum QuotaResetKind: String, Codable, Equatable, Sendable {
+    /// Reset observed at/near the expected cycle end, or on a window with no reset timestamp.
+    case scheduled
+    /// Quota dropped or restored well ahead of the known scheduled reset time (e.g. provider manual reset or bonus).
+    case early
+}
+
+public struct QuotaResetNotificationContent: Equatable, Sendable {
+    public let title: String
+    public let subtitle: String
+    public let body: String
+    public let categoryIdentifier: String
+    public let threadIdentifier: String
+    public let relevanceScore: Double
+    public let kind: QuotaResetKind
+
+    public init(
+        title: String,
+        subtitle: String,
+        body: String,
+        categoryIdentifier: String,
+        threadIdentifier: String,
+        relevanceScore: Double,
+        kind: QuotaResetKind
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.body = body
+        self.categoryIdentifier = categoryIdentifier
+        self.threadIdentifier = threadIdentifier
+        self.relevanceScore = relevanceScore
+        self.kind = kind
+    }
+}
+
 public struct QuotaResetEvent: Equatable, Identifiable, Sendable {
     public let id: String
     public let deviceDisplayName: String
@@ -130,6 +165,8 @@ public struct QuotaResetEvent: Equatable, Identifiable, Sendable {
     public let windowLabel: String
     public let previousPercent: Double
     public let currentPercent: Double
+    public let kind: QuotaResetKind
+    public let expectedResetsAtMs: Int64?
 
     public init(
         id: String,
@@ -138,7 +175,9 @@ public struct QuotaResetEvent: Equatable, Identifiable, Sendable {
         planName: String,
         windowLabel: String,
         previousPercent: Double,
-        currentPercent: Double
+        currentPercent: Double,
+        kind: QuotaResetKind = .scheduled,
+        expectedResetsAtMs: Int64? = nil
     ) {
         self.id = id
         self.deviceDisplayName = deviceDisplayName
@@ -147,6 +186,8 @@ public struct QuotaResetEvent: Equatable, Identifiable, Sendable {
         self.windowLabel = windowLabel
         self.previousPercent = previousPercent
         self.currentPercent = currentPercent
+        self.kind = kind
+        self.expectedResetsAtMs = expectedResetsAtMs
     }
 }
 
@@ -170,10 +211,24 @@ public struct NotificationStatusSnapshot: Equatable, Sendable {
 
 public enum QuotaResetDetector {
     public static let scheduledIdentifierPrefix = "quota-reset-scheduled::"
+    public static let scheduledCategoryIdentifier = "quota-reset-scheduled"
+    public static let earlyCategoryIdentifier = "quota-reset-early"
     public static let testNotificationIdentifier = "tokenvane-quota-reset-test"
     public static let scheduleRescheduleToleranceMs: Int64 = 60_000
     public static let coveredResetToleranceMs: Int64 = 120_000
     public static let minimumScheduleLeadMs: Int64 = 5_000
+
+    private enum ParsedWindowKind {
+        case fiveHour
+        case weekly
+        case daily
+        case monthly
+        case hours(String)
+        case empty
+        case suffixLimit(String)
+        case generic(String)
+    }
+
     /// A reset time that moves by less than this is still the same cycle: either jitter or a rolling window whose
     /// end slides along with the clock. Windows are usually hours long; the few named in minutes ("15m") use half
     /// their length.
@@ -193,7 +248,7 @@ public enum QuotaResetDetector {
         return TokenVaneFormatters.providerDisplayName(providerId)
     }
 
-    public static func formatResetBody(windowLabel: String) -> String {
+    private static func parseWindowLabel(_ windowLabel: String) -> (poolPrefix: String?, kind: ParsedWindowKind) {
         let normalized = TokenVaneFormatters.formatWindowLabel(windowLabel)
         let poolPrefix: String?
         let windowPart: String
@@ -211,19 +266,19 @@ public enum QuotaResetDetector {
             .replacingOccurrences(of: " ", with: "")
             .lowercased()
 
-        let resetPhrase: String
+        let kind: ParsedWindowKind
         switch compactLower {
         case "5h", "5h限额", "5h滚动窗口", "5h窗口":
-            resetPhrase = L10n.tr("notification.quota_reset.window.5h", default: "5h限额重置")
+            kind = .fiveHour
         case "7d", "周限额", "周额度", "7d周限额", "7d周额度", "weekly", "weeklylimit":
-            resetPhrase = L10n.tr("notification.quota_reset.window.weekly", default: "周限额重置")
+            kind = .weekly
         case "24h", "1d", "日限额", "24h日限额", "daily", "dailylimit":
-            resetPhrase = L10n.tr("notification.quota_reset.window.daily", default: "日限额重置")
+            kind = .daily
         case "30d", "月限额", "30d月限额", "monthly", "monthlylimit":
-            resetPhrase = L10n.tr("notification.quota_reset.window.monthly", default: "月限额重置")
+            kind = .monthly
         default:
             if let hourCount = extractHourWindowCount(from: windowPart) {
-                resetPhrase = L10n.trFormat("notification.quota_reset.window.hours", default: "%@h限额重置", hourCount)
+                kind = .hours(hourCount)
             } else {
                 var cleaned = windowPart
                     .replacingOccurrences(of: "滚动窗口", with: "")
@@ -233,19 +288,147 @@ public enum QuotaResetDetector {
                     cleaned = cleaned.replacingOccurrences(of: " 限额", with: "限额")
                 }
                 if cleaned.isEmpty {
-                    resetPhrase = L10n.tr("notification.quota_reset.window.default", default: "限额重置")
+                    kind = .empty
                 } else if cleaned.hasSuffix("限额") {
-                    resetPhrase = L10n.trFormat("notification.quota_reset.window.generic", default: "%@重置", cleaned)
+                    kind = .suffixLimit(cleaned)
                 } else {
-                    resetPhrase = L10n.trFormat("notification.quota_reset.window.generic_limit", default: "%@限额重置", cleaned)
+                    kind = .generic(cleaned)
                 }
             }
         }
+        return (poolPrefix, kind)
+    }
 
-        if let poolPrefix {
+    private static func formatWindowNamePart(_ kind: ParsedWindowKind) -> String {
+        switch kind {
+        case .fiveHour:
+            return L10n.tr("notification.quota_reset.window_name.5h", default: "5h限额")
+        case .weekly:
+            return L10n.tr("notification.quota_reset.window_name.weekly", default: "周限额")
+        case .daily:
+            return L10n.tr("notification.quota_reset.window_name.daily", default: "日限额")
+        case .monthly:
+            return L10n.tr("notification.quota_reset.window_name.monthly", default: "月限额")
+        case .hours(let hourCount):
+            return L10n.trFormat("notification.quota_reset.window_name.hours", default: "%@h限额", hourCount)
+        case .empty:
+            return L10n.tr("notification.quota_reset.window_name.default", default: "限额")
+        case .suffixLimit(let cleaned):
+            return cleaned
+        case .generic(let cleaned):
+            return L10n.trFormat("notification.quota_reset.window_name.generic_limit", default: "%@限额", cleaned)
+        }
+    }
+
+    private static func formatScheduledResetPart(_ kind: ParsedWindowKind) -> String {
+        switch kind {
+        case .fiveHour:
+            return L10n.tr("notification.quota_reset.window.5h", default: "5h限额重置")
+        case .weekly:
+            return L10n.tr("notification.quota_reset.window.weekly", default: "周限额重置")
+        case .daily:
+            return L10n.tr("notification.quota_reset.window.daily", default: "日限额重置")
+        case .monthly:
+            return L10n.tr("notification.quota_reset.window.monthly", default: "月限额重置")
+        case .hours(let hourCount):
+            return L10n.trFormat("notification.quota_reset.window.hours", default: "%@h限额重置", hourCount)
+        case .empty:
+            return L10n.tr("notification.quota_reset.window.default", default: "限额重置")
+        case .suffixLimit(let cleaned):
+            return L10n.trFormat("notification.quota_reset.window.generic", default: "%@重置", cleaned)
+        case .generic(let cleaned):
+            return L10n.trFormat("notification.quota_reset.window.generic_limit", default: "%@限额重置", cleaned)
+        }
+    }
+
+    private static func formatEarlyRemainingDelta(previousUsedPercent: Double, currentUsedPercent: Double) -> String {
+        let previousRemaining = Int64(TokenVaneFormatters.remainingPercent(fromUsed: previousUsedPercent).rounded())
+        let currentRemaining = Int64(TokenVaneFormatters.remainingPercent(fromUsed: currentUsedPercent).rounded())
+        if currentRemaining > previousRemaining {
+            return L10n.trFormat(
+                "notification.quota_reset.early.remaining_delta",
+                default: "剩余 %lld%% → %lld%%",
+                previousRemaining,
+                currentRemaining
+            )
+        }
+        return L10n.trFormat(
+            "notification.quota_reset.early.remaining_now",
+            default: "剩余 %lld%%",
+            currentRemaining
+        )
+    }
+
+    public static func formatResetBody(windowLabel: String) -> String {
+        let parsed = parseWindowLabel(windowLabel)
+        let resetPhrase = formatScheduledResetPart(parsed.kind)
+        if let poolPrefix = parsed.poolPrefix {
             return "\(poolPrefix) · \(resetPhrase)"
         }
         return resetPhrase
+    }
+
+    public static func formatNotificationContent(for item: PlannedResetNotification) -> QuotaResetNotificationContent {
+        QuotaResetNotificationContent(
+            title: formatNotificationTitle(planName: item.planName, providerId: item.providerId),
+            subtitle: "",
+            body: formatResetBody(windowLabel: item.windowLabel),
+            categoryIdentifier: scheduledCategoryIdentifier,
+            threadIdentifier: scheduledCategoryIdentifier,
+            relevanceScore: 0.9,
+            kind: .scheduled
+        )
+    }
+
+    public static func formatNotificationContent(for event: QuotaResetEvent) -> QuotaResetNotificationContent {
+        let title = formatNotificationTitle(planName: event.planName, providerId: event.providerId)
+        switch event.kind {
+        case .scheduled:
+            return QuotaResetNotificationContent(
+                title: title,
+                subtitle: "",
+                body: formatResetBody(windowLabel: event.windowLabel),
+                categoryIdentifier: scheduledCategoryIdentifier,
+                threadIdentifier: scheduledCategoryIdentifier,
+                relevanceScore: 0.9,
+                kind: .scheduled
+            )
+        case .early:
+            let parsed = parseWindowLabel(event.windowLabel)
+            let windowName = formatWindowNamePart(parsed.kind)
+            let windowSegment = parsed.poolPrefix.map { "\($0) · \(windowName)" } ?? windowName
+            let deltaSegment = formatEarlyRemainingDelta(
+                previousUsedPercent: event.previousPercent,
+                currentUsedPercent: event.currentPercent
+            )
+            return QuotaResetNotificationContent(
+                title: title,
+                subtitle: L10n.tr("notification.quota_reset.early.subtitle", default: "提前重置"),
+                body: "\(windowSegment) · \(deltaSegment)",
+                categoryIdentifier: earlyCategoryIdentifier,
+                threadIdentifier: earlyCategoryIdentifier,
+                relevanceScore: 1.0,
+                kind: .early
+            )
+        }
+    }
+
+    public static func formatBannerText(for event: QuotaResetEvent) -> String {
+        let title = formatNotificationTitle(planName: event.planName, providerId: event.providerId)
+        switch event.kind {
+        case .scheduled:
+            return "\(title) · \(formatResetBody(windowLabel: event.windowLabel))"
+        case .early:
+            let parsed = parseWindowLabel(event.windowLabel)
+            let windowName = formatWindowNamePart(parsed.kind)
+            let earlyPhrase = L10n.trFormat("notification.quota_reset.early.window", default: "%@提前重置", windowName)
+            let windowSegment = parsed.poolPrefix.map { "\($0) · \(earlyPhrase)" } ?? earlyPhrase
+            let deltaSegment = formatEarlyRemainingDelta(
+                previousUsedPercent: event.previousPercent,
+                currentUsedPercent: event.currentPercent
+            )
+            return "\(title) · \(windowSegment) · \(deltaSegment)"
+        }
     }
 
     private static func extractHourWindowCount(from text: String) -> String? {
@@ -463,6 +646,7 @@ public enum QuotaResetDetector {
                 return isOutdated ? nil : end
             }()
             if isReset && covered == nil {
+                let resetKind: QuotaResetKind = (cycleEnd != nil && !nearCycleEnd) ? .early : .scheduled
                 events.append(QuotaResetEvent(
                     id: sub.id,
                     deviceDisplayName: sub.deviceDisplayName,
@@ -470,7 +654,9 @@ public enum QuotaResetDetector {
                     planName: sub.planName,
                     windowLabel: sub.windowLabel,
                     previousPercent: prev.usedPercent,
-                    currentPercent: currentPct
+                    currentPercent: currentPct,
+                    kind: resetKind,
+                    expectedResetsAtMs: cycleEnd
                 ))
             }
 
@@ -497,10 +683,11 @@ public enum QuotaResetDetector {
                 guard let currReset = sub.resetsAtMs else { return scheduled }
                 return abs(currReset - scheduled) <= coveredResetToleranceMs ? scheduled : nil
             }()
-            // A missing reset time is "unknown", not a new cycle. The old one goes once its reset is dealt with.
+            // A missing reset time is "unknown", not a new cycle. The old one goes once its reset is dealt with,
+            // including when an early reset fully restores quota back to idle (0% used).
             let announcementExpired = prev.announcedResetAtMs != nil && announced == nil
-            let isPastReset = isReset && (prev.resetsAtMs ?? 0) <= nowMs
-            let lastKnownReset = isPastReset || announcementExpired ? nil : prev.resetsAtMs
+            let isClearedReset = isReset && ((prev.resetsAtMs ?? 0) <= nowMs || currentPct < 0.5)
+            let lastKnownReset = isClearedReset || announcementExpired ? nil : prev.resetsAtMs
             // The token names the cycle by its reset time. Without one, any real use starts afresh.
             let isUntimedToken = prev.lastNotifiedResetToken?.hasPrefix("0:") ?? false
             let reusedFromPct = sub.resetsAtMs == nil || isUntimedToken ? 1.0 : 5.0
@@ -894,13 +1081,23 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
         let center = UNUserNotificationCenter.current()
 
         for event in events {
+            let formatted = QuotaResetDetector.formatNotificationContent(for: event)
             let content = UNMutableNotificationContent()
-            content.title = QuotaResetDetector.formatNotificationTitle(planName: event.planName, providerId: event.providerId)
-            content.body = QuotaResetDetector.formatResetBody(windowLabel: event.windowLabel)
+            content.title = formatted.title
+            content.subtitle = formatted.subtitle
+            content.body = formatted.body
+            content.categoryIdentifier = formatted.categoryIdentifier
+            content.threadIdentifier = formatted.threadIdentifier
             content.sound = .default
             content.interruptionLevel = .active
-            content.relevanceScore = 0.9
-            let identifier = "quota-reset-\(event.id)-\(Int(Date().timeIntervalSince1970))"
+            content.relevanceScore = formatted.relevanceScore
+            var info: [String: Any] = ["resetKind": event.kind.rawValue]
+            if let expectedResetsAtMs = event.expectedResetsAtMs {
+                info["expectedResetsAtMs"] = NSNumber(value: expectedResetsAtMs)
+            }
+            content.userInfo = info
+            let idPrefix = event.kind == .early ? "quota-reset-early" : "quota-reset"
+            let identifier = "\(idPrefix)-\(event.id)-\(Int(Date().timeIntervalSince1970))"
             let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             try? await center.add(request)
         }
@@ -954,13 +1151,20 @@ public final class QuotaResetNotifier: NSObject, UNUserNotificationCenterDelegat
 
             // Read the clock again: the permission prompt or a queued run may have taken a while.
             let delaySeconds = max(1.0, Double(item.resetsAtMs) / 1000.0 - Date().timeIntervalSince1970)
+            let formatted = QuotaResetDetector.formatNotificationContent(for: item)
             let content = UNMutableNotificationContent()
-            content.title = QuotaResetDetector.formatNotificationTitle(planName: item.planName, providerId: item.providerId)
-            content.body = QuotaResetDetector.formatResetBody(windowLabel: item.windowLabel)
+            content.title = formatted.title
+            content.subtitle = formatted.subtitle
+            content.body = formatted.body
+            content.categoryIdentifier = formatted.categoryIdentifier
+            content.threadIdentifier = formatted.threadIdentifier
             content.sound = .default
             content.interruptionLevel = .active
-            content.relevanceScore = 0.9
-            content.userInfo = ["resetsAtMs": NSNumber(value: item.resetsAtMs)]
+            content.relevanceScore = formatted.relevanceScore
+            content.userInfo = [
+                "resetsAtMs": NSNumber(value: item.resetsAtMs),
+                "resetKind": QuotaResetKind.scheduled.rawValue
+            ]
 
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delaySeconds, repeats: false)
             let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)

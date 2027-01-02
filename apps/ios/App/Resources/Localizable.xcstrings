@@ -2996,6 +2996,72 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@限额重置" } }
       }
     },
+    "notification.quota_reset.window_name.5h": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "5h Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "5h限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.weekly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.daily": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "日限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.monthly": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.hours": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@h Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@h限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.default": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "限额" } }
+      }
+    },
+    "notification.quota_reset.window_name.generic_limit": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@限额" } }
+      }
+    },
+    "notification.quota_reset.early.subtitle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Early Reset" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "提前重置" } }
+      }
+    },
+    "notification.quota_reset.early.window": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Reset Early" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@提前重置" } }
+      }
+    },
+    "notification.quota_reset.early.remaining_delta": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld%% → %lld%% left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 %lld%% → %lld%%" } }
+      }
+    },
+    "notification.quota_reset.early.remaining_now": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld%% left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 %lld%%" } }
+      }
+    },
     "range.scrubber.24h": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "24h" } },

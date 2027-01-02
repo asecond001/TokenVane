@@ -905,6 +905,8 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(r4.events.count, 1)
         XCTAssertEqual(r4.events.first?.previousPercent, 84.0)
         XCTAssertEqual(r4.events.first?.currentPercent, 35.0)
+        XCTAssertEqual(r4.events.first?.kind, .early)
+        XCTAssertEqual(r4.events.first?.expectedResetsAtMs, at(5))
 
         // Re-evaluating the same 35% snapshot does not duplicate
         let r5 = QuotaResetDetector.detectResets(
@@ -923,6 +925,7 @@ final class TokenVaneTests: XCTestCase {
         XCTAssertEqual(r6.events.count, 1)
         XCTAssertEqual(r6.events.first?.previousPercent, 35.0)
         XCTAssertEqual(r6.events.first?.currentPercent, 0.0)
+        XCTAssertEqual(r6.events.first?.kind, .scheduled)
 
         // Repeated 0% is ignored
         let r7 = QuotaResetDetector.detectResets(
@@ -946,6 +949,7 @@ final class TokenVaneTests: XCTestCase {
             nowMs: at(10)
         )
         XCTAssertEqual(r9.events.count, 1)
+        XCTAssertEqual(r9.events.first?.kind, .scheduled)
     }
 
     @MainActor
@@ -2041,6 +2045,7 @@ final class TokenVaneTests: XCTestCase {
             nowMs: early
         )
         XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.kind, .scheduled)
         XCTAssertEqual(capture.delivered.count, 1)
     }
 
@@ -2231,6 +2236,7 @@ final class TokenVaneTests: XCTestCase {
         let before = [sub.id: QuotaBaseline(usedPercent: 72, resetsAtMs: reset, updatedAtMs: now - 10, scheduledResetAtMs: reset)]
         let outcome = QuotaResetDetector.detectResets(previous: before, current: [sub], nowMs: now)
         XCTAssertEqual(outcome.events.count, 1)
+        XCTAssertEqual(outcome.events.first?.kind, .early)
         XCTAssertEqual(outcome.baselines[sub.id]?.resetsAtMs, reset)
         XCTAssertEqual(QuotaResetDetector.reconcilePlan(for: [sub], baselines: outcome.baselines, nowMs: now).keepPending, [sub.id])
     }
@@ -4885,6 +4891,114 @@ final class TokenVaneTests: XCTestCase {
             QuotaResetDetector.formatNotificationTitle(planName: "   ", providerId: "codex"),
             "Codex"
         )
+    }
+
+    @MainActor
+    func testEarlyManualResetUsesDistinctNotificationAndCancelsStaleSchedule() async throws {
+        func makeAntigravity(used: Double, resetsAt: Int64?, updatedAt: Int64) -> RemoteSubscriptionSnapshotDTO {
+            RemoteSubscriptionSnapshotDTO(
+                deviceId: "dev-agy",
+                deviceDisplayName: "Workstation",
+                planId: "auto_antigravity",
+                windowId: "gemini_7d",
+                providerId: "antigravity",
+                planName: "Antigravity",
+                windowLabel: "Gemini 模型池 · 7d 周限额",
+                usedPercent: used,
+                resetsAtMs: resetsAt,
+                source: "official_cli",
+                updatedAtMs: updatedAt
+            )
+        }
+
+        let t0: Int64 = 1_800_000_000_000
+        let hour: Int64 = 3_600_000
+        let normalReset = t0 + 4 * 24 * hour
+
+        let capture = ResetAlertCapture()
+        let (notifier, cleanUp) = makeResetNotifier(capture)
+        defer { cleanUp() }
+
+        // 1. Active weekly usage arms the normal scheduled notification 4 days ahead.
+        let initial = makeAntigravity(used: 85.0, resetsAt: normalReset, updatedAt: t0)
+        _ = await notifier.processSubscriptions([initial], nowMs: t0)
+        XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), [normalReset])
+
+        // 2. Provider manually resets all Gemini quota 2 hours later (nearly 4 days early), clearing resetsAt.
+        let manualAt = t0 + 2 * hour
+        let earlyEvents = await notifier.processSubscriptions(
+            [makeAntigravity(used: 0.0, resetsAt: nil, updatedAt: manualAt)],
+            nowMs: manualAt
+        )
+        XCTAssertEqual(earlyEvents.count, 1)
+        let earlyEvent = try XCTUnwrap(earlyEvents.first)
+        XCTAssertEqual(earlyEvent.kind, .early)
+        XCTAssertEqual(earlyEvent.expectedResetsAtMs, normalReset)
+        XCTAssertEqual(capture.delivered.last?.kind, .early)
+        // Stale scheduled notification for the old cycle is cancelled once quota returns to 0%.
+        XCTAssertEqual(capture.plans.last, [])
+
+        // 3. System notification & in-app banner content clearly distinguish early vs scheduled resets.
+        let earlyContent = QuotaResetDetector.formatNotificationContent(for: earlyEvent)
+        let expectedSubtitle = L10n.tr("notification.quota_reset.early.subtitle", default: "提前重置")
+        let expectedDelta = L10n.trFormat("notification.quota_reset.early.remaining_delta", default: "剩余 %lld%% → %lld%%", Int64(15), Int64(100))
+        XCTAssertEqual(earlyContent.title, "Antigravity")
+        XCTAssertEqual(earlyContent.subtitle, expectedSubtitle)
+        XCTAssertEqual(earlyContent.categoryIdentifier, QuotaResetDetector.earlyCategoryIdentifier)
+        XCTAssertEqual(earlyContent.threadIdentifier, QuotaResetDetector.earlyCategoryIdentifier)
+        XCTAssertEqual(earlyContent.relevanceScore, 1.0)
+        XCTAssertTrue(earlyContent.body.contains("Gemini 模型池"))
+        XCTAssertTrue(earlyContent.body.contains(expectedDelta))
+
+        let scheduledEvent = QuotaResetEvent(
+            id: earlyEvent.id,
+            deviceDisplayName: earlyEvent.deviceDisplayName,
+            providerId: earlyEvent.providerId,
+            planName: earlyEvent.planName,
+            windowLabel: earlyEvent.windowLabel,
+            previousPercent: 85.0,
+            currentPercent: 0.0,
+            kind: .scheduled,
+            expectedResetsAtMs: normalReset
+        )
+        let scheduledContent = QuotaResetDetector.formatNotificationContent(for: scheduledEvent)
+        XCTAssertEqual(scheduledContent.subtitle, "")
+        XCTAssertEqual(scheduledContent.categoryIdentifier, QuotaResetDetector.scheduledCategoryIdentifier)
+        XCTAssertEqual(scheduledContent.threadIdentifier, QuotaResetDetector.scheduledCategoryIdentifier)
+        XCTAssertEqual(scheduledContent.relevanceScore, 0.9)
+        XCTAssertNotEqual(earlyContent.body, scheduledContent.body)
+
+        let bannerItems = AppStore.resetBannerItems(for: [earlyEvent, scheduledEvent])
+        XCTAssertEqual(bannerItems.map(\.kind), [.early, .scheduled])
+        XCTAssertNotEqual(bannerItems[0].text, bannerItems[1].text)
+        XCTAssertTrue(bannerItems[0].text.contains(expectedDelta))
+
+        // 4. After an idle early reset cleared the old cycle, an untimed subsequent cycle resets as .scheduled.
+        _ = await notifier.processSubscriptions(
+            [makeAntigravity(used: 40.0, resetsAt: nil, updatedAt: manualAt + hour)],
+            nowMs: manualAt + hour
+        )
+        let untimedEvents = await notifier.processSubscriptions(
+            [makeAntigravity(used: 0.0, resetsAt: nil, updatedAt: manualAt + 2 * hour)],
+            nowMs: manualAt + 2 * hour
+        )
+        XCTAssertEqual(untimedEvents.count, 1)
+        XCTAssertEqual(untimedEvents.first?.kind, .scheduled)
+
+        // 5. Early manual reset where the user already consumed 15% of the fresh cycle emits .early and arms the new cycle end.
+        let cycleA = manualAt + 24 * hour
+        let cycleB = manualAt + 7 * 24 * hour
+        _ = await notifier.processSubscriptions(
+            [makeAntigravity(used: 90.0, resetsAt: cycleA, updatedAt: manualAt + 3 * hour)],
+            nowMs: manualAt + 3 * hour
+        )
+        let reusedEvents = await notifier.processSubscriptions(
+            [makeAntigravity(used: 15.0, resetsAt: cycleB, updatedAt: manualAt + 4 * hour)],
+            nowMs: manualAt + 4 * hour
+        )
+        XCTAssertEqual(reusedEvents.count, 1)
+        XCTAssertEqual(reusedEvents.first?.kind, .early)
+        XCTAssertEqual(capture.plans.last?.map(\.resetsAtMs), [cycleB])
     }
 
     @MainActor

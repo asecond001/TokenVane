@@ -207,6 +207,16 @@ public struct LiveActivityFeedback: Equatable, Sendable {
     }
 }
 
+public struct QuotaResetBanner: Equatable, Hashable, Sendable {
+    public let text: String
+    public let kind: QuotaResetKind
+
+    public init(text: String, kind: QuotaResetKind = .scheduled) {
+        self.text = text
+        self.kind = kind
+    }
+}
+
 @Observable
 @MainActor
 public final class AppStore {
@@ -274,7 +284,8 @@ public final class AppStore {
     /// Feedback surfaced when Live Activities cannot be started (e.g., disabled in Settings).
     public var liveActivityFeedback: LiveActivityFeedback?
     /// In-app banner shown when a subscription window resets or receives bonus quota.
-    public var latestResetBanner: String?
+    public var latestResetBannerItem: QuotaResetBanner?
+    public var latestResetBanner: String? { latestResetBannerItem?.text }
     /// Preserved manual USD -> CNY rate so enabling auto FX does not erase user input.
     public var manualRateDraft: String
     /// Latest local notification permission and armed quota schedule state.
@@ -363,7 +374,7 @@ public final class AppStore {
     private var widgetRefreshPending = false
     private let resetNotifier: QuotaResetNotifier
     private var isSceneActive = false
-    private var queuedResetBanners: [String] = []
+    private var queuedResetBanners: [QuotaResetBanner] = []
     private let userDefaults: UserDefaults
     private let isDemoMode: Bool
     private let stageDemoPairing: Bool
@@ -1293,7 +1304,7 @@ public final class AppStore {
         )
         // Off screen the system alert already covers these; a banner would only greet the user late.
         if wasOnScreen {
-            enqueueResetBanners(Self.resetBanners(for: events))
+            enqueueResetBannerItems(Self.resetBannerItems(for: events))
         }
         if selectedTab == .settings {
             let nextStatus = await resetNotifier.currentStatusSnapshot()
@@ -1304,23 +1315,30 @@ public final class AppStore {
     }
 
     /// The same plan on two separate accounts gets the computer's name, so both resets are shown.
-    static func resetBanners(for events: [QuotaResetEvent]) -> [String] {
-        let texts = events.map { event in
-            let title = QuotaResetDetector.formatNotificationTitle(planName: event.planName, providerId: event.providerId)
-            let body = QuotaResetDetector.formatResetBody(windowLabel: event.windowLabel)
-            return "\(title) · \(body)"
-        }
+    static func resetBannerItems(for events: [QuotaResetEvent]) -> [QuotaResetBanner] {
+        let texts = events.map { QuotaResetDetector.formatBannerText(for: $0) }
         return zip(events, texts).map { event, text in
-            texts.filter { $0 == text }.count > 1 ? "\(text) · \(event.deviceDisplayName)" : text
+            let disambiguated = texts.filter { $0 == text }.count > 1 ? "\(text) · \(event.deviceDisplayName)" : text
+            return QuotaResetBanner(text: disambiguated, kind: event.kind)
         }
+    }
+
+    /// The same plan on two separate accounts gets the computer's name, so both resets are shown.
+    static func resetBanners(for events: [QuotaResetEvent]) -> [String] {
+        resetBannerItems(for: events).map(\.text)
     }
 
     /// Several windows can reset between two visits; show their banners one after another.
     func enqueueResetBanners(_ banners: [String]) {
-        for banner in banners where banner != latestResetBanner && !queuedResetBanners.contains(banner) {
+        enqueueResetBannerItems(banners.map { QuotaResetBanner(text: $0, kind: .scheduled) })
+    }
+
+    /// Several windows can reset between two visits; show their banners one after another.
+    func enqueueResetBannerItems(_ banners: [QuotaResetBanner]) {
+        for banner in banners where banner != latestResetBannerItem && !queuedResetBanners.contains(banner) {
             queuedResetBanners.append(banner)
         }
-        if latestResetBanner == nil {
+        if latestResetBannerItem == nil {
             dismissResetBanner()
         }
     }
@@ -1349,7 +1367,7 @@ public final class AppStore {
     }
 
     public func dismissResetBanner() {
-        latestResetBanner = queuedResetBanners.isEmpty ? nil : queuedResetBanners.removeFirst()
+        latestResetBannerItem = queuedResetBanners.isEmpty ? nil : queuedResetBanners.removeFirst()
     }
 
     public func dismissLiveActivityFeedback() {
